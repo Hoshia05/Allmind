@@ -17,7 +17,7 @@ Branch `feat/unified-overlay`. Spec: `docs/plans/unified-overlay.md`. Where this
 `{ id, type, label(≤32), x:-1920..1920, y:-1080..1080, w:minW..1920, h:minH..1080, z:0..999, visible, opacity:0..1 (2 dp), locked, fit:'contain'|'cover'|'stretch'|'native', opts:{≤4 KB} }`
 Layer ids = types for now (`roulette`, `roulette-board`, `dogfight`, `draw`, `text`, `pets`). Unknown types (pack rollback) stay in the file, are never mounted.
 Defaults: visible = roulette, roulette-board, draw, text; hidden = dogfight, pets. Rects: roulette 560,90 800×900 z50 · roulette-board 1360,40 520×760 z40 · draw/text/dogfight/pets full canvas z60/30/20/10.
-`roulette` opts: `{ sound:bool, volume:0..100 }` (default true / 80). Applied live (layer `update(opts)`), no reload. Editing = `POST …/layer { id:'roulette', patch:{ opts:{ volume:50 } } }`.
+Roulette sound/volume are NOT layer opts: they are roulette settings `sound` (bool) and `volume` (0–100, default 80) sent in the `config` event, so the legacy `/roulette` page and the unified layer share them (`POST /api/roulette/settings`).
 
 ## Manifest `modules[].layers[]` (additive; `overlay`/`panel` untouched)
 `{ type, name, icon, script:'<type>.layer.js', topic, defaultRect:{x,y,w,h,z}, defaultVisible, minSize:{w,h}, fit, aspect:null, hasAudio, interactive:false, multi:false, fitable?, defaultOpts? }`.

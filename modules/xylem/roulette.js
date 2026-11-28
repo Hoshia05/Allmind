@@ -25,6 +25,8 @@ export const DEFAULTS = {
   kinds: { CHAT: true, VIDEO: false, MISSION: false }, // which donation types count
   spinSec: 6,
   holdSec: 5,
+  sound: true,          // chimes and ticks on the overlay (unified overlay and /roulette)
+  volume: 80,           // 0–100
   fastFrom: 3,          // a donation worth this many spins or more is shown fast + summary (0 = never)
   roulettes: [{ id: 'main', title: '치즈 룰렛', price: 1000, enabled: true, items: DEFAULT_ITEMS }],
   wheels: [],           // 무료 룰렛: [{ id, title, items }]
@@ -92,6 +94,8 @@ export function clean(input, old = DEFAULTS) {
     spinSec: num(s.spinSec, 2, 20, 6),
     holdSec: num(s.holdSec, 1, 30, 5),
     fastFrom: Math.round(num(s.fastFrom, 0, 50, 3)),
+    sound: s.sound !== false,
+    volume: Math.round(num(s.volume, 0, 100, 80)),
     roulettes,
     wheels,
     board: { mode: BOARD_MODES.includes(b.mode) ? b.mode : 'every', everyMin: Math.round(num(b.everyMin, 1, 120, 10)), showSec: Math.round(num(b.showSec, 5, 120, 15)), onCommand: !!b.onCommand, hideWhileSpinning: !!b.hideWhileSpinning },
@@ -159,7 +163,7 @@ export class Roulette {
     return {
       roulettes: this.s.roulettes.filter((r) => r.enabled).map((r) => ({ id: r.id, title: r.title, price: r.price, items: withTiers(r.items) })),
       wheels: this.s.wheels.map((w) => ({ id: w.id, title: w.title, items: withTiers(w.items) })),
-      spinSec: this.s.spinSec, holdSec: this.s.holdSec, fastFrom: this.s.fastFrom, maxSpins: this.s.maxSpins,
+      spinSec: this.s.spinSec, holdSec: this.s.holdSec, fastFrom: this.s.fastFrom, maxSpins: this.s.maxSpins, sound: this.s.sound, volume: this.s.volume,
       enabled: this.s.enabled, board: this.s.board, command: this.s.chat.enabled ? this.s.chat.command : '',
     };
   }

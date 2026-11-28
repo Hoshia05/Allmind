@@ -346,3 +346,13 @@ test('the real pack manifest declares valid layers for every overlay feature', (
   }
   assert.ok(m.files['overlay.html'] && m.files['overlay.js']);
 });
+
+// ---------- roulette sound settings (shared by /roulette and the unified layer) ----------
+test('roulette settings keep sound and clamp volume', async () => {
+  const { clean, DEFAULTS } = await import('../../modules/xylem/roulette.js');
+  assert.equal(clean({}).sound, true); assert.equal(clean({}).volume, 80);
+  const s = clean({ sound: false, volume: 500 }, DEFAULTS);
+  assert.equal(s.sound, false); assert.equal(s.volume, 100);
+  assert.equal(clean({ volume: -5 }, DEFAULTS).volume, 0);
+  assert.equal(clean({ volume: 30 }, clean({ sound: false })).sound, false, 'a volume change keeps mute');
+});

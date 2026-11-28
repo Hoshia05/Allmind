@@ -33,10 +33,6 @@
           "hasAudio": true,
           "interactive": false,
           "multi": false,
-          "defaultOpts": {
-            "sound": true,
-            "volume": 80
-          },
           "fitable": false
         },
         {
@@ -227,14 +223,14 @@
     "pets.panel.js": "d3580a22f01a742bbd8e98f0249354ca5d7537517b6430f65600cdb143663840",
     "roulette-board.html": "fe0bc20b3ff7e8a20b8625a7bcd6389d038a560978d6858bd968a2db7f58d3af",
     "roulette-board.layer.js": "2c83e9c4085fce488206c5a37aa32c9a0776d83f9278e6516725960e2fa1e06a",
-    "roulette.html": "468984d7068994780976cd5abfb3212ea5f58dbbe39d17e93e067fcc9debd6ce",
-    "roulette.layer.js": "f4181c69044d6658078638649a149c39500b61e080239005516c9147c6101f0e",
-    "roulette.panel.js": "c41fa55ed79ca67489156866c5a7ca2097c150caebd03be5249e59d467f3077d",
+    "roulette.html": "3293e3148f487ebe6e656f0db5612eff184a7bc80eae06ac4fa8685eded364d9",
+    "roulette.layer.js": "002ffca75067467b1e7bdd590edec6abb664bf34b40662504b0c067e99257762",
+    "roulette.panel.js": "60de2bb3107cfcabf331e543a137956f942765526155981c86e47c2ae5293211",
     "text.html": "8f4d3907237dcaf03ee4a0dfb0ef18b491e19e175e85b9956f4786d706ceff39",
     "text.layer.js": "ceac9afa504a4e662065e3246847a7e2ae03daa09d968fde1481d06d003b0506",
     "text.panel.js": "e5d6c50376c4cb068600435c3ab42d69d638836cf53d7a5423195c9735311343",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
     "xylem.css": "727a32d79991c940961a46dc257128bf6be99da1f2ec3a6607357d2c7453721d",
-    "xylem.js": "ed3819069999c474e42ce9761cdd5b28b232ca4bb7bcbd46248473984b50014b"
+    "xylem.js": "5edfd8efdfaf2dddba25b82a39580984cdeb7b5608459f7c402c26d4b5f1f87d"
   }
 }

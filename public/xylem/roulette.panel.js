@@ -79,6 +79,10 @@ export function mount(el, x) {
         <div class="field">돌아가는 후원 종류
           <div class="row"><label class="check"><input type="checkbox" id="rsKChat"> 채팅 후원</label><label class="check"><input type="checkbox" id="rsKVideo"> 영상 후원</label><label class="check"><input type="checkbox" id="rsKMission"> 미션 후원</label></div>
         </div>
+        <div class="field">효과음
+          <label class="check"><input type="checkbox" id="rsMute"> 음소거</label>
+          <label class="field" style="margin-top:4px">볼륨 <span class="muted small" id="rsVolTxt"></span><input id="rsVol" type="range" min="0" max="100"></label>
+        </div>
         <label class="field">회전 시간 (초)<input id="rsSpin" type="number" min="2" max="20" step="0.5"></label>
         <label class="field">결과 표시 시간 (초)<input id="rsHold" type="number" min="1" max="30" step="0.5"></label>
         <label class="field">빠르게 돌리기 — 후원 1번에 이 횟수 이상이면<input id="rsFast" type="number" min="0" max="50"></label>
@@ -114,6 +118,7 @@ export function mount(el, x) {
     enabled: $('rsOn').checked, maxSpins: Number($('rsMax').value),
     kinds: { CHAT: $('rsKChat').checked, VIDEO: $('rsKVideo').checked, MISSION: $('rsKMission').checked },
     spinSec: Number($('rsSpin').value), holdSec: Number($('rsHold').value), fastFrom: Number($('rsFast').value),
+    sound: !$('rsMute').checked, volume: Number($('rsVol').value),
     board: { mode: $('rbMode').value, everyMin: Number($('rbEvery').value), showSec: Number($('rbShow').value), onCommand: $('rbCmd').checked, hideWhileSpinning: $('rbBusy').checked },
     chat: { enabled: $('rcOn').checked, command: $('rcCmd').value, cooldownSec: Number($('rcCool').value) },
   });
@@ -122,6 +127,7 @@ export function mount(el, x) {
     $('rsOn').checked = s.enabled; $('rsMax').value = s.maxSpins;
     $('rsKChat').checked = !!s.kinds.CHAT; $('rsKVideo').checked = !!s.kinds.VIDEO; $('rsKMission').checked = !!s.kinds.MISSION;
     $('rsSpin').value = s.spinSec; $('rsHold').value = s.holdSec; $('rsFast').value = s.fastFrom ?? 3;
+    $('rsMute').checked = s.sound === false; $('rsVol').value = s.volume ?? 80; $('rsVolTxt').textContent = `${s.volume ?? 80}%`;
     $('rbMode').value = s.board.mode; $('rbEvery').value = s.board.everyMin; $('rbShow').value = s.board.showSec;
     $('rbCmd').checked = s.board.onCommand; $('rbBusy').checked = s.board.hideWhileSpinning;
     $('rcOn').checked = s.chat.enabled; $('rcCmd').value = s.chat.command; $('rcCool').value = s.chat.cooldownSec;
@@ -306,7 +312,8 @@ export function mount(el, x) {
     draft.wheels.push({ id: newId(), title: `무료 룰렛 ${draft.wheels.length + 1}`, items: [0, 1, 2].map((n) => ({ ...newItem(n), name: `선택지 ${n + 1}`, weight: 1 })) });
     renderWheels(); setDirty(true);
   };
-  for (const id of ['rsOn', 'rsMax', 'rsKChat', 'rsKVideo', 'rsKMission', 'rsSpin', 'rsHold', 'rsFast', 'rbMode', 'rbEvery', 'rbShow', 'rbCmd', 'rbBusy', 'rcOn', 'rcCmd', 'rcCool']) $(id).addEventListener('input', () => setDirty(true));
+  for (const id of ['rsOn', 'rsMax', 'rsKChat', 'rsKVideo', 'rsKMission', 'rsSpin', 'rsHold', 'rsFast', 'rsMute', 'rsVol', 'rbMode', 'rbEvery', 'rbShow', 'rbCmd', 'rbBusy', 'rcOn', 'rcCmd', 'rcCool']) $(id).addEventListener('input', () => setDirty(true));
+  $('rsVol').addEventListener('input', () => { $('rsVolTxt').textContent = `${$('rsVol').value}%`; });
   $('rsMax').addEventListener('input', () => { el.querySelectorAll('[data-r]').forEach((box) => (box.querySelector('[data-rex]').textContent = example(draft.roulettes[Number(box.dataset.r)]))); overlapHint(); });
   $('rsReset').onclick = () => saved && fill(saved);
   async function save(quiet) {
