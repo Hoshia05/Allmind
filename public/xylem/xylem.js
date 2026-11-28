@@ -105,6 +105,17 @@ $('xNav').addEventListener('click', (ev) => {
   if (b) open(b.dataset.id);
 });
 
+// Every feature with its own OBS page (m.overlay): the unified overlay replaces those addresses (docs/plans/unified-overlay.md §8)
+function legacyNotice() {
+  const d = document.createElement('details');
+  d.className = 'card';
+  d.innerHTML = `<summary style="cursor:pointer"><b>📺 OBS 소스는 통합 오버레이 하나로 충분해요</b> <span class="muted small">— 아래 개별 오버레이 주소는 곧 사라져요</span></summary>
+    <div class="hint" style="margin-top:8px">통합 오버레이 주소 하나만 OBS 브라우저 소스(1920 × 1080)로 추가하면 모든 기능이 나와요. 위치·크기는 <b>오버레이 배치</b>에서 바꾸고, 기능이 늘어나도 소스를 더 추가하지 않아도 돼요. 이 개별 주소는 앞으로 1~2번 업데이트 동안만 유지돼요. 통합 오버레이와 옛날 소스를 동시에 켜 두면 소리·연출이 두 번 나올 수 있으니 하나만 켜 주세요.</div>
+    <div class="row" style="margin-top:8px"><input class="in mono" value="${esc(overlayUrl('/xylem/overlay.html'))}" readonly style="flex:1;min-width:220px"><button class="btn sm" type="button">복사</button></div>`;
+  d.querySelector('button').onclick = () => copy(overlayUrl('/xylem/overlay.html'));
+  return d;
+}
+
 async function open(id) {
   const m = (state.pack.modules || []).find((x) => x.id === id);
   if (!m) return;
