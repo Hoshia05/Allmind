@@ -69,9 +69,11 @@ export function mount(el, x) {
   const scale = () => canvas.clientWidth / W || 1;
 
   // ---------- talking to Allmind ----------
-  async function load() {
+  // `force`: after a refused edit; otherwise a reload must not overwrite a drag or edits still on their way
+  async function load({ force = false } = {}) {
+    if (!force && (drag || pending.size || flushTimer || inflight)) return;
     const r = await fetch('/api/xylem/overlay/layout', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
-    if (!r?.ok) return;
+    if (!r?.ok || (!force && (drag || pending.size || flushTimer || inflight))) return;
     defs = r.defaults || [];
     const d = r.layout;
     layers = JSON.parse(JSON.stringify(d.profiles[d.activeProfile].layers));
@@ -85,15 +87,26 @@ export function mount(el, x) {
     if (!flushTimer) flushTimer = setTimeout(flush, 50);
   }
   // send the drag edits that are still waiting before a POST that depends on them (reset, z-order)
-  async function settle() { if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; } if (pending.size) await flush(); }
+  let inflight = null; // the POSTs being sent right now
+  async function settle() {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
+    if (pending.size) await flush();
+    if (inflight) await inflight;
+  }
   async function flush() {
     flushTimer = 0;
     const jobs = [...pending.entries()];
     pending.clear();
-    for (const [id, patch] of jobs) {
-      const r = await x.post('/api/xylem/overlay/layer', { id, patch });
-      if (!r.ok) load(); // the server refused (a bad value): go back to what it has
-    }
+    const prev = inflight; // edits go out in order, even if an earlier batch is still on the wire
+    const run = (async () => {
+      await prev?.catch(() => {});
+      for (const [id, patch] of jobs) {
+        const r = await x.post('/api/xylem/overlay/layer', { id, patch });
+        if (!r.ok) load({ force: true }); // the server refused (a bad value): go back to what it has
+      }
+    })();
+    inflight = run;
+    try { await run; } finally { if (inflight === run) inflight = null; }
   }
   function edit(id, patch, { render = true } = {}) {
     const l = byId(id);

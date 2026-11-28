@@ -101,3 +101,28 @@ test('4: the dogfight panel saves its options on the server', async () => {
     assert.equal(await p.inputValue('#oLobby'), '40', 'the saved value is shown again');
   } finally { await post('/api/dogfight/mode', defaults); await ctx.close(); }
 });
+
+test('5: a reset right after a drag waits for the drag POSTs that are still on the wire', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  await p.route('**/api/xylem/overlay/layer', async (route) => { await sleep(700); await route.continue(); }); // a slow Wi-Fi
+  try {
+    await p.goto(`${B}/xylem#layout`);
+    await p.locator('.lay-box[data-id="roulette"]').waitFor();
+    await p.locator('.lay-row[data-id="roulette"] .nm').click();
+    const frame = p.locator('#lyFrame');
+    await frame.scrollIntoViewIfNeeded();
+    const bb = await frame.boundingBox();
+    await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(bb.x + bb.width / 2 + 60, bb.y + bb.height / 2 + 30, { steps: 5 });
+    await p.mouse.up();
+    await sleep(120); // the first POST is now held up on the wire
+    p.once('dialog', (d) => d.accept());
+    await p.getByRole('button', { name: /전체 초기화/ }).click();
+    await sleep(3000);
+    const r = await layerOf('roulette');
+    assert.equal(r.x, 560, 'the reset came last: the slow drag POST did not land after it');
+  } finally { await post('/api/xylem/overlay/reset', {}); await ctx.close(); }
+});

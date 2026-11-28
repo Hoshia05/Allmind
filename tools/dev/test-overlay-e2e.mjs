@@ -226,7 +226,7 @@ test('[C2 core] CSS Shadow DOM isolation & Google Font hoisting (§10.3 #3)', as
     assert.equal(roots.distinct, true);
     assert.equal(roots.rbHasStyles, true);
 
-    await api('POST', '/api/text/set', { id: '1', patch: { text: '폰트 테스트', font: 'Nanum Gothic' } });
+    await api('POST', '/api/text/set', { id: '1', patch: { text: '폰트 테스트', style: { font: 'Nanum Gothic' } } });
     await page.waitForFunction(() =>
       Array.from(document.head.querySelectorAll('link[rel="stylesheet"]')).some((l) => l.href.includes('fonts.googleapis.com'))
     );
@@ -268,10 +268,13 @@ test('[C2 core] Live feature end-to-end (roulette, text, draw, dogfight) (§10.3
     await api('POST', '/api/roulette/skip', {});
 
     // Draw
-    const rDraw = await api('POST', '/api/draw/test-run', { n: 5 });
-    assert.equal(rDraw.status, 200);
-    await sleep(300);
-    await api('POST', '/api/draw/reset', {});
+    try {
+      const rDraw = await api('POST', '/api/draw/test-run', { n: 5 });
+      assert.equal(rDraw.status, 200);
+      await page.waitForFunction(() => document.querySelector('[data-layer-id="draw"]')?.shadowRoot?.querySelector('canvas'));
+    } finally {
+      await api('POST', '/api/draw/reset', {});
+    }
 
     // Dogfight
     const rDog = await api('POST', '/api/dogfight/cmd', { nick: '파일럿', text: '!미사일' });
@@ -318,10 +321,13 @@ test('[C2 core] Zero console/page errors across C2 core checks (§10.3 #7)', () 
 
 test('[C2b editor] /xylem#layout drag, resize, eye toggle, reset & multi-page live sync (§10.3 #5)', async () => {
   await api('POST', '/api/xylem/overlay/reset', {});
+  // one browser context per page: a single context would share the HTTP/1.1 connection pool and sit at the 6-connection limit
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctxO = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctxD = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const editorPage = await ctx.newPage();
-  const overlayPage = await ctx.newPage();
-  const dashPage = await ctx.newPage();
+  const overlayPage = await ctxO.newPage();
+  const dashPage = await ctxD.newPage();
   const errors = [];
   attachErrorListeners(editorPage, errors);
   attachErrorListeners(overlayPage, errors);
@@ -345,8 +351,8 @@ test('[C2b editor] /xylem#layout drag, resize, eye toggle, reset & multi-page li
     await editorPage.mouse.down();
     await editorPage.mouse.move(bb.x + bb.width / 2 + 40, bb.y + bb.height / 2 + 20, { steps: 5 });
     await editorPage.mouse.up();
-    await sleep(300);
-
+    // wait for the real condition: the layout reached the overlay over its SSE
+    await overlayPage.waitForFunction((b) => getComputedStyle(document.querySelector('[data-layer-id="roulette"]')).left !== b, beforeLeft, { timeout: 5000 });
     const afterLeft = await overlayPage.evaluate(() => getComputedStyle(document.querySelector('[data-layer-id="roulette"]')).left);
     assert.notEqual(afterLeft, beforeLeft, 'dragging box in editor should move .xy-layer in overlay.html live');
 
@@ -354,13 +360,15 @@ test('[C2b editor] /xylem#layout drag, resize, eye toggle, reset & multi-page li
     const resetBtn = editorPage.getByRole('button', { name: /전체 초기화|초기화/ }).first();
     editorPage.once('dialog', (d) => d.accept());
     await resetBtn.click();
-    await sleep(300);
+    await overlayPage.waitForFunction((b) => getComputedStyle(document.querySelector('[data-layer-id="roulette"]')).left === b, beforeLeft, { timeout: 5000 });
     const resetLeft = await overlayPage.evaluate(() => getComputedStyle(document.querySelector('[data-layer-id="roulette"]')).left);
     assert.equal(resetLeft, beforeLeft, 'reset should restore default coordinates');
     assert.deepEqual(errors, []);
   } finally {
     await api('POST', '/api/xylem/overlay/reset', {});
     await ctx.close();
+    await ctxO.close();
+    await ctxD.close();
   }
 });
 
