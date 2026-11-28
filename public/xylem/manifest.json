@@ -4,6 +4,12 @@
   "notes": "통합 오버레이: OBS 소스 하나(/xylem/overlay.html)로 룰렛·추첨·텍스트·공중전·펫을 모두 보여줘요",
   "modules": [
     {
+      "id": "layout",
+      "name": "오버레이 배치",
+      "icon": "▧",
+      "panel": "layout.panel.js"
+    },
+    {
       "id": "roulette",
       "name": "치즈 룰렛",
       "icon": "🎡",
@@ -214,6 +220,7 @@
     "draw.panel.js": "e2a4cfb9f4b1b1a5010f8473acd31bc2de4e358befa25b3e885528b3c5c82923",
     "index.html": "4d25a0d686b47dee0cf5996a3c7c9677ba5d6b6d925c731ef71a1efaf6aaa0d5",
     "layer-kit.js": "00378f960fd7245c10167a9039daa9106f90a726f49a2d764247d28362edde90",
+    "layout.panel.js": "a0ecb59de40d2552fa59206ab784775ed0a53f973ac0c0a6921b8ac4cedc9cc1",
     "overlay-bus.js": "426d5842ca2d18885fb33cf2e85116ec316fb31573f465a445f4d23eaa0014d8",
     "overlay.html": "5622eee4cc0aa650fea150518370b36b5ffb072b52528eaf15b51014c7e8077f",
     "overlay.js": "3894a422a56092b8be7d63befdcadcf30f4a5d996cb70c5d86453d001827122e",
@@ -230,7 +237,7 @@
     "text.layer.js": "ceac9afa504a4e662065e3246847a7e2ae03daa09d968fde1481d06d003b0506",
     "text.panel.js": "e5d6c50376c4cb068600435c3ab42d69d638836cf53d7a5423195c9735311343",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
-    "xylem.css": "727a32d79991c940961a46dc257128bf6be99da1f2ec3a6607357d2c7453721d",
-    "xylem.js": "5c47a5f1e30faea9c574654ebd89a89fedfc1c8e72d75ba48c08dee3363bb31e"
+    "xylem.css": "011f7221ba792aef2ff4253611e43ea94e4f2e21bc582cbef70b2bbd1f2d44f5",
+    "xylem.js": "1befdc91ece4fc5820e04acda460de9a967a221d21ad57bb077a52b7d0769cdb"
   }
 }

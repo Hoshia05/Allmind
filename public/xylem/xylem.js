@@ -10,7 +10,7 @@ let state = null;
 const EMBED = new URLSearchParams(location.search).has('embed') && window.parent !== window;
 let embedVisible = true;
 const listeners = new Set();
-let current = null; // { id, unmount }
+let current = null; // { id, params, unmount }
 let packVersion = null;
 
 function toast(text, bad = false) {
@@ -45,6 +45,8 @@ const x = {
   get state() { return state; },
   onState(fn) { listeners.add(fn); if (state) fn(state); return () => listeners.delete(fn); },
   post, toast, esc, copy, overlayUrl,
+  get params() { return current?.params || {}; }, // the panel's ?key=value part of the address (#layout?select=roulette)
+  go: (id, params) => open(id, params), // jump to another panel
   refresh: () => poll(true),
 };
 
@@ -96,9 +98,15 @@ $('xPack').addEventListener('change', async (ev) => {
 
 function renderNav() {
   const mods = state.pack.modules || [];
-  const html = mods.map((m) => `<button data-id="${esc(m.id)}" class="${current?.id === m.id ? 'on' : ''}"><span>${esc(m.icon || '•')}</span>${esc(m.name)}<span class="dot ${state.overlays?.[m.id] ? 'live' : ''}" title="${state.overlays?.[m.id] ? `오버레이 ${state.overlays[m.id]}개 연결됨` : '연결된 오버레이 없음'}"></span></button>`).join('');
+  // the dot is green while an OBS overlay for the feature is connected: its old page or the unified overlay (both count in state.overlays)
+  const live = (m) => (m.id === 'layout' ? state.overlay?.unified : state.overlays?.[m.id]) || 0;
+  const html = mods.map((m) => `<button data-id="${esc(m.id)}" class="${current?.id === m.id ? 'on' : ''}"><span>${esc(m.icon || '•')}</span>${esc(m.name)}<span class="dot ${live(m) ? 'live' : ''}" title="${live(m) ? (m.id === 'layout' ? `통합 오버레이 ${live(m)}개 연결됨` : `오버레이 ${live(m)}개 연결됨`) : '연결된 오버레이 없음'}"></span></button>`).join('');
   if ($('xNav').dataset.html !== html) { $('xNav').innerHTML = html; $('xNav').dataset.html = html; }
-  if (!current && mods.length) open(location.hash.slice(1) && mods.some((m) => m.id === location.hash.slice(1)) ? location.hash.slice(1) : mods[0].id);
+  if (!current && mods.length) {
+    const [hid, hq] = location.hash.slice(1).split('?');
+    if (hid && mods.some((m) => m.id === hid)) open(hid, Object.fromEntries(new URLSearchParams(hq || '')));
+    else open(mods[0].id);
+  }
 }
 $('xNav').addEventListener('click', (ev) => {
   const b = ev.target.closest('button[data-id]');
@@ -116,13 +124,14 @@ function legacyNotice() {
   return d;
 }
 
-async function open(id) {
+async function open(id, params = {}) {
   const m = (state.pack.modules || []).find((x) => x.id === id);
   if (!m) return;
   try { current?.unmount?.(); } catch {}
   listeners.clear();
-  current = { id };
-  history.replaceState(null, '', `#${id}`);
+  current = { id, params };
+  const q = new URLSearchParams(params).toString();
+  history.replaceState(null, '', `#${id}${q ? `?${q}` : ''}`);
   renderNav();
   $('xBody').innerHTML = '<p class="muted">불러오는 중…</p>';
   try {
