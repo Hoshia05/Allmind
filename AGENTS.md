@@ -4,6 +4,7 @@ The code map, working rules, build/release steps and lessons are in [CLAUDE.md](
 Two rules worth repeating:
 - **Allmind stays standalone.** It must run without Xylem and without the AI assistant, and must not depend on beta features (details in CLAUDE.md, "Working rules").
 - **Keep the vault in sync.** When Allmind changes, update the owner's Obsidian vault in the same session.
+- **No permanent local copy.** GitHub `main` is the only working copy. Every session clones into a temporary folder (`git clone -c core.autocrlf=false …`), makes the change, tests it, pushes `main`, and deletes the clone. Never keep or edit a long-lived checkout on the owner's PCs (details in CLAUDE.md, "GitHub").
 
 ## Obsidian vault
 The owner keeps project context in an Obsidian vault (folder `Kidian`).

@@ -436,3 +436,31 @@ test('session open: the 10 s "no answer" timer is cleared once the session key a
   assert.equal(keyTimers.size, 1, 'one 10 s timer was started');
   for (const h of keyTimers) assert.ok(cleared.has(h), 'the 10 s timer was cleared after the key arrived');
 });
+
+test('real-server shape: event bodies sent as JSON strings still connect, subscribe and deliver (0.53.0 real log)', async (t) => {
+  const mock = await startMockChzzkOpen({ stringPayloads: true });
+  const s = await stack({ mock });
+  t.after(async () => { s.stop(); await mock.close(); });
+  s.session.start();
+  await until(() => s.chzzk.chatState === 'connected', 'connected');
+  await until(() => mock.openSessions()[0]?.events.size === 3, 'all three subscriptions');
+  mock.emit('CHAT', chatEvent());
+  mock.emit('DONATION', { donationType: 'CHAT', channelId: CHANNEL, donatorChannelId: VIEWER, donatorNickname: '후원자', payAmount: '1000', donationText: '치즈', emojis: {} });
+  await until(() => s.live.length === 2, 'two live lines');
+  assert.deepEqual(s.live.map((m) => m.kind), ['chat', 'donation']);
+  assert.equal(s.live[1].amount, 1000);
+  mock.sendSystem('revoked', { eventType: 'CHAT' });
+  await until(() => s.session.state === 'revoked', 'revoked read from a string body');
+});
+
+test('the same session failure is logged once, then every 30th time, not on every retry', async () => {
+  const lines = [];
+  const open = { auth: {}, loggedIn: () => true, api: async () => { throw new Error('down'); } };
+  const s = new ChzzkSession({ open, log: (l) => lines.push(l), backoffMs: [1] });
+  s.start();
+  await until(() => s.attempt >= 61, '61 failed tries', 8000);
+  s.stop();
+  const fails = lines.filter((l) => l.includes('세션을 만들지 못했어요'));
+  assert.ok(fails.length >= 3 && fails.length <= 4, `logged ${fails.length} times`);
+  assert.match(fails[1], /\(30번째\)/);
+});

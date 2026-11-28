@@ -4,14 +4,16 @@
 //          GET /open/v1/users/me · GET /open/v1/channels (Client auth) · GET /open/v1/channels/subscribers · restrict-channels · temporary-restrict-channels
 //          POST /open/v1/chats/{send|notice|blind-message} · GET /open/v1/lives/setting
 //   Socket Socket.IO v2 / Engine.IO v3 over WebSocket at /socket.io/ (the protocol the docs name: client 1.0.0 to 2.0.3)
-// Options: scopes (the scope names the app "has"), accessTtlMs (how long an access token lives), streamer (false = blind-message answers 400).
+// Options: scopes (the scope names the app "has"), accessTtlMs (how long an access token lives), streamer (false = blind-message answers 400),
+//          stringPayloads (true = event bodies are JSON strings, the shape Naver's real server is thought to send).
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 
 export const CHANNEL = '0123456789abcdef0123456789abcdef';
 export const CHAT_CHANNEL = 'chatchannel00000000000000000001';
 
-export async function startMockChzzkOpen({ scopes = null, accessTtlMs = 86400000, streamer = true } = {}) {
+export async function startMockChzzkOpen({ scopes = null, accessTtlMs = 86400000, streamer = true, stringPayloads = false } = {}) {
+  const ev = (name, body) => `42${JSON.stringify([name, stringPayloads ? JSON.stringify(body) : body])}`;
   const ALL = ['채팅 메시지 조회', '후원 조회', '구독 조회', '채팅 메시지 쓰기', '채팅 공지 쓰기', '활동제한 조회', '활동제한 쓰기', '채널 구독자 조회', '유저 정보 조회', '방송 설정 조회', '방송 설정 변경'];
   const state = {
     scopes: new Set(scopes || ALL),
@@ -87,7 +89,7 @@ export async function startMockChzzkOpen({ scopes = null, accessTtlMs = 86400000
       const s = state.sessions.find((x) => x.key === url.searchParams.get('sessionKey') && x.open);
       if (!s) return send(res, 400, '잘못된 값을 입력했습니다.');
       s.events.add(sub[1].toUpperCase());
-      s.ws.send(`42${JSON.stringify(['SYSTEM', { type: 'subscribed', data: { eventType: sub[1].toUpperCase(), channelId: CHANNEL } }])}`);
+      s.ws.send(ev('SYSTEM', { type: 'subscribed', data: { eventType: sub[1].toUpperCase(), channelId: CHANNEL } }));
       return send(res, 200, {});
     }
     if (p === '/open/v1/users/me') { if (!needScope('유저 정보 조회')) return undefined; return send(res, 200, { channelId: CHANNEL, channelName: '호시아' }); }
@@ -142,7 +144,7 @@ export async function startMockChzzkOpen({ scopes = null, accessTtlMs = 86400000
       ws.on('close', () => { s.open = false; });
       ws.send(`0${JSON.stringify({ sid: `e${s.id}`, upgrades: [], pingInterval: 25000, pingTimeout: 60000 })}`);
       ws.send('40');
-      ws.send(`42${JSON.stringify(['SYSTEM', { type: 'connected', data: { sessionKey: s.key } }])}`);
+      ws.send(ev('SYSTEM', { type: 'connected', data: { sessionKey: s.key } }));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -151,8 +153,8 @@ export async function startMockChzzkOpen({ scopes = null, accessTtlMs = 86400000
     state,
     apiBase: `http://127.0.0.1:${server.address().port}`,
     /** Push an event to every OPEN session that subscribed to it. kind: CHAT | DONATION | SUBSCRIPTION */
-    emit(kind, data) { for (const s of state.sessions) if (s.open && s.events.has(kind)) s.ws.send(`42${JSON.stringify([kind, data])}`); },
-    sendSystem(type, data, which = 'all') { for (const s of state.sessions) if (s.open && (which === 'all' || s.key === which)) s.ws.send(`42${JSON.stringify(['SYSTEM', { type, data }])}`); },
+    emit(kind, data) { for (const s of state.sessions) if (s.open && s.events.has(kind)) s.ws.send(ev(kind, data)); },
+    sendSystem(type, data, which = 'all') { for (const s of state.sessions) if (s.open && (which === 'all' || s.key === which)) s.ws.send(ev('SYSTEM', { type, data })); },
     dropAll() { for (const s of state.sessions) if (s.open) s.ws.terminate(); },
     openSessions() { return state.sessions.filter((s) => s.open); },
     async close() {

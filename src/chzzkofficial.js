@@ -217,6 +217,7 @@ export class ChzzkSession extends EventEmitter {
         const s = await this._open();
         this.active = s;
         this.attempt = 0;
+        this.lastFail = null;
         this.state = 'connected';
         this.error = null;
         this.log(`[chzzk-session] connected (events: ${[...s.events].join(',')})`);
@@ -227,7 +228,10 @@ export class ChzzkSession extends EventEmitter {
         this.error = e.message;
         this.state = 'error';
         this.emit('change');
-        this.log(`[chzzk-session] ${e.message}`);
+        // the same failure over and over (no real server answer for days): log the first, then once every 30 tries
+        if (e.message !== this.lastFail) { this.lastFail = e.message; this.failCount = 0; }
+        this.failCount = (this.failCount || 0) + 1;
+        if (this.failCount === 1 || this.failCount % 30 === 0) this.log(`[chzzk-session] ${e.message}${this.failCount > 1 ? ` (${this.failCount}번째)` : ''}`);
       }
       this.active = null;
       if (!this.running) return;
@@ -265,7 +269,7 @@ export class ChzzkSession extends EventEmitter {
       rec.gotKey = settle(resolve);
       rec.failKey = settle(reject);
       sio.on('close', () => rec.failKey(new Error('연결이 끊어졌어요')));
-      keyTimer = setTimeout(() => reject(new Error('세션 연결 응답이 없어요')), 10000);
+      keyTimer = setTimeout(() => reject(new Error(`세션 연결 응답이 없어요 (${sio.connected ? `소켓은 열림, 받은 것: ${rec.seen || '없음'}` : '소켓이 아직 안 열림'})`)), 10000);
       keyTimer.unref?.();
     });
     this.pending = rec;
@@ -298,6 +302,10 @@ export class ChzzkSession extends EventEmitter {
   }
 
   _event(rec, name, data) {
+    // Naver's server may send the event body as a JSON STRING ('{"type":"connected",...}') instead of an object: the 0.53.0
+    // real log shows the socket opening but the session key never being read. Accept both shapes.
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch {} }
+    if (!rec.seen) rec.seen = `${name} ${typeof data === 'string' ? data : JSON.stringify(data)}`.slice(0, 160); // for the "no answer" log line
     if (name === 'SYSTEM') {
       const t = data?.type;
       if (t === 'connected') { rec.sessionKey = str(data?.data?.sessionKey); if (rec.sessionKey) rec.gotKey?.(); }
