@@ -11,6 +11,10 @@ export const TEAM_COLORS = ['#ff5a5a', '#4f9dff', '#ffd34d', '#5be37d'];
 const DEFAULT_TEAMS = [{ name: '레드', color: TEAM_COLORS[0] }, { name: '블루', color: TEAM_COLORS[1] }, { name: '옐로', color: TEAM_COLORS[2] }, { name: '그린', color: TEAM_COLORS[3] }];
 
 // mode: 'solo' | 'team'; teams: 2–4 of { name, color }
+// overlay options (they used to be /dogfight?lobby=…&fighters=… URL parameters; the unified overlay reads them from here):
+// lobby seconds, fighters, boss every N rounds (0 = never), scoreboard / command help / weather on-off
+const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) && n !== 0 ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
+const flag = (v, d) => (v === undefined ? d : !(v === false || v === 0 || v === '0' || v === 'false'));
 export function cleanMode(input, old = { mode: 'solo', teams: DEFAULT_TEAMS.slice(0, 2) }) {
   const s = { ...old, ...(input || {}) };
   const raw = Array.isArray(s.teams) ? s.teams.slice(0, 4) : old.teams;
@@ -21,7 +25,11 @@ export function cleanMode(input, old = { mode: 'solo', teams: DEFAULT_TEAMS.slic
   while (teams.length < 2) teams.push({ ...DEFAULT_TEAMS[teams.length] });
   const names = new Set();
   for (const [i, t] of teams.entries()) { if (names.has(t.name)) t.name = `${t.name}${i + 1}`; names.add(t.name); }
-  return { mode: s.mode === 'team' ? 'team' : 'solo', teams };
+  return {
+    mode: s.mode === 'team' ? 'team' : 'solo', teams,
+    lobby: num(s.lobby, 5, 300, 25), fighters: num(s.fighters, 2, 12, 4), boss: Math.max(0, Math.min(50, Math.round(Number(s.boss)) || 0)),
+    board: flag(s.board, true), help: flag(s.help, true), weather: flag(s.weather, true),
+  };
 }
 
 export class Dogfight {

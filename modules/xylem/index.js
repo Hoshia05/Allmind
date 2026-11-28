@@ -12,9 +12,10 @@ import { ViewerDraw } from './draw.js';
 import { TextBoxes } from './textbox.js';
 import { VTSThrow } from './vtsthrow.js';
 import { ScreenPets } from './pets.js';
+import { OverlayHub } from './overlay.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
-const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets'];
+const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
 const TEXT_MAX = 200; // assistant overlay text
 
 // pack files with "no-cache" + a content ETag (same behavior as the platform's static files)
@@ -51,6 +52,14 @@ export function register(ctx) {
   const textBoxes = new TextBoxes(xylem); // 텍스트: on-screen text boxes (/text?id=…)
   const vtsThrow = new VTSThrow(vts, chat);
   const pets = new ScreenPets(chat, xylem); // 화면 펫: viewer-summoned roaming pets (/pets overlay)
+  // the unified overlay (docs/plans/unified-overlay.md): one OBS source for every feature below. Wiring a new feature in = one line.
+  const overlay = new OverlayHub(xylem);
+  overlay.registerTopic('roulette', roulette.ch);
+  overlay.registerTopic('roulette-board', roulette.boardCh);
+  overlay.registerTopic('dogfight', dogfight.ch);
+  overlay.registerTopic('draw', draw.ch);
+  overlay.registerTopic('text', textBoxes.ch, { previewChannel: textBoxes.pv });
+  overlay.registerTopic('pets', pets.ch);
   ctx.events.on('stream', (active) => { if (active) draw.streamStarted(); }); // "지난 당첨자 제외 (이번 방송)" counts from here
   // while a Xylem page is open, look for a newer pack every 3 min (one small GitHub request)
   setInterval(() => { if (xylemPage.size) xylem.check().catch(() => {}); }, 3 * 60000).unref();
@@ -66,6 +75,7 @@ export function register(ctx) {
     board: dogfight.board(),
     dogfight: dogfight.status(),
     pets: pets.status(),
+    overlay: overlay.status(),
     vts: { ...vts.status(), throw: vtsThrow.status() },
   });
 
@@ -107,6 +117,7 @@ export function register(ctx) {
   ctx.sse('/api/draw/events', (req, res) => draw.attach(req, res), { pinFree: true });
   ctx.sse('/api/text/events', (req, res, url) => textBoxes.attach(req, res, url.searchParams.get('preview') === '1'), { pinFree: true });
   ctx.sse('/api/dogfight/events', (req, res) => dogfight.attach(req, res), { pinFree: true });
+  ctx.sse('/api/xylem/overlay/events', (req, res, url) => overlay.attach(req, res, url), { pinFree: true }); // the unified overlay (never counts as a dashboard)
   ctx.sse('/api/pets/events', (req, res) => pets.attach(req, res), { pinFree: true });
   ctx.route('POST', '/api/draw/shown', async (req, res) => { draw.shown(String((await readBody(req)).id || '')); sendJson(res, 200, { ok: true }); }, { raw: true, pinFree: true });
   ctx.route('POST', '/api/roulette/shown', async (req, res) => { roulette.shown(String((await readBody(req)).id || '')); sendJson(res, 200, { ok: true }); }, { raw: true, pinFree: true });
@@ -172,6 +183,11 @@ export function register(ctx) {
     'POST /api/roulette/wheel-spin': (b) => ({ spins: roulette.spinWheel(String(b.id || ''), b.spins) }),
     'POST /api/dogfight/reset': () => dogfight.reset(),
     'POST /api/dogfight/mode': (b) => ({ mode: dogfight.setMode(b) }),
+    // 통합 오버레이 배치 (overlay.js)
+    'GET /api/xylem/overlay/layout': () => overlay.view(),
+    'POST /api/xylem/overlay/layer': (b) => ({ layer: overlay.patchLayer(String(b.id || ''), b.patch || {}, b.profile ? String(b.profile) : undefined) }),
+    'POST /api/xylem/overlay/layout': (b) => ({ layers: overlay.setLayers(b.layers, b.profile ? String(b.profile) : undefined) }),
+    'POST /api/xylem/overlay/reset': (b) => ({ layers: overlay.reset(b.id ? String(b.id) : undefined, b.profile ? String(b.profile) : undefined) }),
     // VTS 던지기 (the VTS connection itself stays in the platform)
     'POST /api/vts/throw-settings': (b) => ({ settings: vtsThrow.setSettings(b.settings) }),
     'POST /api/vts/test-throw': (b) => {

@@ -16,19 +16,32 @@ export class Channel {
   constructor(getHello) {
     this.getHello = getHello; // () => [[event, data], …]
     this.clients = new Set();
+    this.subs = new Set(); // in-process listeners that count as an open overlay (the unified overlay hub, docs/plans/unified-overlay.md)
+    this.taps = new Set(); // in-process listeners that do not count (editor previews): they never open the gates keyed on size
   }
-  get size() { return this.clients.size; }
+  // everything that makes the feature do work: OBS sources of the old per-feature pages + counted subscribers
+  get size() { return this.clients.size + this.subs.size; }
+  // only the old per-feature OBS sources (to spot a feature that shows twice during the migration)
+  get legacySize() { return this.clients.size; }
+  snapshot() { return this.getHello(); }
+  subscribe(fn, { count = true } = {}) {
+    const set = count ? this.subs : this.taps;
+    set.add(fn);
+    return () => set.delete(fn);
+  }
   attach(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 2000\n\n');
     for (const [ev, data] of this.getHello()) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     this.clients.add(res);
     const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    ping.unref?.();
     req.on('close', () => { clearInterval(ping); this.clients.delete(res); });
   }
   send(event, data) {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of this.clients) res.write(payload);
+    for (const set of [this.subs, this.taps]) for (const fn of [...set]) { try { fn(event, data); } catch (e) { console.log(`[xylem] listener: ${e.message}`); } }
   }
 }
 
