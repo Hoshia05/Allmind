@@ -43,7 +43,7 @@ function defaultLayer(def) {
 export function cleanLayer(input, def = null, old = null) {
   const b = { ...(old || {}), ...(input || {}) };
   const id = String(b.id ?? '');
-  if (!ID_RE.test(id)) throw new Error('레이어 id가 올바르지 않아요');
+  if (!ID_RE.test(id)) throw new Error('레이어 ID가 올바르지 않아요');
   const minW = clampInt(def?.minSize?.w, 1, CANVAS.w, 64);
   const minH = clampInt(def?.minSize?.h, 1, CANVAS.h, 64);
   const r = def?.defaultRect || {};
@@ -115,13 +115,13 @@ export function cleanLayout(input, manifest) {
       profiles[key] = { name: String(p.name || '').trim().slice(0, 32) || (key === DEFAULT_PROFILE ? '기본 배치' : key), layers };
     }
   }
-  if (!profiles[DEFAULT_PROFILE]) profiles[DEFAULT_PROFILE] = fresh.profiles[DEFAULT_PROFILE];
+  if (!Object.hasOwn(profiles, DEFAULT_PROFILE)) profiles[DEFAULT_PROFILE] = fresh.profiles[DEFAULT_PROFILE];
   const sceneMap = {};
-  if (isObj(base.sceneMap)) for (const [k, v] of Object.entries(base.sceneMap).slice(0, 100)) if (typeof v === 'string' && profiles[v]) sceneMap[String(k).slice(0, 80)] = v;
+  if (isObj(base.sceneMap)) for (const [k, v] of Object.entries(base.sceneMap).slice(0, 100)) if (typeof v === 'string' && Object.hasOwn(profiles, v)) sceneMap[String(k).slice(0, 80)] = v;
   return reconcileLayout({
     schemaVersion: SCHEMA, canvas: { ...CANVAS },
     mode: base.mode === 'per-scene' ? 'per-scene' : 'global',
-    activeProfile: profiles[base.activeProfile] ? base.activeProfile : DEFAULT_PROFILE,
+    activeProfile: typeof base.activeProfile === 'string' && Object.hasOwn(profiles, base.activeProfile) ? base.activeProfile : DEFAULT_PROFILE,
     sceneMap, profiles,
   }, manifest);
 }
@@ -165,7 +165,8 @@ export class OverlayHub {
   }
   _prof(name) {
     const d = this._d;
-    const p = d.profiles[name || d.activeProfile];
+    const key = name || d.activeProfile;
+    const p = typeof key === 'string' && Object.hasOwn(d.profiles, key) ? d.profiles[key] : null; // own keys only: "constructor" is not a profile
     if (!p) throw new Error('그 배치가 없어요');
     return p;
   }
@@ -175,8 +176,8 @@ export class OverlayHub {
   }
   _def(type) { return layerDefs(this.pack.manifest()).get(type) || null; }
 
-  _persist() {
-    if (this.saveDelay <= 0) return this.flush();
+  _persist(now = false) {
+    if (now || this.saveDelay <= 0) return this.flush();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), this.saveDelay);
     this.timer.unref?.();
@@ -216,7 +217,7 @@ export class OverlayHub {
       return [i, this._merge(prof.layers[i], item)];
     });
     for (const [i, l] of plan) prof.layers[i] = l;
-    this._changed(profile);
+    this._changed(profile, true);
     return prof.layers;
   }
 
@@ -231,7 +232,7 @@ export class OverlayHub {
     } else {
       prof.layers = [...defs.values()].map(defaultLayer);
     }
-    this._changed(profile);
+    this._changed(profile, true);
     return prof.layers;
   }
 
@@ -277,9 +278,9 @@ export class OverlayHub {
   }
 
   // a layout edit: tell everyone, re-point the subscriptions, hydrate layers that just became visible
-  _changed(profile) {
+  _changed(profile, now = false) {
     const d = this._d;
-    if (profile && profile !== d.activeProfile) return this._persist();
+    if (profile && profile !== d.activeProfile) return this._persist(now);
     this.ch.send('layout', this.activeLayout());
     this._reconcileTopics();
     for (const [res, c] of this.clients) {
@@ -287,7 +288,7 @@ export class OverlayHub {
       for (const name of wanted) if (!c.sent.has(name)) this._snapshot(res, c, name);
       c.sent = wanted;
     }
-    this._persist();
+    this._persist(now);
   }
 
   // GET /api/xylem/overlay/events[?preview=1][&only=a,b]

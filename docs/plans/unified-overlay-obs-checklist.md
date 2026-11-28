@@ -1,6 +1,6 @@
 # 통합 Xylem 오버레이 — 실제 OBS 검증 체크리스트 (Stan용)
 
-모의 환경(headless Chromium)에서는 실제 OBS CEF, Windows 음성 합성(TTS), GPU 프레임 드롭을 검증할 수 없어, 방송 PC의 실제 OBS에서 아래 항목을 확인해 주세요. 구버전 개별 URL(`/dogfight`, `/roulette`, `/draw` 등)을 삭제하기 전에 모두 통과해야 합니다.
+모의 환경(headless Chromium)에서는 실제 OBS CEF, Windows 음성 합성(TTS), GPU 프레임 드롭을 검증할 수 없어, 방송 PC의 실제 OBS에서 아래 항목을 확인해 주세요. 구버전 개별 URL(`/dogfight`, `/roulette`, `/draw` 등)을 삭제하기 전에 모두 통과해야 해요.
 
 ## OBS 브라우저 소스 권장 설정
 - **URL:** `http://localhost:8080/xylem/overlay.html` (또는 `http://localhost:8080/overlay`)

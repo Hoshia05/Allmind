@@ -33,7 +33,7 @@ export function mount(el, x) {
       <div class="row">
         <input class="in mono" id="lyUrl" value="${esc(url)}" readonly style="flex:1;min-width:220px">
         <button class="btn sm" id="lyCopy">복사</button>
-        <a class="btn ghost sm" href="${esc(x.overlayUrl('/xylem/overlay.html?demo=1'))}" target="_blank">미리보기 창 열기</a>
+        <a class="btn ghost sm" href="${esc('/xylem/overlay.html?demo=1')}" target="_blank">미리보기 창 열기</a>
       </div>
       <div class="hint" style="margin-top:6px">OBS 브라우저 소스 <b>하나</b>만 추가해 주세요 — <b>1920 × 1080</b> · 배경 투명 · <b>"OBS를 통해 오디오 제어"</b> 켜기. 기능마다 따로 소스를 추가하지 않아도 돼요. 위치·크기·표시는 아래에서 바로 바꿔요.</div>
       <div id="lyWarn"></div>
@@ -84,6 +84,8 @@ export function mount(el, x) {
     pending.set(id, { ...(pending.get(id) || {}), ...patch });
     if (!flushTimer) flushTimer = setTimeout(flush, 50);
   }
+  // send the drag edits that are still waiting before a POST that depends on them (reset, z-order)
+  async function settle() { if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; } if (pending.size) await flush(); }
   async function flush() {
     flushTimer = 0;
     const jobs = [...pending.entries()];
@@ -154,11 +156,14 @@ export function mount(el, x) {
     const s = byId(sel), fr = $('lyFrame');
     if (fr) {
       fr.hidden = !s || (!s.visible && !opt.hidden);
+      fr.style.pointerEvents = s && !s.locked ? 'auto' : 'none';
+      fr.style.cursor = 'move';
       if (s) Object.assign(fr.style, { left: pc(s.x, W), top: pc(s.y, H), width: pc(s.w, W), height: pc(s.h, H), zIndex: '1003' });
       for (const h of fr.querySelectorAll('.lay-h')) h.hidden = !!s?.locked;
     }
   }
-  new ResizeObserver(() => syncBoxes()).observe(canvas);
+  const ro = new ResizeObserver(() => syncBoxes());
+  ro.observe(canvas);
 
   // ---------- snapping ----------
   const snapTargets = (skip) => {
@@ -189,8 +194,9 @@ export function mount(el, x) {
   // ---------- pointer: move and resize ----------
   canvas.addEventListener('pointerdown', (ev) => {
     const hnd = ev.target.closest('.lay-h');
+    const onFrame = !hnd && ev.target.closest('.lay-frame'); // the selected layer's frame sits above every box: it takes the pointer, whatever covers or hides the layer
     const box = ev.target.closest('.lay-box');
-    const id = hnd ? sel : box?.dataset.id;
+    const id = hnd || onFrame ? sel : box?.dataset.id;
     if (!id) return;
     const l = byId(id);
     if (!l) return;
@@ -252,7 +258,7 @@ export function mount(el, x) {
 
   const onKey = (ev) => {
     const t = ev.target;
-    if (t?.closest?.('input, textarea, select, [contenteditable]') || ev.ctrlKey || ev.metaKey || !sel) return;
+    if (t?.closest?.('input, textarea, select, button, a, [contenteditable]') || ev.ctrlKey || ev.metaKey || !sel) return;
     const l = byId(sel);
     if (!l) return;
     const step = ev.shiftKey ? 10 : 1;
@@ -293,6 +299,7 @@ export function mount(el, x) {
       if (zl === zo) zl = clamp(zl + (act === 'up' ? 1 : -1), 0, 999); // equal z: just step past the neighbour
       l.z = zl; other.z = zo === l.z ? other.z : zo;
       lastSig = JSON.stringify(layers);
+      await settle();
       const r = await x.post('/api/xylem/overlay/layout', { layers: [{ id: l.id, z: l.z }, { id: other.id, z: other.z }] });
       if (!r.ok) load();
     } else sel = l.id;
@@ -307,7 +314,7 @@ export function mount(el, x) {
     const d = defOf(l);
     const fitable = !!d?.fitable;
     box.innerHTML = `
-      <h2>${esc(nameOf(l))} <span class="muted small">${esc(l.id)}</span></h2>
+      <h2>${esc(nameOf(l))}</h2>
       <div class="lay-num">
         ${[['X', 'x', -W, W], ['Y', 'y', -H, H], ['너비', 'w', minOf(l).w, W], ['높이', 'h', minOf(l).h, H], ['순서 (Z)', 'z', 0, 999]].map(([lab, k, lo, hi]) =>
           `<label class="field">${lab}<input class="in" type="number" data-k="${k}" min="${lo}" max="${hi}" value="${l[k]}"></label>`).join('')}
@@ -350,12 +357,14 @@ export function mount(el, x) {
     else if (q === 'cx') edit(l.id, { x: Math.round((W - l.w) / 2) });
     else if (q === 'cy') edit(l.id, { y: Math.round((H - l.h) / 2) });
     else if (q === 'reset') {
+      await settle();
       const r = await x.post('/api/xylem/overlay/reset', { id: l.id });
       if (r.ok) { layers = JSON.parse(JSON.stringify(r.layers)); lastSig = JSON.stringify(layers); buildAll(); x.toast('기본값으로 되돌렸어요'); }
     }
   });
   $('lyResetAll').onclick = async () => {
     if (!confirm('모든 레이어의 위치·크기·표시를 처음 상태로 되돌릴까요?')) return;
+    await settle();
     const r = await x.post('/api/xylem/overlay/reset', {});
     if (r.ok) { layers = JSON.parse(JSON.stringify(r.layers)); lastSig = JSON.stringify(layers); buildAll(); x.toast('처음 배치로 되돌렸어요'); }
   };
@@ -382,6 +391,7 @@ export function mount(el, x) {
 
   load();
   return () => {
+    ro.disconnect();
     off();
     document.removeEventListener('keydown', onKey);
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }

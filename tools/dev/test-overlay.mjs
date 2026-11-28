@@ -40,7 +40,7 @@ test('cleanLayer clamps every number and fixes bad enums', () => {
 });
 
 test('cleanLayer rejects bad ids and keeps oversized opts out', () => {
-  assert.throws(() => cleanLayer({ id: '../x', type: 'a' }, null), /id/);
+  assert.throws(() => cleanLayer({ id: '../x', type: 'a' }, null), /ID/);
   assert.throws(() => cleanLayer({ id: '', type: 'a' }, null));
   const c = cleanLayer({ id: 'a', type: 'a', opts: { big: 'x'.repeat(5000) } }, null, { id: 'a', type: 'a', opts: { ok: 1 } });
   assert.deepEqual(c.opts, { ok: 1 });
@@ -355,4 +355,37 @@ test('roulette settings keep sound and clamp volume', async () => {
   assert.equal(s.sound, false); assert.equal(s.volume, 100);
   assert.equal(clean({ volume: -5 }, DEFAULTS).volume, 0);
   assert.equal(clean({ volume: 30 }, clean({ sound: false })).sound, false, 'a volume change keeps mute');
+});
+
+// ---------- prototype keys can't crash the layout (review blocker 5) ----------
+test('profile names like toString / constructor never reach Object.prototype', () => {
+  const evil = JSON.parse('{"activeProfile":"constructor","sceneMap":{"Main":"toString"},"profiles":{"toString":{"layers":[]},"constructor":{"layers":"x"},"__proto__":{"layers":[]}}}');
+  const c = cleanLayout(evil, MANIFEST);
+  assert.equal(c.activeProfile, 'default');
+  assert.ok(Object.hasOwn(c.profiles, 'toString'), 'a real own profile called toString is fine');
+  assert.ok(!Object.hasOwn(c.profiles, 'constructor'), 'a broken one is dropped');
+  assert.ok(Object.hasOwn(c.sceneMap, 'Main'), 'a scene may map to a real profile called toString');
+  const { hub } = setup();
+  for (const name of ['constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+    assert.throws(() => hub.patchLayer('roulette', { x: 1 }, name), /배치/, name);
+    assert.throws(() => hub.setLayers([{ id: 'roulette', z: 1 }], name), /배치/, name);
+    assert.throws(() => hub.reset('roulette', name), /배치/, name);
+  }
+});
+
+test('layout errors are Korean', () => {
+  assert.throws(() => cleanLayer({ id: '../x', type: 'a' }, null), /레이어 ID/);
+});
+
+test('setLayers and reset save at once (spec §3.4), a layer patch is debounced', () => {
+  const store = {};
+  const env = setup();
+  const hub = new OverlayHub(env.pack, { load: () => null, save: (k, v) => { store[k] = JSON.parse(JSON.stringify(v)); }, saveDelay: 60000 });
+  hub.patchLayer('roulette', { x: 5 });
+  assert.equal(store['overlay-layout'], undefined, 'drag updates wait for the debounce');
+  hub.setLayers([{ id: 'roulette', z: 7 }]);
+  assert.equal(store['overlay-layout'].profiles.default.layers.find((l) => l.id === 'roulette').z, 7);
+  delete store['overlay-layout'];
+  hub.reset('roulette');
+  assert.ok(store['overlay-layout'], 'reset saved at once');
 });

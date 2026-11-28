@@ -18,15 +18,19 @@ export function mount(el, x) {
         <div class="hint" style="margin-top:8px">버튼은 방송인이 채팅에 친 것처럼 오버레이로 보내져요 (채팅에는 안 나와요).</div>
       </section>
       <section class="card">
-        <h2>OBS 오버레이 주소</h2>
+        <h2>오버레이 설정</h2>
         <div class="grid2" style="gap:8px">
           <label class="field">대기 시간 (초)<input class="in" id="oLobby" type="number" min="5" max="120" value="25"></label>
           <label class="field">최소 기체 수 (AI 포함)<input class="in" id="oFighters" type="number" min="2" max="12" value="4"></label>
           <label class="field">자동 보스전 (N판마다, 0=끔)<input class="in" id="oBoss" type="number" min="0" max="20" value="0"></label>
           <div class="field">표시<label class="check"><input type="checkbox" id="oBoard" checked> 랭킹</label><label class="check"><input type="checkbox" id="oHelp" checked> 명령어 목록</label><label class="check"><input type="checkbox" id="oWeather" checked> 구름·태양</label></div>
         </div>
-        <div class="copy" style="margin-top:10px"><code id="dfUrl"></code><button class="btn sm" id="dfCopy">복사</button></div>
-        <div class="hint" style="margin-top:6px">OBS → 브라우저 소스, 크기 <b>1920×1080</b> (배경 투명). 이미 추가했다면 주소만 바꾸면 돼요.</div>
+        <div class="row" style="margin-top:10px"><button class="btn accent" id="dfOptSave">저장</button><span class="hint" id="dfOptDirty"></span></div>
+        <div class="hint" style="margin-top:6px">통합 오버레이(오버레이 배치)는 여기 저장한 값을 써요. 다음 라운드부터 적용돼요.</div>
+        <details style="margin-top:10px"><summary class="muted small" style="cursor:pointer">구버전 개별 오버레이 주소 (곧 종료)</summary>
+          <div class="copy" style="margin-top:8px"><code id="dfUrl"></code><button class="btn sm" id="dfCopy">복사</button></div>
+          <div class="hint" style="margin-top:6px">옛 주소는 위 값을 주소 뒤 옵션으로 담아요 (OBS → 브라우저 소스, <b>1920×1080</b>). 주소 옵션이 있으면 그 값이 먼저 적용돼요.</div>
+        </details>
       </section>
     </div>
     <div class="grid2">
@@ -77,7 +81,20 @@ export function mount(el, x) {
     return x.overlayUrl('/dogfight' + (s ? `?${s}` : ''));
   };
   const show = () => { $('dfUrl').textContent = url(); };
-  for (const id of ['oLobby', 'oFighters', 'oBoss', 'oBoard', 'oHelp', 'oWeather']) $(id).addEventListener('input', show);
+  // the options are saved on the server (the unified overlay reads them); the old address above still carries them as ?query
+  let optDirty = false;
+  const optDirtyHint = (d) => { optDirty = d; $('dfOptDirty').textContent = d ? '저장하지 않은 변경이 있어요' : ''; };
+  const optValues = () => ({ lobby: Number($('oLobby').value), fighters: Number($('oFighters').value), boss: Number($('oBoss').value), board: $('oBoard').checked, help: $('oHelp').checked, weather: $('oWeather').checked });
+  function fillOpts(d) {
+    $('oLobby').value = d.lobby ?? 25; $('oFighters').value = d.fighters ?? 4; $('oBoss').value = d.boss ?? 0;
+    $('oBoard').checked = d.board !== false; $('oHelp').checked = d.help !== false; $('oWeather').checked = d.weather !== false;
+    optDirtyHint(false); show();
+  }
+  for (const id of ['oLobby', 'oFighters', 'oBoss', 'oBoard', 'oHelp', 'oWeather']) $(id).addEventListener('input', () => { show(); optDirtyHint(true); });
+  $('dfOptSave').onclick = async () => {
+    const r = await x.post('/api/dogfight/mode', optValues());
+    if (r.ok) { fillOpts(r.mode); x.toast('저장했어요'); }
+  };
 
   // ---------- mode / teams ----------
   const COLORS = ['#ff5a5a', '#4f9dff', '#ffd34d', '#5be37d'];
@@ -123,6 +140,7 @@ export function mount(el, x) {
   return x.onState((st) => {
     const d = st.dogfight;
     if (d) {
+      if (!optDirty && d.lobby != null && JSON.stringify(optValues()) !== JSON.stringify({ lobby: d.lobby, fighters: d.fighters, boss: d.boss, board: d.board, help: d.help, weather: d.weather })) fillOpts(d);
       if (!md || (!mdDirty && mdSaved !== JSON.stringify({ mode: d.mode, teams: d.teams }))) fillMode(d);
       const lh = (d.teamLog || []).slice(0, 8).map((r) => `<div class="row" style="margin:0 0 6px;gap:8px"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${esc(r.color || '#888')}"></span><b>${esc(r.winner || '무승부')}</b> 승리 <span class="muted small">${esc(r.teams.map((t) => `${t.name} ${t.alive}/${t.jets}`).join(' · '))} · ${ago(r.at)}</span></div>`).join('') || '<div class="muted">아직 팀전 기록이 없어요</div>';
       if (lh !== logHtml) { $('dfTeamLog').innerHTML = lh; logHtml = lh; }

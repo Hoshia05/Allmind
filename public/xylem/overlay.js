@@ -122,7 +122,11 @@ function applyLayout({ layers: list }) {
   }
 }
 
-const url = `/api/xylem/overlay/events${PREVIEW || DEMO ? '?preview=1' : ''}`; // a demo or preview is never an "open overlay"
+// a demo or preview is never an "open overlay"; ?only= goes to the server so unlisted features stay switched off
+const qs = new URLSearchParams();
+if (PREVIEW || DEMO) qs.set('preview', '1');
+if (ONLY.size) qs.set('only', [...ONLY].join(','));
+const url = `/api/xylem/overlay/events${qs.size ? `?${qs}` : ''}`;
 connect(url, {
   hello: (d) => {
     if (packVersion && d.pack !== packVersion) return location.reload(); // reconnected to a different pack

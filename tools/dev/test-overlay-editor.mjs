@@ -19,6 +19,7 @@ try {
 
   await page.goto(`${base}/xylem#layout`);
   await page.locator('.lay-box[data-id="draw"]').waitFor();
+  await page.locator('.lay-row[data-id="draw"] .nm').click(); // the selected layer's frame takes the drag, so select draw first
   const box = page.locator('.lay-box[data-id="draw"]');
   const rect = await box.boundingBox();
   assert.ok(rect && rect.width > 0, 'editor should render the draw bounding box');

@@ -723,7 +723,7 @@ export function mount(root, api) {
     a.onended = next; a.onerror = next;
     a.play().catch(next);
   }
-  function enqueueAudio(it) { if (audioQ.length < 8) audioQ.push(it); playNext(); }
+  function enqueueAudio(it) { if (api.preview || api.demo) return; /* the editor preview and ?demo=1 never speak */ if (audioQ.length < 8) audioQ.push(it); playNext(); }
 
   // =====================================================================================================
   //  link to Allmind
