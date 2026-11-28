@@ -8,28 +8,165 @@
       "name": "치즈 룰렛",
       "icon": "🎡",
       "overlay": "/roulette",
-      "panel": "roulette.panel.js"
+      "panel": "roulette.panel.js",
+      "layers": [
+        {
+          "type": "roulette",
+          "name": "치즈 룰렛",
+          "icon": "🎡",
+          "script": "roulette.layer.js",
+          "topic": "roulette",
+          "defaultRect": {
+            "x": 560,
+            "y": 90,
+            "w": 800,
+            "h": 900,
+            "z": 50
+          },
+          "defaultVisible": true,
+          "minSize": {
+            "w": 240,
+            "h": 270
+          },
+          "fit": "native",
+          "aspect": null,
+          "hasAudio": true,
+          "interactive": false,
+          "multi": false,
+          "defaultOpts": {
+            "sound": true,
+            "volume": 80
+          },
+          "fitable": false
+        },
+        {
+          "type": "roulette-board",
+          "name": "룰렛 안내판",
+          "icon": "📋",
+          "script": "roulette-board.layer.js",
+          "topic": "roulette-board",
+          "defaultRect": {
+            "x": 1360,
+            "y": 40,
+            "w": 520,
+            "h": 760,
+            "z": 40
+          },
+          "defaultVisible": true,
+          "minSize": {
+            "w": 260,
+            "h": 200
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": false
+        }
+      ]
     },
     {
       "id": "dogfight",
       "name": "공중전",
       "icon": "✈️",
       "overlay": "/dogfight",
-      "panel": "dogfight.panel.js"
+      "panel": "dogfight.panel.js",
+      "layers": [
+        {
+          "type": "dogfight",
+          "name": "공중전",
+          "icon": "✈️",
+          "script": "dogfight.layer.js",
+          "topic": "dogfight",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 20
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 320,
+            "h": 180
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     },
     {
       "id": "draw",
       "name": "시청자 추첨",
       "icon": "🎟",
       "overlay": "/draw",
-      "panel": "draw.panel.js"
+      "panel": "draw.panel.js",
+      "layers": [
+        {
+          "type": "draw",
+          "name": "시청자 추첨",
+          "icon": "🎟",
+          "script": "draw.layer.js",
+          "topic": "draw",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 60
+          },
+          "defaultVisible": true,
+          "minSize": {
+            "w": 320,
+            "h": 180
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": true,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     },
     {
       "id": "text",
       "name": "텍스트",
       "icon": "🔤",
       "overlay": "/text",
-      "panel": "text.panel.js"
+      "panel": "text.panel.js",
+      "layers": [
+        {
+          "type": "text",
+          "name": "텍스트",
+          "icon": "🔤",
+          "script": "text.layer.js",
+          "topic": "text",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 30
+          },
+          "defaultVisible": true,
+          "minSize": {
+            "w": 320,
+            "h": 180
+          },
+          "fit": "native",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     },
     {
       "id": "vts",
@@ -42,22 +179,59 @@
       "name": "화면 펫",
       "icon": "🐾",
       "overlay": "/pets",
-      "panel": "pets.panel.js"
+      "panel": "pets.panel.js",
+      "layers": [
+        {
+          "type": "pets",
+          "name": "화면 펫",
+          "icon": "🐾",
+          "script": "pets.layer.js",
+          "topic": "pets",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 10
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 320,
+            "h": 180
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     }
   ],
   "files": {
     "dogfight.html": "b1d951d52023e463b6a083b531112d070fe9731e72d6f0581a9bb0c2d3dcaac8",
+    "dogfight.layer.js": "06a9606a6991127b0446ab9d9a8a0dd1e0c97df2e1875b2000a11483e19a6621",
     "dogfight.panel.js": "41331d690be4a59914095516bce18c1ef8024dfc43575d354d2df3db4d34b486",
     "draw.html": "4d8a6425a57642f6e1201ffb4a18585d3bbc3fc2d97689c22ef7b6e3e98f2404",
+    "draw.layer.js": "86b9cd8b4e265a8a26c83e8eb4e041687d019f1de9a3982f5fbb1c724e3010c1",
     "draw.panel.js": "e2a4cfb9f4b1b1a5010f8473acd31bc2de4e358befa25b3e885528b3c5c82923",
     "index.html": "4d25a0d686b47dee0cf5996a3c7c9677ba5d6b6d925c731ef71a1efaf6aaa0d5",
+    "layer-kit.js": "00378f960fd7245c10167a9039daa9106f90a726f49a2d764247d28362edde90",
+    "overlay-bus.js": "426d5842ca2d18885fb33cf2e85116ec316fb31573f465a445f4d23eaa0014d8",
+    "overlay.html": "5622eee4cc0aa650fea150518370b36b5ffb072b52528eaf15b51014c7e8077f",
+    "overlay.js": "3894a422a56092b8be7d63befdcadcf30f4a5d996cb70c5d86453d001827122e",
     "pet-wisp.png": "735955a430bb10abb672be8437524454efee0b004d9418a37a39bd5fc63e765e",
     "pets.html": "fe14c04906f402cfc4c50ef789c55a5aa686f4f8a8c71a925a6df7a916611368",
+    "pets.layer.js": "a0765bb195d04ed1ffa571f06fa122f2a9512f1175cca337154f64458e3a0ca6",
     "pets.panel.js": "d3580a22f01a742bbd8e98f0249354ca5d7537517b6430f65600cdb143663840",
     "roulette-board.html": "fe0bc20b3ff7e8a20b8625a7bcd6389d038a560978d6858bd968a2db7f58d3af",
+    "roulette-board.layer.js": "2c83e9c4085fce488206c5a37aa32c9a0776d83f9278e6516725960e2fa1e06a",
     "roulette.html": "468984d7068994780976cd5abfb3212ea5f58dbbe39d17e93e067fcc9debd6ce",
+    "roulette.layer.js": "f4181c69044d6658078638649a149c39500b61e080239005516c9147c6101f0e",
     "roulette.panel.js": "c41fa55ed79ca67489156866c5a7ca2097c150caebd03be5249e59d467f3077d",
     "text.html": "8f4d3907237dcaf03ee4a0dfb0ef18b491e19e175e85b9956f4786d706ceff39",
+    "text.layer.js": "ceac9afa504a4e662065e3246847a7e2ae03daa09d968fde1481d06d003b0506",
     "text.panel.js": "e5d6c50376c4cb068600435c3ab42d69d638836cf53d7a5423195c9735311343",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
     "xylem.css": "727a32d79991c940961a46dc257128bf6be99da1f2ec3a6607357d2c7453721d",

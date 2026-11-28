@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Xylem 통합 오버레이</title>
+<!--
+  Xylem 통합 오버레이 — OBS 브라우저 소스 하나로 모든 오버레이 기능을 보여줘요 (http://localhost:8080/xylem/overlay.html, 1920×1080, 배경 투명).
+  어디에 얼마나 크게 보일지는 Xylem 페이지의 "오버레이 배치"에서 정해요. 새 기능이 생겨도 OBS 소스를 더할 필요가 없어요.
+  OBS 설정: "OBS를 통해 오디오 제어" 켜기. 점검용: ?demo=1 (샘플 화면, 서버에 연결하지 않아요) · ?only=roulette,draw (이 레이어만)
+  ※ color-scheme: dark 를 쓰면 OBS의 투명 배경이 검게 칠해져요 — 절대 넣지 마세요.
+-->
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent !important; color-scheme: normal; user-select: none; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: center center; overflow: hidden; pointer-events: none; }
+  .xy-layer { position: absolute; overflow: hidden; pointer-events: none; contain: layout style; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module" src="/xylem/overlay.js"></script>
+</body>
+</html>

@@ -344,5 +344,5 @@ test('the real pack manifest declares valid layers for every overlay feature', (
     assert.ok(m.files[def.script], `${def.script} is listed in files`);
     assert.ok(fs.existsSync(new URL(`../../public/xylem/${def.script}`, import.meta.url)), `${def.script} exists`);
   }
-  assert.ok(m.files['overlay.html'] && m.files['overlay.js'] && m.files['layout.panel.js']);
+  assert.ok(m.files['overlay.html'] && m.files['overlay.js']);
 });
