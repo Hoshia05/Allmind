@@ -144,6 +144,7 @@ export function mount(el, x) {
       if (!l) { b.remove(); continue; }
       b.hidden = !l.visible && !opt.hidden;
       b.classList.toggle('hid', !l.visible);
+      b.style.pointerEvents = l.visible ? '' : 'none'; // a hidden full-canvas box must not take the pointer from the layers under it (pick it in the list)
       b.classList.toggle('lock', !!l.locked);
       b.classList.toggle('sel', l.id === sel);
       Object.assign(b.style, { left: pc(l.x, W), top: pc(l.y, H), width: pc(l.w, W), height: pc(l.h, H), zIndex: String(l.z) });

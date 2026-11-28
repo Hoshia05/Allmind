@@ -326,15 +326,19 @@ test('[C2b editor] /xylem#layout drag, resize, eye toggle, reset & multi-page li
   attachErrorListeners(editorPage, errors);
   attachErrorListeners(overlayPage, errors);
   try {
+    // the full-canvas draw / text boxes sit above roulette and would take the pointer: hide them so the drag lands on roulette
+    await api('POST', '/api/xylem/overlay/layer', { id: 'draw', patch: { visible: false } });
+    await api('POST', '/api/xylem/overlay/layer', { id: 'text', patch: { visible: false } });
     await overlayPage.goto(`${BASE}/xylem/overlay.html`, { waitUntil: 'domcontentloaded' });
     await overlayPage.waitForSelector('#stage [data-layer-id="roulette"]');
 
     await editorPage.goto(`${BASE}/xylem#layout`, { waitUntil: 'domcontentloaded' });
     await dashPage.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
 
-    // Expect canvas editor and layer boxes in #layout
-    const box = editorPage.locator('[data-layer-id="roulette"], [data-id="roulette"]').first();
+    // Expect canvas editor and layer boxes in #layout (the sidebar nav buttons also carry data-id, so the box is picked by .lay-box)
+    const box = editorPage.locator('.lay-box[data-id="roulette"]');
     await box.waitFor({ timeout: 4000 });
+    await box.scrollIntoViewIfNeeded(); // the canvas sits below the URL card on a 1280×800 window
     const bb = await box.boundingBox();
     assert.ok(bb && bb.width > 10, 'roulette box should be rendered on the 16:9 canvas');
 
