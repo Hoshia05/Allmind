@@ -1,5 +1,5 @@
 # Allmind: instructions for AI agents
-The code map, working rules, build/release steps and lessons are in [CLAUDE.md](CLAUDE.md); read it first (it applies to every agent, not only Claude).
+The working rules, build/release steps, and dev/test commands are in [CLAUDE.md](CLAUDE.md) (which indexes [code-map.md](docs/agents/code-map.md) and [lessons.md](docs/agents/lessons.md)); read it first (it applies to every agent, not only Claude).
 
 Two rules worth repeating:
 - **Allmind stays standalone.** It must run without Xylem and without the AI assistant, and must not depend on beta features (details in CLAUDE.md, "Working rules").
