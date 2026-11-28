@@ -341,6 +341,24 @@ check('xylem', 'pages', async () => {
   for (const p of ['/xylem', '/dogfight', '/roulette', '/roulette-board', '/text?id=1', '/draw']) out[p] = (await get(p)).status;
   return out;
 });
+// the unified overlay (docs/plans/unified-overlay.md): its page, layout and one multiplexed SSE (no PIN, never a dashboard)
+check('xylem', 'overlay-page', async () => ({ page: (await get('/xylem/overlay.html')).status, host: (await get('/xylem/overlay.js')).status }));
+check('xylem', 'overlay-layout', async () => {
+  const lay = await get('/api/xylem/overlay/layout');
+  const s = sse('/api/xylem/overlay/events');
+  try {
+    const hello = await s.wait((e) => e.event === 'hello');
+    const st = await apiStatus();
+    const patched = await post('/api/xylem/overlay/layer', { id: 'text', patch: { x: 123 } });
+    const ev = await s.wait((e) => e.event === 'layout' && e.data.layers.some((l) => l.id === 'text' && l.x === 123));
+    await post('/api/xylem/overlay/reset', { id: 'text' });
+    return {
+      layout: lay.status, layoutKeys: Object.keys(lay.json || {}).sort(), layerIds: lay.json.layout.profiles.default.layers.map((l) => l.id).sort(),
+      sse: s.status(), helloKeys: Object.keys(hello.data).sort(), patched: patched.status, pushed: !!ev,
+      dashboards: st.dashboards, // an open overlay stream must not count as a dashboard
+    };
+  } finally { s.close(); }
+});
 check('xylem', 'pack-check', async () => result(await post('/api/xylem/check')));
 check('xylem', 'draw', async () => {
   const s = sse('/api/draw/events');

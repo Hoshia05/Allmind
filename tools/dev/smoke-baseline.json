@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-11-24",
-  "version": "0.48.0",
+  "recorded": "2026-11-28",
+  "version": "0.54.0",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -451,8 +451,10 @@
         "dogfight",
         "draw",
         "ok",
+        "overlay",
         "overlays",
         "pack",
+        "pets",
         "roulette",
         "text",
         "vts"
@@ -460,6 +462,7 @@
       "packModules": [
         "dogfight",
         "draw",
+        "pets",
         "roulette",
         "text",
         "vts"
@@ -472,6 +475,37 @@
       "/roulette-board": 200,
       "/text?id=1": 200,
       "/draw": 200
+    },
+    "xylem/overlay-page": {
+      "page": 200,
+      "host": 200
+    },
+    "xylem/overlay-layout": {
+      "layout": 200,
+      "layoutKeys": [
+        "activeTopics",
+        "connections",
+        "defaults",
+        "layout",
+        "ok"
+      ],
+      "layerIds": [
+        "dogfight",
+        "draw",
+        "pets",
+        "roulette",
+        "roulette-board",
+        "text"
+      ],
+      "sse": 200,
+      "helloKeys": [
+        "canvas",
+        "pack",
+        "schemaVersion"
+      ],
+      "patched": 200,
+      "pushed": true,
+      "dashboards": 0
     },
     "xylem/pack-check": {
       "status": 200,
