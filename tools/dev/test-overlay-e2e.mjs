@@ -1,5 +1,5 @@
 // Playwright E2E acceptance tests for the unified Xylem overlay (docs/plans/unified-overlay.md §10.3-10.4
-// and docs/plans/unified-overlay-c2-contract.md). Written against the spec/contract, not the implementation.
+// and the layout/route contract in §3.4 + §4.2). Written against the spec, not the implementation.
 //
 // Usage:
 //   node --test tools/dev/test-overlay-e2e.mjs
@@ -399,4 +399,176 @@ test('[C2c small-ui] /overlay alias serves unified overlay & deprecation notice 
   } finally {
     await ctx.close();
   }
+});
+
+// ============================================================================
+// Regression tests of the review rounds (merged from test-overlay-editor.mjs and test-overlay-fixes.mjs)
+// ============================================================================
+const post = async (p, b = {}) => (await api('POST', p, b)).json;
+const state = async () => (await api('GET', '/api/xylem/state')).json;
+const layerOf = async (id) => (await api('GET', '/api/xylem/overlay/layout')).json.layout.profiles.default.layers.find((l) => l.id === id);
+
+test('[review] editor: one drag saves through the layer API and survives a reload', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  let original;
+
+  try {
+    const layoutRes = await page.request.get(`${BASE}/api/xylem/overlay/layout`);
+    assert.equal(layoutRes.status(), 200, 'layout endpoint should be available');
+    const layoutDoc = await layoutRes.json();
+    assert.equal(layoutDoc.ok, true);
+    original = layoutDoc.layout.profiles[layoutDoc.layout.activeProfile].layers.find((layer) => layer.id === 'draw');
+    assert.ok(original, 'draw layer should exist in the contract fixture');
+
+    await page.goto(`${BASE}/xylem#layout`);
+    await page.locator('.lay-box[data-id="draw"]').waitFor();
+    await page.locator('.lay-row[data-id="draw"] .nm').click(); // the selected layer's frame takes the drag, so select draw first
+    const box = page.locator('.lay-box[data-id="draw"]');
+    const rect = await box.boundingBox();
+    assert.ok(rect && rect.width > 0, 'editor should render the draw bounding box');
+
+    const save = page.waitForResponse((response) =>
+      response.url().endsWith('/api/xylem/overlay/layer') && response.request().method() === 'POST');
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + rect.width / 2 + 32, rect.y + rect.height / 2 + 16, { steps: 4 });
+    await page.mouse.up();
+    const saveResponse = await save;
+    assert.equal(saveResponse.status(), 200, 'drag should save through the layer API');
+    const saved = await saveResponse.json();
+    assert.equal(saved.ok, true);
+    assert.ok(saved.layer.x !== original.x || saved.layer.y !== original.y, 'drag should change saved coordinates');
+
+    await page.reload();
+    await page.locator('.lay-box[data-id="draw"]').waitFor();
+    const roundTripRes = await page.request.get(`${BASE}/api/xylem/overlay/layout`);
+    const roundTrip = await roundTripRes.json();
+    const persisted = roundTrip.layout.profiles[roundTrip.layout.activeProfile].layers.find((layer) => layer.id === 'draw');
+    assert.equal(persisted.x, saved.layer.x, 'X should survive panel reload');
+    assert.equal(persisted.y, saved.layer.y, 'Y should survive panel reload');
+      } finally {
+    if (original) {
+      const { x, y, w, h, z, visible, opacity, locked, fit } = original;
+      await page.request.post(`${BASE}/api/xylem/overlay/layer`, {
+        data: { id: 'draw', patch: { x, y, w, h, z, visible, opacity, locked, fit } },
+      }).catch(() => {});
+    }
+    await page.close();
+  }
+
+});
+
+test('1: a layer selected in the list can be dragged even when draw (z60) covers it, and when it is hidden', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  try {
+    await p.goto(`${BASE}/xylem#layout`);
+    await p.locator('.lay-box[data-id="roulette"]').waitFor();
+    const dragSelected = async (id) => {
+      await p.locator(`.lay-row[data-id="${id}"] .nm`).click();
+      const frame = p.locator('#lyFrame');
+      await frame.scrollIntoViewIfNeeded();
+      const bb = await frame.boundingBox();
+      await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(bb.x + bb.width / 2 + 60, bb.y + bb.height / 2 + 30, { steps: 5 });
+      await p.mouse.up();
+      await sleep(400);
+    };
+    const r0 = await layerOf('roulette'), d0 = await layerOf('draw');
+    await dragSelected('roulette');
+    const r1 = await layerOf('roulette'), d1 = await layerOf('draw');
+    assert.notEqual(r1.x, r0.x, 'roulette moved');
+    assert.equal(d1.x, d0.x, 'draw (on top) did not steal the drag');
+    const q0 = await layerOf('pets');
+    assert.equal(q0.visible, false);
+    await dragSelected('pets');
+    assert.notEqual((await layerOf('pets')).x, q0.x, 'a hidden layer selected in the list can be moved');
+  } finally { await post('/api/xylem/overlay/reset', {}); await ctx.close(); }
+});
+
+test('2: a ?preview=1 draw layer never plays the voice', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext();
+  const count = (page) => page.evaluate(() => window.__plays || 0);
+  const spy = () => {
+    const orig = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { window.__plays = (window.__plays || 0) + 1; return orig.call(this).catch(() => {}); };
+  };
+  const live = await ctx.newPage(), prev = await ctx.newPage();
+  await live.addInitScript(spy);
+  await prev.addInitScript(spy);
+  try {
+    await live.goto(`${BASE}/xylem/overlay.html?only=draw`);
+    await prev.goto(`${BASE}/xylem/overlay.html?only=draw&preview=1`);
+    await sleep(1200);
+    await post('/api/draw/tts-test', { text: '안녕하세요' });
+    await sleep(1500);
+    assert.ok(await count(live) >= 1, 'the live overlay speaks (sanity)');
+    assert.equal(await count(prev), 0, 'the preview stays silent');
+  } finally { await ctx.close(); }
+});
+
+test('3: ?only= reaches the server, so unlisted features stay off', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  try {
+    await p.goto(`${BASE}/xylem/overlay.html?only=roulette`);
+    await sleep(1200);
+    const s = await state();
+    assert.equal(s.overlays.roulette, 1);
+    assert.equal(s.overlays.draw, 0, 'draw is not subscribed');
+    assert.equal(s.overlays.text, 0, 'text is not subscribed');
+  } finally { await ctx.close(); }
+});
+
+test('4: the dogfight panel saves its options on the server', async () => {
+  const defaults = { lobby: 25, fighters: 4, boss: 0, board: true, help: true, weather: true };
+  await post('/api/dogfight/mode', defaults);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = await ctx.newPage();
+  try {
+    await p.goto(`${BASE}/xylem#dogfight`);
+    await p.locator('#oLobby').waitFor();
+    await p.fill('#oLobby', '40');
+    await p.fill('#oFighters', '6');
+    await p.fill('#oBoss', '3');
+    await p.uncheck('#oWeather');
+    await p.click('#dfOptSave');
+    await sleep(600);
+    const d = (await state()).dogfight;
+    assert.deepEqual([d.lobby, d.fighters, d.boss, d.weather, d.board], [40, 6, 3, false, true]);
+    assert.match(await p.locator('#dfUrl').textContent(), /lobby=40/, 'the old address builder still works');
+    await p.reload();
+    await p.locator('#oLobby').waitFor();
+    await sleep(2500);
+    assert.equal(await p.inputValue('#oLobby'), '40', 'the saved value is shown again');
+  } finally { await post('/api/dogfight/mode', defaults); await ctx.close(); }
+});
+
+test('5: a reset right after a drag waits for the drag POSTs that are still on the wire', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  await p.route('**/api/xylem/overlay/layer', async (route) => { await sleep(700); await route.continue(); }); // a slow Wi-Fi
+  try {
+    await p.goto(`${BASE}/xylem#layout`);
+    await p.locator('.lay-box[data-id="roulette"]').waitFor();
+    await p.locator('.lay-row[data-id="roulette"] .nm').click();
+    const frame = p.locator('#lyFrame');
+    await frame.scrollIntoViewIfNeeded();
+    const bb = await frame.boundingBox();
+    await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(bb.x + bb.width / 2 + 60, bb.y + bb.height / 2 + 30, { steps: 5 });
+    await p.mouse.up();
+    await sleep(120); // the first POST is now held up on the wire
+    p.once('dialog', (d) => d.accept());
+    await p.getByRole('button', { name: /전체 초기화/ }).click();
+    await sleep(3000);
+    const r = await layerOf('roulette');
+    assert.equal(r.x, 560, 'the reset came last: the slow drag POST did not land after it');
+  } finally { await post('/api/xylem/overlay/reset', {}); await ctx.close(); }
 });

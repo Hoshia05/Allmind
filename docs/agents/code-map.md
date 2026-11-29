@@ -121,6 +121,12 @@ Google/CHZZK mocks (under :9333 `/g/…`, `/c/…`; fixtures point config there;
 (n-th chunk fails once), `MOCK_DRIVE_DIR`, `MOCK_REC_SIZE=bytes` (size of the fake video), OBS `StartStream`/`StopStream`.
 `ALLMIND_YT_CHECK_MS=4000` speeds up the YouTube checks for tests. Log in on the mock with
 `curl -s -X POST localhost:8080/api/launcher/google-login -d '{}' -H 'content-type: application/json'` → `curl -sL <url>`.
+Other `tools/mock-obs.js` switches: `MOCK_DONATION=<text>` (donation name of the fake feed, default 영도), `MOCK_COUNT=1` (log screenshots per second),
+`MOCK_VIDEO_FPS` / `MOCK_SCREENSHOT_MS` / `MOCK_NO_SCREENCAST=1` (cost and rate of the fake program screenshots), `MOCK_PROGRAM_JPG=<file>` (use that JPEG as the program picture),
+`MOCK_DROPS=1` (dropped frames + congestion in the stream stats), `MOCK_REAL_DURATION=1` (real media length for any file, not just `.opus`),
+`MOCK_NO_BGM=1` (no BGM input), `MOCK_BGM_INACTIVE=1` (BGM source reports not active), `MOCK_STICKY_END=1` (a loaded BGM stays ENDED), `MOCK_GROUP_OK=1` (the Music scene is not a group),
+`MOCK_NO_REMOTE=1` (no 리모컨 page for the dock), `MOCK_REMOTE_LOGIN=1` (the 리모컨 answers "login needed"), `MOCK_CHZZK_NOBLIND=1` (Chzzk answers INSUFFICIENT_SCOPE for blind actions),
+`MOCK_DRIVE_OLDSCOPE=1` (the Google token has only the old drive.file scope), `MOCK_DRIVE_FOLDER=<id>` (a Drive folder the owner "made in the browser", "방송 녹화").
 Updater tests: `MOCK_UPDATE=9.9.9` (fake GitHub release on :9333; `MOCK_UPDATE_BAD=size|hash|mz`,
 `MOCK_UPDATE_NODIGEST=1`), `MOCK_OFFLINE=1` (OBS not streaming — otherwise installs are refused).
 From source the install is always a dry run (downloads + verifies, doesn't start the file); set

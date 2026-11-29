@@ -606,3 +606,17 @@ Because mock tests run in headless Chromium on the dev PC, Stan must verify thes
 - [ ] Switch OBS scenes back and forth (with "Refresh browser when scene becomes active" OFF) — confirm SSE stays connected and layout/state don't reset.
 - [ ] Confirm OBS Browser Source cache clears properly after a Xylem pack update (`지금 적용` reloads the overlay to the new pack version without manually refreshing OBS).
 - [ ] Disable old individual browser sources in OBS and confirm the double-overlay warning in Xylem disappears.
+
+---
+
+## 11. As built (0.54.0 / pack 1.7.0) — where the implementation differs from this plan
+
+- **Transport:** `overlay-bus.js` is a thin `EventSource` wrapper; there is no `BroadcastChannel` sharing (Track B was not merged and the OBS source is the only normal client). `?demo=1` opens its SSE as a preview, so it never opens a feature's gates, but the layers run their own demo data. `?only=` is forwarded to the SSE so the hub subscribes only those topics.
+- **Editor preview:** one opt-in `<iframe src="/xylem/overlay.html?preview=1">` (one extra SSE only while "미리보기 켜기" is on). The editor itself opens no `EventSource`: it uses `x.onState` polling and POST responses. The selected layer's frame takes the pointer (so a covered or hidden layer can be dragged once picked in the list); hidden layers' boxes do not take it.
+- **Layout files:** `overlay-layout.json` in `DATA_DIR`. `POST …/layout` and `…/reset` save at once, `POST …/layer` is debounced (500 ms). Profile lookups use own properties only.
+- **Roulette sound/volume are roulette settings** (`sound` bool, `volume` 0–100, default 80, sent in the `config` event), not layer opts, so the legacy `/roulette` page and the layer share one source. `?sound=0` on the legacy page still mutes.
+- **Dogfight options** (`lobby` 5–300 · `fighters` 2–12 · `boss` 0–50 · `board` · `help` · `weather`) live in the server's dogfight settings (`POST /api/dogfight/mode`); an option given in the old `/dogfight?…` address wins over the saved one.
+- **Manifest `layers[]`:** as in §5.1 plus `fitable` (true for dogfight, draw, text, pets: the editor may offer 맞춤 방식) and no `defaultOpts`.
+- **Fit modes** for fixed 1920×1080 layers come from `layer-kit.js` `kit.stage()`; the wrapper CSS does not use `contain: paint`.
+- **Legacy pages (0.54.1):** `public/xylem/{roulette,roulette-board,draw,dogfight,text,pets}.html` are thin shims that mount the same `*.layer.js` through `legacy-host.js`, fed by their own legacy SSE endpoint (so `Channel.legacySize` and the double-overlay warning still work). Delete `legacy-host.js` and the six shims when the legacy URLs are retired.
+- **Not built:** per-scene profiles (data model only), `/api/v1` changes (none), the Playwright pack hot-swap check (§10.3 #6).

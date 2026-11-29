@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-11-28",
-  "version": "0.54.0",
+  "recorded": "2026-11-29",
+  "version": "0.54.1",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -462,6 +462,7 @@
       "packModules": [
         "dogfight",
         "draw",
+        "layout",
         "pets",
         "roulette",
         "text",
