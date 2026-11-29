@@ -705,6 +705,21 @@ body.phone-mode .devmenu { top: auto; bottom: calc(60px + env(safe-area-inset-bo
 /* live bar: wraps instead of overflowing when space runs out (iPad upright) */
 .livebar { flex-wrap: wrap; row-gap: 6px; }
 .stat.title { flex: 1 1 220px; }
+/* a warn/bad health chip must not change the live bar's line count (it used to push the title to a 2nd row):
+   wide screens keep one line and the title gives way ("…"); narrower ones keep the chip's width steady instead
+   (the 인코딩/렌더 지연 details stay in its tooltip / tap toast) */
+@media (min-width: 1760px) {
+  .livebar { flex-wrap: nowrap; }
+  .stat.title { flex: 1 1 0; min-width: 0; }
+  .livebar > :not(.stat.title) { flex-shrink: 0; }
+}
+@media (max-width: 1759px) {
+  .health .extra { display: none; }
+}
+@media (min-width: 641px) and (max-width: 1759px) {
+  .health .h-rate { display: inline-block; min-width: 6.6em; }
+  .health .h-drop { display: inline-block; min-width: 5.4em; }
+}
 @media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   .livebar { flex-wrap: nowrap; gap: 8px; }
 }
