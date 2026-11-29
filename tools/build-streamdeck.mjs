@@ -42,7 +42,6 @@ try {
   const file = fs.readdirSync(tmp).find((f) => f.endsWith('.streamDeckPlugin'));
   if (!file) throw new Error('streamdeck pack made no file');
   fs.copyFileSync(path.join(tmp, file), path.join(OUT, 'Allmind.streamDeckPlugin'));
-  fs.writeFileSync(path.join(OUT, 'version.txt'), manifest.Version + '\n');
   console.log(`Stream Deck plugin ${manifest.Version} → public/streamdeck/Allmind.streamDeckPlugin (${fs.statSync(path.join(OUT, 'Allmind.streamDeckPlugin')).size} bytes)`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

@@ -68,11 +68,15 @@ await esbuild.build({
 // 2. SEA blob with the web page as assets
 const assets = { 'config.example.json': path.join(ROOT, 'config.example.json') };
 // every file under public/, subfolders included (public/xylem/ = the built-in Xylem pack)
+const noModules = argv.includes('--no-modules');
+const noModuleAssets = new Set(['public/vts-items/aim.png', 'public/vts-items/cheese.png', 'public/vts-items/heart.png', 'public/vts-items/star.png']);
 const walk = (rel) => {
   for (const e of fs.readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
     const r = `${rel}/${e.name}`;
-    if (e.isDirectory()) walk(r);
-    else assets[r] = path.join(ROOT, r);
+    if (e.isDirectory()) {
+      if (noModules && r === 'public/xylem') continue;
+      walk(r);
+    } else if (!(noModules && noModuleAssets.has(r))) assets[r] = path.join(ROOT, r);
   }
 };
 walk('public');
