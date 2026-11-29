@@ -1047,11 +1047,9 @@ const PLAT = {
 const platformIcon = (m) => `<span class="plat ${m.platform === 'youtube' ? 'yt' : 'cz'}" title="${m.platform === 'youtube' ? '유튜브' : '치지직'}">${PLAT[m.platform === 'youtube' ? 'youtube' : 'chzzk']}</span>`;
 
 function chatHtml(m) {
-  const t = new Date(m.time);
-  const tm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  const tm = fmtTime(m.time);
   // Emotes arrive as {:name:} plus a name → image URL map.
-  const text = esc(m.text).replace(/\{:([^:{}]+):\}/g, (all, name) =>
-    m.emojis?.[name] ? `<img class="emo" src="${esc(m.emojis[name])}" alt="${esc(name)}" title="${esc(name)}">` : all);
+  const text = richText(m);
   if (m.kind === 'system') return `<li class="msg system${m.divider ? ' divider' : ''}" data-id="${m.id}">${text}</li>`;
   const yt = m.platform === 'youtube';
   const role = m.role ? `<span class="role ${m.role}">${m.role === 'streamer' ? '스트리머' : yt ? '모더레이터' : '매니저'}</span>` : '';
@@ -1175,7 +1173,7 @@ function renderUserCard() {
     u.firstSeen ? `Allmind에서 처음 본 시각 ${fmtTime(u.firstSeen)}` : '',
   ].filter(Boolean).join(' · ');
   const lines = (u.recent || []).map((r) => {
-    const text = esc(r.text).replace(/\{:([^:{}]+):\}/g, (all, name) => r.emojis?.[name] ? `<img class="emo" src="${esc(r.emojis[name])}" alt="${esc(name)}">` : all);
+    const text = richText(r);
     const tag = r.kind === 'donation' ? `<span class="uc-tag don">${Number(r.amount || 0).toLocaleString('ko-KR')}</span>` : r.kind === 'subscription' ? '<span class="uc-tag sub">구독</span>' : '';
     return `<li><span class="tm">${fmtTime(r.time)}</span>${tag}${text || '<span class="muted">(내용 없음)</span>'}</li>`;
   }).join('');
@@ -1365,8 +1363,7 @@ function richText(m) {
 }
 
 function donHtml(d) {
-  const t = new Date(d.time);
-  const tm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  const tm = fmtTime(d.time);
   let amt, type, cls = d.kind;
   if (d.kind === 'subscription') {
     amt = d.months ? `${d.months}개월` : '구독';

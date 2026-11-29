@@ -721,8 +721,6 @@ function openMod(id) {
   setTimeout(() => m.classList.remove('flash'), 1200);
 }
 document.addEventListener('click', (ev) => {
-  const o = ev.target.closest('[data-open]');
-  if (o) return openMod(o.dataset.open);
   const g = ev.target.closest('a[data-goto]');
   if (g) { ev.preventDefault(); openMod(g.getAttribute('href').slice(1)); }
 });

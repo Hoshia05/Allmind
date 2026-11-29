@@ -55,7 +55,7 @@
     <!-- ================= 기본 ================= -->
     <h3 class="group-h">기본 <span>Allmind가 움직이려면 필요해요 · 처음이면 위에서부터 차례로</span></h3>
 
-    <details class="mod" id="m-obs" data-group="basic" data-name="OBS 연결" data-icon="🎛️">
+    <details class="mod" id="m-obs" data-group="basic">
       <summary><span class="m-ico">🎛️</span><span class="m-t"><b>OBS 연결</b><small>Allmind의 거의 모든 기능이 OBS를 통해 움직여요</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">Allmind는 OBS에 붙어서 BGM을 틀고, 영도·채팅 화면을 대시보드에 보여 주고, 마이크·장면·녹화 상태를 읽어요. OBS에 들어 있는 <b>WebSocket 서버</b>로 연결해요 (OBS 28 이상이면 따로 설치할 건 없어요).</p>
@@ -81,7 +81,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-channel" data-group="basic" data-name="치지직 채널" data-icon="💬">
+    <details class="mod" id="m-channel" data-group="basic">
       <summary><span class="m-ico">💬</span><span class="m-t"><b>치지직 채널</b><small>채팅·시청자·후원을 읽어 와요 (로그인 없이)</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">내 채널 주소만 있으면 로그인 없이 채팅, 후원, 방송 상태를 읽을 수 있어요. 제목·카테고리를 <i>바꾸는</i> 건 아래 <a href="#m-chzzkopen" data-goto>치지직 연동</a>이 따로 필요해요.</p>
@@ -103,7 +103,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-bgm" data-group="basic" data-name="BGM · 사운드보드" data-icon="🎵">
+    <details class="mod" id="m-bgm" data-group="basic">
       <summary><span class="m-ico">🎵</span><span class="m-t"><b>BGM · 사운드보드</b><small>셋리스트 폴더와 효과음 폴더</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">BGM은 OBS의 미디어 소스 하나로 폴더의 노래를 차례로 틀어요. 영도가 나오면 저절로 멈췄다가 끝나면 다시 틀어요. 사운드보드는 짧은 효과음용 소스가 따로 있어요.</p>
@@ -129,7 +129,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-sources" data-group="basic" data-name="화면 소스" data-icon="🖼️">
+    <details class="mod" id="m-sources" data-group="basic">
       <summary><span class="m-ico">🖼️</span><span class="m-t"><b>화면 소스 (영도 · 알림 · 마이크)</b><small>대시보드에 보여 줄 OBS 소스 이름</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">대시보드는 이 OBS 소스들의 화면을 받아서 보여 줘요. 영도 화면은 대시보드에서 누르면 OBS 안의 영도 페이지에 그대로 클릭이 전달돼요 (광고 스킵 등). 이름만 맞으면 OBS 쪽은 바꿀 게 없어요.</p>
@@ -149,7 +149,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-mainpc" data-group="basic" data-name="다른 기기에서 열기" data-icon="🖥️">
+    <details class="mod" id="m-mainpc" data-group="basic">
       <summary><span class="m-ico">🖥️</span><span class="m-t"><b>메인 PC · 아이패드 · 폰에서 열기</b><small>대시보드 주소와 방화벽</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">대시보드는 방송 PC가 아니라 메인 PC, 아이패드, 폰의 브라우저에서 쓰는 게 기본이에요. 같은 공유기(와이파이)에 있으면 아래 주소로 열려요. 방송 PC의 Windows 방화벽이 막고 있으면 한 번 허용해 줘야 해요.</p>
@@ -196,7 +196,7 @@
     <!-- ================= 연동 ================= -->
     <h3 class="group-h">연동 <span>쓰고 싶은 기능만 연결하세요</span></h3>
 
-    <details class="mod" id="m-google" data-group="links" data-name="Google 계정" data-icon="🔑">
+    <details class="mod" id="m-google" data-group="links">
       <summary><span class="m-ico">🔑</span><span class="m-t"><b>Google 계정</b><small>유튜브 아카이브 · 드라이브 업로드에 필요해요</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">Allmind가 내 유튜브 채널에 비공개 방송을 만들고, 드라이브에 녹화를 올리려면 Google의 허락이 필요해요. Google은 개인이 만든 프로그램에게 <b>내 Google Cloud 프로젝트</b>를 하나 만들게 하고, 그 프로젝트의 <b>클라이언트 ID</b>로 로그인하게 해요. Google 비밀번호는 Allmind가 보지 않아요.</p>
@@ -229,7 +229,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-youtube" data-group="links" data-name="유튜브 아카이브" data-icon="▶️">
+    <details class="mod" id="m-youtube" data-group="links">
       <summary><span class="m-ico">▶️</span><span class="m-t"><b>유튜브 아카이브</b><small>방송마다 비공개 다시보기를 자동으로</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">OBS의 <b>Multi-RTMP</b>로 유튜브에도 같이 송출해서 비공개 다시보기를 남겨요. Allmind는 방송마다 유튜브 방송을 미리 만들어 두고 (기본은 <b>비공개</b>), 방송 중에 정한 공개 범위보다 더 공개되면 바로 되돌리고, 송출했는데 유튜브가 시작되지 않으면 대시보드에 알려 줘요. 방송이 끝나면 유튜브 방송도 Allmind가 끝내 둬요.</p>
@@ -261,7 +261,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-drive" data-group="links" data-name="드라이브 업로드" data-icon="☁️">
+    <details class="mod" id="m-drive" data-group="links">
       <summary><span class="m-ico">☁️</span><span class="m-t"><b>드라이브 자동 업로드</b><small>녹화가 끝나면 영상과 ⭐ 마크를 드라이브에</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">방송이 끝나면 녹화 파일과 ⭐ 마크·채팅 파일(….markers.json)을 내 드라이브 폴더에 올려서 편집자와 바로 나눌 수 있어요. 방송·녹화 중에는 올리지 않아서 방송에 영향이 없고, 끊기면 이어서 올려요. 원본 파일은 그대로 둬요.</p>
@@ -283,7 +283,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-chzzkopen" data-group="links" data-name="치지직 연동" data-icon="📝">
+    <details class="mod" id="m-chzzkopen" data-group="links">
       <summary><span class="m-ico">📝</span><span class="m-t"><b>치지직 연동 (방송 준비)</b><small>채팅·후원·구독 읽기 (공식 API), 제목·카테고리·태그, 채팅 보내기, 관리 동작</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why"><b>CHZZK Developers</b>에 내 앱을 등록하고 로그인하면 채팅·후원·구독을 치지직 <b>공식 API</b>로 읽고, 방송 제목·카테고리·태그 바꾸기, 채팅 보내기, 닉네임 카드의 관리 동작도 이걸로 해요. 로그인하지 않으면 채팅·후원은 <a href="#m-channel" data-goto>치지직 채널</a>의 <b>비공식 연결</b>로 읽어요 (관리 동작과 방송 준비는 빠져요).</p>
@@ -308,7 +308,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-remote" data-group="links" data-name="치지직 리모컨" data-icon="⏭️">
+    <details class="mod" id="m-remote" data-group="links">
       <summary><span class="m-ico">⏭️</span><span class="m-t"><b>치지직 리모컨</b><small>영도 넘기기 · 알림 정지 버튼</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body">
         <p class="why">치지직 스튜디오의 <b>리모컨</b> 페이지를 OBS 안에 독으로 열어 두면, 대시보드의 <b>넘기기</b>·<b>알림 정지</b> 버튼이 그 페이지의 버튼을 대신 눌러요. 영도가 나올 때 BGM을 멈추는 데도 이 독의 신호를 같이 써요.</p>
@@ -323,7 +323,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-deck" data-group="links" data-name="스트림덱" data-icon="🎚️">
+    <details class="mod" id="m-deck" data-group="links">
       <summary><span class="m-ico">🎚️</span><span class="m-t"><b>스트림덱</b><small>BGM·사운드보드를 스트림덱 키로</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body" id="deckCard">
         <p class="why">Allmind 플러그인을 깔면 스트림덱 앱에 <b>Allmind</b> 묶음이 생겨요. 키에는 지금 재생 중인 곡·사운드와 볼륨이 보여요. 메인 PC의 스트림덱도, 방송 PC의 스트림덱도 같은 Allmind를 써요. 마이크·장면 전환은 OBS의 스트림덱 기능을 쓰세요.</p>
@@ -357,7 +357,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-api" data-group="links" data-name="API 토큰" data-icon="🔑">
+    <details class="mod" id="m-api" data-group="links">
       <summary><span class="m-ico">🔑</span><span class="m-t"><b>API 토큰</b><small>어시스턴트 같은 다른 프로그램이 Allmind를 쓸 때</small></span><span class="pill" data-pill></span></summary>
       <div class="m-body" id="apiCard">
         <p class="why">어시스턴트(AI 비서) 같은 프로그램은 이 토큰으로 Allmind의 채팅·후원·마크 소식을 받고, 장면 · ⭐ 마크 · BGM · 사운드보드 · 할 일만 조작할 수 있어요. 방송 켜고 끄기, 제목 바꾸기, 채팅 보내기, 시청자 관리, 설정은 토큰으로도 절대 못 해요.</p>
@@ -382,7 +382,7 @@
     <!-- ================= 관리 ================= -->
     <h3 class="group-h">관리</h3>
 
-    <details class="mod" id="m-move" data-name="설정 옮기기">
+    <details class="mod" id="m-move">
       <summary><span class="m-ico">📦</span><span class="m-t"><b>설정 옮기기 (다른 PC로)</b><small>내보내기 · 가져오기</small></span></summary>
       <div class="m-body" id="moveBox">
         <p class="why">설정·로그인·셋리스트 순서·랭킹 등을 파일 하나로 만들어 새 PC로 옮겨요. 파일은 <b>내가 정한 비밀번호</b>로 암호화돼서, 비밀번호 없이는 아무도 (Allmind도) 열 수 없어요. 비밀번호를 잊으면 복구할 수 없어요.</p>
@@ -409,7 +409,7 @@
       </div>
     </details>
 
-    <details class="mod" id="m-etc" data-name="기타">
+    <details class="mod" id="m-etc">
       <summary><span class="m-ico">⚙️</span><span class="m-t"><b>기타</b><small>자동 실행 · 단축키 · 포트 · 설정 폴더</small></span></summary>
       <div class="m-body">
         <div class="fields">

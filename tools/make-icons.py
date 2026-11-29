@@ -5,7 +5,7 @@ a bright core node linked to three nodes on a hex ring (a "mind" made of nodes).
     python3 tools/make-icons.py
 
 Writes public/icon.svg, public/icon-{180,192,512}.png (opaque, for iOS / manifest),
-build/icon.png and build/icon.ico (transparent corners, for the exe).
+build/icon.ico (transparent corners, for the exe).
 Needs Pillow. The drawing lives in the constants below (32x32 grid) and is mirrored
 into icon.svg, so edit it here only.
 """
@@ -79,7 +79,6 @@ def main():
     for n in (180, 192, 512):
         render(n, rounded=False).convert('RGB').save(os.path.join(ROOT, 'public', f'icon-{n}.png'))
     big = render(256, rounded=True)
-    big.save(os.path.join(ROOT, 'build', 'icon.png'))
     sizes = [16, 24, 32, 48, 64, 128, 256]
     big.save(os.path.join(ROOT, 'build', 'icon.ico'), sizes=[(n, n) for n in sizes],
              append_images=[render(n, rounded=True) for n in sizes[:-1]])

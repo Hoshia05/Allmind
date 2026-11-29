@@ -63,11 +63,9 @@ fieldset.move legend { font-size: 11px; font-weight: 800; letter-spacing: .06em;
   position: fixed; inset: 0; background: #000b; display: flex; flex-direction: column; gap: 14px;
   align-items: center; justify-content: center; z-index: 20; font-size: 14px;
 }
-.overlay[hidden] { display: none; }
 .spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .small-addr { font-size: 12px; font-weight: 500; }
-[hidden] { display: none !important; }
 
 /* ---------- update card ---------- */
 .upd-bar { height: 8px; margin-top: 10px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
