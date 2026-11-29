@@ -1,5 +1,5 @@
 // 텍스트 — every Xylem text box on the full canvas, each at its own 3×3 anchor with its own style and animations.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from text.html (which stays for the old per-feature
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from text.html; the old per-feature page now runs this same file through legacy-host.js (for
 // OBS source, one source per box). Runs inside a ShadowRoot; unmount() stops the typewriter and marquee timers.
 import { createKit } from './layer-kit.js';
 
@@ -212,12 +212,22 @@ export function mount(root, api) {
     });
   } else {
     const es = kit.es();
+    // opts.singleBox (the old /text?id=N page, via legacy-host.js): follow one box only — box `boxId`, or the first one when none is named
+    const single = api.opts.singleBox === true;
+    const want = api.opts.boxId ? String(api.opts.boxId) : null;
+    let bound = want;
     es.addEventListener('boxes', (e) => {
-      const list = Array.isArray(e.data) ? e.data : [];
-      for (const b of list) boxFor(b).draw(b);
+      const all = Array.isArray(e.data) ? e.data : [];
+      const list = single ? all.filter((b) => (want ? b.id === want : b.id === (bound || all[0]?.id))) : all;
+      for (const b of list) { bound = b.id; boxFor(b).draw(b); }
       for (const id of [...boxes.keys()]) if (!list.some((b) => b.id === id)) hideBox(id);
     });
-    es.addEventListener('box', (e) => boxFor(e.data).draw(e.data));
+    es.addEventListener('box', (e) => {
+      const b = e.data;
+      if (single && (want ? b.id !== want : bound && b.id !== bound)) return;
+      bound = b.id;
+      boxFor(b).draw(b);
+    });
     es.addEventListener('removed', (e) => hideBox(e.data?.id));
   }
 

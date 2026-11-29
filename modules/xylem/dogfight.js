@@ -1,5 +1,5 @@
 // 공중전 (dogfight) overlay — the server half.
-// The game itself runs in the OBS browser source (public/xylem/dogfight.html, part of the Xylem pack).
+// The game itself runs in the OBS browser source (public/xylem/dogfight.layer.js, part of the Xylem pack).
 // This only relays chat commands (!출격, !미사일 …) to it, and
 // keeps the pilot scoreboard (wins/kills) across streams in DATA_DIR/dogfight.json, plus the
 // game mode (개인전 / 팀전 with 2–4 owner-named teams) and the last team results.

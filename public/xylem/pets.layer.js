@@ -1,6 +1,6 @@
 // 화면 펫 — viewer-summoned pets roaming along the bottom of the screen.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from pets.html (which stays for the old per-feature
-// OBS source). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from pets.html; the old per-feature page now runs this same file through legacy-host.js (for
+// 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
 
 const CSS = `

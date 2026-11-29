@@ -1,6 +1,6 @@
 // 치즈 룰렛 — animates the wheel onto the result Allmind decided, and reports back when it has been shown.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from roulette.html (which stays for the old per-feature
-// OBS source). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from roulette.html; the old per-feature page now runs this same file through legacy-host.js (for
+// 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
 
 const CSS = `
@@ -14,7 +14,7 @@ export function mount(root, api) {
   root.innerHTML = `<style>${CSS}</style><div class="xy-root"><canvas id="c"></canvas></div>`;
 
   // sound and volume are the layer's options (Xylem → 치즈 룰렛 → 효과음); a preview or demo is always silent
-  let SOUND = !api.preview && !api.demo; // sound and volume are Allmind settings (Xylem → 치즈 룰렛 → 공통 설정), they arrive with 'config'
+  let SOUND = api.opts.sound !== false && !api.preview && !api.demo; // opts.sound === false = the old /roulette?sound=0 (muted whatever the setting) // sound and volume are Allmind settings (Xylem → 치즈 룰렛 → 공통 설정), they arrive with 'config'
   let VOLUME = 1; // 80 % = the old fixed loudness
   const DEMO = api.demo;
   const FONT = '"Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif';
@@ -288,7 +288,7 @@ export function mount(root, api) {
   if (!DEMO) {
     const es = kit.es();
     es.addEventListener('config', (e) => { cfg = { fastFrom: 3, wheels: [], roulettes: [], ...e.data };
-      SOUND = cfg.sound !== false && !api.preview && !api.demo;
+      SOUND = cfg.sound !== false && api.opts.sound !== false && !api.preview && !api.demo;
       VOLUME = Math.min(1.25, Math.max(0, (Number(cfg.volume ?? 80) || 0) / 80));
     });
     es.addEventListener('queue', (e) => {

@@ -1,6 +1,6 @@
 // 공중전 — the chat dogfight game (!출격 …) played on screen.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from dogfight.html (which stays for the old per-feature
-// OBS source). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from dogfight.html; the old per-feature page now runs this same file through legacy-host.js (for
+// 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
 
 const CSS = `
@@ -22,15 +22,18 @@ export function mount(root, api) {
   const DEMO = api.demo;
   // the options live on the server now (Xylem → 공중전 → 설정) and arrive with the 'mode' event; these are the defaults until then
   let LOBBY_S = 25, FIGHTERS = 4, SHOW_BOARD = true, SHOW_HELP = true, BOSS_EVERY = 0, WEATHER = true;
-  function applyOpts(c) {
+  // An option the layer was given itself (the old /dogfight?lobby=… address, via legacy-host.js) wins over the server's saved one.
+  function applyOpts(c, own = false) {
     if (!c) return;
-    if (c.lobby != null) LOBBY_S = Math.max(5, Number(c.lobby) || 25);
-    if (c.fighters != null) FIGHTERS = Math.max(2, Math.min(12, Number(c.fighters) || 4));
-    if (c.board != null) SHOW_BOARD = c.board !== false;
-    if (c.help != null) SHOW_HELP = c.help !== false;
-    if (c.boss != null) BOSS_EVERY = Math.max(0, Number(c.boss) || 0);
-    if (c.weather != null) WEATHER = c.weather !== false;
+    const use = (k) => c[k] != null && (own || !(k in api.opts));
+    if (use('lobby')) LOBBY_S = Math.max(5, Number(c.lobby) || 25);
+    if (use('fighters')) FIGHTERS = Math.max(2, Math.min(12, Number(c.fighters) || 4));
+    if (use('board')) SHOW_BOARD = c.board !== false;
+    if (use('help')) SHOW_HELP = c.help !== false;
+    if (use('boss')) BOSS_EVERY = Math.max(0, Number(c.boss) || 0);
+    if (use('weather')) WEATHER = c.weather !== false;
   }
+  applyOpts(api.opts, true);
   const TEAM_LIMIT = 100;      // seconds for a team round; then the team with more jets (then HP) left wins
   // Autopilot styles. Viewers pick with chat; bots get one at random. Only humans show the tag.
   const STYLES = {

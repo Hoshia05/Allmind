@@ -26,10 +26,10 @@ export function mount(el, x) {
           <div class="field">표시<label class="check"><input type="checkbox" id="oBoard" checked> 랭킹</label><label class="check"><input type="checkbox" id="oHelp" checked> 명령어 목록</label><label class="check"><input type="checkbox" id="oWeather" checked> 구름·태양</label></div>
         </div>
         <div class="row" style="margin-top:10px"><button class="btn accent" id="dfOptSave">저장</button><span class="hint" id="dfOptDirty"></span></div>
-        <div class="hint" style="margin-top:6px">여기 저장한 값은 통합 오버레이(오버레이 배치)가 써요. 다음 라운드부터 적용돼요. 예전 개별 주소(/dogfight)는 저장값이 아니라 아래 주소 뒤의 옵션만 읽어요.</div>
+        <div class="hint" style="margin-top:6px">여기 저장한 값은 통합 오버레이(오버레이 배치)가 써요. 다음 라운드부터 적용돼요. 예전 개별 주소(/dogfight)도 이 값을 쓰고, 주소 뒤에 옵션이 있으면 그 옵션이 먼저 적용돼요.</div>
         <details style="margin-top:10px"><summary class="muted small" style="cursor:pointer">구버전 개별 오버레이 주소 (곧 종료)</summary>
           <div class="copy" style="margin-top:8px"><code id="dfUrl"></code><button class="btn sm" id="dfCopy">복사</button></div>
-          <div class="hint" style="margin-top:6px">옛 주소는 위 값을 주소 뒤 옵션으로 담아요 (OBS → 브라우저 소스, <b>1920×1080</b>). 주소 옵션이 있으면 그 값이 먼저 적용돼요.</div>
+          <div class="hint" style="margin-top:6px">옛 주소에 위 값을 옵션으로 담을 수 있어요 (OBS → 브라우저 소스, <b>1920×1080</b>). 주소 옵션이 있으면 저장값보다 먼저 적용돼요.</div>
         </details>
       </section>
     </div>

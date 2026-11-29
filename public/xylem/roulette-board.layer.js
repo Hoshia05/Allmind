@@ -1,6 +1,6 @@
 // 룰렛 안내판 — shows each donation roulette's price and its items with chance and rarity.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from roulette-board.html (which stays for the old per-feature
-// OBS source). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from roulette-board.html; the old per-feature page now runs this same file through legacy-host.js (for
+// 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
 
 const CSS = `

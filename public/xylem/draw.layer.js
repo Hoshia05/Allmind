@@ -1,6 +1,6 @@
 // 시청자 추첨 — the entry banner, the sortie / roulette staging, the winners and their chat radio, and the voice that reads them.
-// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from draw.html (which stays for the old per-feature
-// OBS source). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
+// Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from draw.html; the old per-feature page now runs this same file through legacy-host.js (for
+// 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
 
 const CSS = `
