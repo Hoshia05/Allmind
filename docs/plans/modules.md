@@ -22,7 +22,7 @@ Modules reach the platform only through a small context object (`ctx`); the assi
 - Modules subscribe in-process to `chzzk` events (`live-chat`) and call `chzzk.addExternal/emit`, `chzzkOpen.sendChat`.
 - `src/tts.js` is used only by `draw`; `src/vts.js` (client) only by `vtsthrow` — but the assistant will want both (voice, avatar).
 - The pack mechanism (`src/xylem.js`, `public/xylem/`, `packUrl` = raw GitHub `main/public/xylem/`) is hot-swappable and must keep working.
-- Earlier decision (2026-10-26, `docs/plans/xylem.md`): "no second program" for Xylem, because Allmind refuses full updates while
+- Earlier decision (2026-10-26, `docs/plans/archive/xylem.md`): "no second program" for Xylem, because Allmind refuses full updates while
   streaming. Still true here: the module ships **inside** the exe in the normal build. Only the code boundary and the repo layout change.
 
 ## Design
@@ -127,7 +127,7 @@ Order: **M0 → M1 → M5 → assistant v0 → M2 → assistant v1**; M3/M4 opti
   **Done 2026-11-22** (mock only, not released): Gate 1 signed off by gemini; `src/api.js` + `handleV1()` in `server.js`, settings card
   API 토큰, plugin 1.2.0, contracts v1. Tests: smoke `v1/*` checks, `node tools/dev/v1-client.mjs` (exit test), boundary report unchanged
   (75). gemini's StreamMaid `AllmindClient` was run against the real mock: all commands and events work.
-- **M2 Move Xylem server code** — **done 2026-11-24** (mock-tested; details and the `ctx` additions in `docs/plans/m2-xylem.md`; commands
+- **M2 Move Xylem server code** — **done 2026-11-24** (mock-tested; details and the `ctx` additions in `docs/plans/archive/m2-xylem.md`; commands
   draft `docs/contracts/xylem.md` awaits Gate 3). Plan as written: (`dogfight`, `roulette`, `draw`, `textbox`, `vtsthrow`, `xylem` pack manager) into `modules/xylem/`, registered
   through `ctx`, plus Xylem's `/api/v1/m/xylem/*` commands; `server.js` loses its Xylem imports, routes and `PIN_FREE` entries; the
   boundary check now fails on violations. Smoke script identical. **Before assistant v1.**

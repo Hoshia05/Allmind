@@ -1,4 +1,4 @@
-// OBS controls for the dashboard (docs/plans/obs-controls.md):
+// OBS controls for the dashboard (docs/plans/archive/obs-controls.md):
 //  • stream / recording start-stop (the live bar's LIVE and REC badges open a confirm sheet)
 //  • the "OBS" panel: only the scene items and audio inputs the owner pinned — 👁 on/off, mute, volume, level
 // Lean: everything comes from OBS events (no polling); levels ride on the InputVolumeMeters OBS already sends.

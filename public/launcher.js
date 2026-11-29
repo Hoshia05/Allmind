@@ -569,7 +569,7 @@ async function loadAccess() {
   if (r.ok) renderAccess(r);
 }
 
-// ---------------- 다른 기기에서 열기: 끄기 / 같은 네트워크 + Tailscale / Tailscale만 (docs/plans/remote-access.md) ----------------
+// ---------------- 다른 기기에서 열기: 끄기 / 같은 네트워크 + Tailscale / Tailscale만 (docs/plans/archive/remote-access.md) ----------------
 var remoteMode = null; // var: read by the settings refresh, which can run before this line
 function renderMode(a) {
   if (!a.remoteAccess) return;

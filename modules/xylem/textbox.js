@@ -1,4 +1,4 @@
-// 텍스트 — on-screen text boxes controlled from the Xylem page (docs/plans/textbox.md).
+// 텍스트 — on-screen text boxes controlled from the Xylem page (docs/plans/archive/textbox.md).
 // Each box is one OBS browser source: http://localhost:<port>/text?id=<id> (1920×1080, transparent).
 // The text, every style property and the animations live here; overlays get the whole box on every change
 // over SSE, so typing / dragging a slider shows on stream at once. Saved to DATA_DIR/textbox.json.

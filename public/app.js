@@ -2488,7 +2488,7 @@ $('loopWrap').addEventListener('click', (ev) => { if (ev.target === $('loopWrap'
 setInterval(() => { if (loopEd && !$('loopWrap').hidden && !document.activeElement?.matches?.('#loopBody input')) renderLoop(); }, 1000);
 
 
-// ---------------- OBS: 방송 · 녹화 켜기/끄기 + pinned sources/audio (docs/plans/obs-controls.md) ----------------
+// ---------------- OBS: 방송 · 녹화 켜기/끄기 + pinned sources/audio (docs/plans/archive/obs-controls.md) ----------------
 (() => {
   // --- 방송 · 녹화 sheet (opened from the LIVE pill) ---
   let armed = null; // 'stream:stop' / 'record:stop' after the first press

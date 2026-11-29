@@ -1,4 +1,4 @@
-// 치즈 룰렛 (투네이션-style 룰렛 후원, docs/plans/roulette-v2.md). Several donation roulettes, each with
+// 치즈 룰렛 (투네이션-style 룰렛 후원, docs/plans/archive/roulette-v2.md). Several donation roulettes, each with
 // its own price: a donation of exactly price × n 치즈 (n ≤ maxSpins) spins that roulette n times; any other
 // amount is a normal donation. Plus 무료 룰렛 (wheels) the streamer spins from the Xylem page.
 // Viewers see the odds on the /roulette-board overlay and via the `!룰렛` chat command.

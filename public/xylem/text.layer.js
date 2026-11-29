@@ -218,7 +218,8 @@ export function mount(root, api) {
     let bound = want;
     es.addEventListener('boxes', (e) => {
       const all = Array.isArray(e.data) ? e.data : [];
-      const list = single ? all.filter((b) => (want ? b.id === want : b.id === (bound || all[0]?.id))) : all;
+      if (single && !want && !all.some((b) => b.id === bound)) bound = all[0]?.id ?? null; // the box we followed is gone (a reconnect after a removal): take the first one
+      const list = single ? all.filter((b) => b.id === (want || bound)) : all;
       for (const b of list) { bound = b.id; boxFor(b).draw(b); }
       for (const id of [...boxes.keys()]) if (!list.some((b) => b.id === id)) hideBox(id);
     });
@@ -228,7 +229,7 @@ export function mount(root, api) {
       bound = b.id;
       boxFor(b).draw(b);
     });
-    es.addEventListener('removed', (e) => hideBox(e.data?.id));
+    es.addEventListener('removed', (e) => { if (single && !want && e.data?.id === bound) bound = null; hideBox(e.data?.id); });
   }
 
   return {

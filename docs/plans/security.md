@@ -46,7 +46,7 @@ So the question is: **who can make it do those things?**
   address → 5 min lock (doubling, max 1 h), 30 per hour overall. Turning it on and "모든 기기 로그아웃" destroy every
   connection from other devices. Mock: `ALLMIND_SELF_LOOPBACK_ONLY=1` makes the container's own LAN address act as another device.
 
-- **2026-11-23 (unreleased) — remote-access modes + Serve/Funnel guard** (`docs/plans/remote-access.md`, `src/netmode.js`):
+- **2026-11-23 (unreleased) — remote-access modes + Serve/Funnel guard** (`docs/plans/archive/remote-access.md`, `src/netmode.js`):
   `server.remoteAccess` off / lan / tailscale (migrated on read from `server.host`, so nothing changes until the owner picks), checked
   per request by the caller's address **before** the guard and the PIN: the stream PC itself always; `lan` = private ranges +
   tailnet, public sources refused; `tailscale` = `100.64.0.0/10` + `fd7a:115c:a1e0::/48` only. A request from the stream PC itself

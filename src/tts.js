@@ -1,4 +1,4 @@
-// Text-to-speech for the 시청자 추첨 (docs/plans/draw.md). OBS's browser source (CEF) has no dependable
+// Text-to-speech for the 시청자 추첨 (docs/plans/archive/draw.md). OBS's browser source (CEF) has no dependable
 // speechSynthesis, so the stream PC renders the speech: Windows' built-in Korean voice through PowerShell
 // (System.Speech) → a small WAV file → the draw overlay plays it with <audio>, so OBS mixes it like any other
 // browser source. One line is synthesised at a time, at most MAX_QUEUE wait. Files live in DATA_DIR/tts/ under

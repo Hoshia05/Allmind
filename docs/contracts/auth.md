@@ -28,7 +28,7 @@ use `/api/v1`.
 - Module commands (`/api/v1/m/<id>/…`, added with M2 2026-11-24) use the same codes: a module may answer `bad-request`, `not-allowed`,
   `conflict`, `obs-unavailable` or `not-found` with its own status; anything else it throws becomes 400 `bad-request`.
 - Remote-access mode (added 2026-11-23, settings 다른 기기에서 열기: 끄기 / 같은 네트워크 + Tailscale / Tailscale만, see
-  `docs/plans/remote-access.md`): another device must also be on a network the mode allows; if not, the answer is 403 `lan-off`,
+  `docs/plans/archive/remote-access.md`): another device must also be on a network the mode allows; if not, the answer is 403 `lan-off`,
   the same code as before. A request reaching Allmind through Tailscale Serve/Funnel is refused the same way. A client on the stream
   PC itself (`127.0.0.1`) is allowed in every mode. `lanAccess` in the settings views means "mode isn't 끄기".
 - The request guard still applies: Host allow-list; a request with an `Origin` header must be same-origin (browser pages on other

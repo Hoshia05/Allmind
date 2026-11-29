@@ -1,4 +1,4 @@
-// Remote-access modes (docs/plans/remote-access.md): who may connect besides the stream PC itself.
+// Remote-access modes (docs/plans/archive/remote-access.md): who may connect besides the stream PC itself.
 //   off       — only this PC (Allmind binds 127.0.0.1)
 //   lan       — this PC, private home-network addresses and the tailnet; public source addresses are refused
 //   tailscale — this PC and the tailnet only (100.64.0.0/10, fd7a:115c:a1e0::/48 — Tailscale kb/1015, kb/1033)

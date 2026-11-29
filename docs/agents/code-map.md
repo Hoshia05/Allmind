@@ -127,6 +127,10 @@ Other `tools/mock-obs.js` switches: `MOCK_DONATION=<text>` (donation name of the
 `MOCK_NO_BGM=1` (no BGM input), `MOCK_BGM_INACTIVE=1` (BGM source reports not active), `MOCK_STICKY_END=1` (a loaded BGM stays ENDED), `MOCK_GROUP_OK=1` (the Music scene is not a group),
 `MOCK_NO_REMOTE=1` (no 리모컨 page for the dock), `MOCK_REMOTE_LOGIN=1` (the 리모컨 answers "login needed"), `MOCK_CHZZK_NOBLIND=1` (Chzzk answers INSUFFICIENT_SCOPE for blind actions),
 `MOCK_DRIVE_OLDSCOPE=1` (the Google token has only the old drive.file scope), `MOCK_DRIVE_FOLDER=<id>` (a Drive folder the owner "made in the browser", "방송 녹화").
+More mock switches: `MOCK_FRAMES=<dir>` (real JPEG frames `v00.jpg…` + `idle.jpg` for the program/영도 pictures; `up.sh` points it at `.dev/frames`), `MOCK_OBS_PASSWORD=<pw>` (obs-websocket password; `up.sh` uses `hunter2`),
+`MOCK_OBS_LOADING_MS=<ms>` (like OBS right after it starts: connections are accepted but requests fail for that long), `MOCK_REC_DIR=<dir>` (where the fake recordings go; `up.sh` uses `.dev/rec`),
+`MOCK_NO_DEBUG=1` (no `--remote-debugging-port` on :9222, i.e. OBS opened from its own shortcut). VTube Studio mock (`tools/mock-vts.js`): `MOCK_VTS_PORT` (default 8001),
+`MOCK_VTS_DENY=1` (the owner presses "deny" on the plugin popup), `MOCK_VTS_ANYTOKEN=1` (any saved token authenticates).
 Updater tests: `MOCK_UPDATE=9.9.9` (fake GitHub release on :9333; `MOCK_UPDATE_BAD=size|hash|mz`,
 `MOCK_UPDATE_NODIGEST=1`), `MOCK_OFFLINE=1` (OBS not streaming — otherwise installs are refused).
 From source the install is always a dry run (downloads + verifies, doesn't start the file); set

@@ -1,5 +1,5 @@
 // Xylem — viewer interaction (공중전, 치즈 룰렛, 시청자 추첨, 텍스트, VTS 던지기) as an optional Allmind module
-// (docs/plans/modules.md M2, docs/plans/m2-xylem.md). Reaches the platform only through ctx; every route and page keeps the path
+// (docs/plans/modules.md M2, docs/plans/archive/m2-xylem.md). Reaches the platform only through ctx; every route and page keeps the path
 // it had inside the platform, so the dashboard, the Xylem page, OBS browser sources and the hot-swappable pack keep working.
 // Assistant commands: /api/v1/m/xylem/* (docs/contracts/xylem.md).
 import crypto from 'node:crypto';

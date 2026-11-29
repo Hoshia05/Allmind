@@ -1,4 +1,4 @@
-// 시청자 추첨 panel on the Xylem page (docs/plans/draw.md): open / close the entry (with a countdown), watch the entrants,
+// 시청자 추첨 panel on the Xylem page (docs/plans/archive/draw.md): open / close the entry (with a countdown), watch the entrants,
 // draw, 다시 뽑기 for a winner who doesn't answer, read the winners' chat, and set everything (filters, voice, style).
 // Allmind picks the winners (a fair server-side draw); the /draw overlay in OBS only stages the result.
 export function mount(el, x) {

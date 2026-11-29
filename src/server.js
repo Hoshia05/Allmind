@@ -51,7 +51,7 @@ const VERSION = '0.54.1';
 const args = new Set(process.argv.slice(1).filter((a) => a.startsWith('--')));
 const config = loadConfig();
 const PORT = config.server.port;
-// Remote-access mode (docs/plans/remote-access.md): off / lan / tailscale, migrated on read from server.host.
+// Remote-access mode (docs/plans/archive/remote-access.md): off / lan / tailscale, migrated on read from server.host.
 let MODE = modeOf(config.server);
 
 // ---------- logging (the exe has no console window) ----------
@@ -869,7 +869,7 @@ async function main() {
     'POST /api/sb/volume': (b) => soundboard.setVolume(b.db),
     'POST /api/sb/create-source': async () => ({ scenes: await soundboard.createSource() }),
     'POST /api/mic/toggle': async () => ({ muted: await studio.toggleMic() }),
-    // OBS controls (docs/plans/obs-controls.md)
+    // OBS controls (docs/plans/archive/obs-controls.md)
     'POST /api/obs/output': (b) => obsPanel.output(String(b.what || ''), String(b.action || '')),
     'POST /api/obs/item': (b) => obsPanel.toggleItem(String(b.scene || ''), String(b.source || ''), b.on),
     'POST /api/obs/mute': (b) => obsPanel.setMute(String(b.name || ''), !!b.muted),
@@ -1473,7 +1473,7 @@ async function main() {
     await modulesReady; // only the first requests after start can wait here (a few ms)
     const url = new URL(req.url, 'http://x');
     const key = `${req.method} ${url.pathname}`;
-    // ---------- remote-access mode + Tailscale Serve/Funnel guard (docs/plans/remote-access.md) ----------
+    // ---------- remote-access mode + Tailscale Serve/Funnel guard (docs/plans/archive/remote-access.md) ----------
     // Before the Host check and the PIN: a device the mode doesn't allow never reaches them. A request from the stream PC
     // itself carrying Tailscale's proxy headers came through Serve/Funnel (it would otherwise count as the stream PC).
     {

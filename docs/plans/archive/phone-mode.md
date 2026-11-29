@@ -30,7 +30,7 @@ Switch: ⚙ (이 기기 설정) → 화면: **자동 / 폰 모드 / PC 화면**,
 
 ## How (reuse, don't duplicate)
 - `body.phone-mode` class + CSS; panels are **moved/restyled, not duplicated** — the render functions address
-  elements by id, so one copy of each control. iframes (Xylem) must not be moved after load (see [lessons.md](../agents/lessons.md)).
+  elements by id, so one copy of each control. iframes (Xylem) must not be moved after load (see [lessons.md](../../agents/lessons.md)).
 - The 홈 tab is a new container that hosts *existing* controls where possible (mic button, mark button, scene
   buttons, BGM transport) and a few new compact widgets (pinned OBS rows reuse `#obsBody` rendering, todo "오늘" list).
 - Mirrors: extend the existing "is this panel on screen" check so only the 화면 tab streams.

@@ -1,4 +1,4 @@
-// Xylem pack manager (docs/plans/xylem.md): the overlay + settings-page files under public/xylem/
+// Xylem pack manager (docs/plans/archive/xylem.md): the overlay + settings-page files under public/xylem/
 // can be swapped for a newer version downloaded from GitHub WITHOUT restarting Allmind — so games and
 // the roulette can be patched mid-stream. The server parts (roulette.js, dogfight.js) stay in Allmind.
 import fs from 'node:fs';

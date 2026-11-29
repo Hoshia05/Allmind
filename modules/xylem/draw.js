@@ -1,4 +1,4 @@
-// 시청자 추첨 (viewer draw, docs/plans/draw.md): collect viewers from chat, pick 1…n of them, stage the result
+// 시청자 추첨 (viewer draw, docs/plans/archive/draw.md): collect viewers from chat, pick 1…n of them, stage the result
 // on the /draw overlay (a slot-machine roll, or a 공중전 sortie where the losers get shot down) and read the
 // winners' chat aloud (src/tts.js).
 //

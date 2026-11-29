@@ -1,4 +1,4 @@
-// Unit tests for the remote-access modes (src/netmode.js, docs/plans/remote-access.md). No mock needed:
+// Unit tests for the remote-access modes (src/netmode.js, docs/plans/archive/remote-access.md). No mock needed:
 //   node --test tools/dev/test-netmode.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

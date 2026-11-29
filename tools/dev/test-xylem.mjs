@@ -1,4 +1,4 @@
-// Unit tests for modules/xylem pieces that need no mock server (docs/plans/m2-xylem.md):
+// Unit tests for modules/xylem pieces that need no mock server (docs/plans/archive/m2-xylem.md):
 //   node --test tools/dev/test-xylem.mjs
 // The rule tested here (docs/contracts/xylem.md): an assistant command never makes Xylem speak in chat as the streamer.
 import { test } from 'node:test';

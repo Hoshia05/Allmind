@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Remote-access modes against the mock (docs/plans/remote-access.md). Starts the mock with ALLMIND_SELF_LOOPBACK_ONLY=1, so this
+// Remote-access modes against the mock (docs/plans/archive/remote-access.md). Starts the mock with ALLMIND_SELF_LOOPBACK_ONLY=1, so this
 // PC's own LAN address acts as another LAN device, then checks lan / tailscale and the Tailscale Serve/Funnel guard.
 //   node tools/dev/test-remote.mjs            starts and stops the mock itself
 // Needs an IPv4 LAN address on this PC. `off` isn't switched live here (it rebinds to 127.0.0.1 = a restart); the unit tests
