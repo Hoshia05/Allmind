@@ -448,6 +448,7 @@
         "allmind",
         "board",
         "chat",
+        "christmasTree",
         "decor",
         "dogfight",
         "draw",
@@ -461,6 +462,7 @@
         "vts"
       ],
       "packModules": [
+        "christmas-tree",
         "decor",
         "dogfight",
         "draw",
@@ -493,6 +495,7 @@
         "ok"
       ],
       "layerIds": [
+        "christmas-tree",
         "decor",
         "dogfight",
         "draw",

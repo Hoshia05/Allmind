@@ -14,6 +14,7 @@ import { VTSThrow } from './vtsthrow.js';
 import { ScreenPets } from './pets.js';
 import { OverlayHub } from './overlay.js';
 import { Decor, registerDecorRoutes } from './decor.js';
+import { ChristmasTree, registerChristmasTreeRoutes } from './christmas-tree.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
@@ -64,6 +65,14 @@ export function register(ctx) {
   const decor = new Decor({ obs: ctx.services.obs, dataDir: ctx.dataDir, channel: (snapshot) => xylem.channel(snapshot) });
   overlay.registerTopic('decor', decor.ch);
   registerDecorRoutes(ctx, decor);
+  const christmasTree = new ChristmasTree({
+    obs: ctx.services.obs, channel: (snapshot) => xylem.channel(snapshot),
+    load: ctx.state.load, save: ctx.state.save,
+  });
+  overlay.registerTopic('christmas-tree', christmasTree.ch);
+  registerChristmasTreeRoutes(ctx, christmasTree);
+  ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
+  ctx.events.on('live-chat', (lines) => christmasTree.handleChat(lines));
   ctx.events.on('stream', (active) => { if (active) draw.streamStarted(); }); // "지난 당첨자 제외 (이번 방송)" counts from here
   // while a Xylem page is open, look for a newer pack every 3 min (one small GitHub request)
   setInterval(() => { if (xylemPage.size) xylem.check().catch(() => {}); }, 3 * 60000).unref();
@@ -80,6 +89,7 @@ export function register(ctx) {
     dogfight: dogfight.status(),
     pets: pets.status(),
     decor: decor.status(),
+    christmasTree: christmasTree.status(),
     overlay: overlay.status(),
     vts: { ...vts.status(), throw: vtsThrow.status() },
   });
