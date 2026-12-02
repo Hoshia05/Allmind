@@ -62,7 +62,7 @@ export class Markers extends EventEmitter {
   setStreaming(active) {
     this.streaming = active;
     const r = this.cur;
-    if (active && r && !r.done && !r.paused && r.lostAt == null) r.wasLive = true;
+    if (active && r && !r.done && !r.paused && r.lostAt == null && !r.wasLive) { r.wasLive = true; r.dirty = true; }
   }
 
   // ---------- recording lifecycle ----------
@@ -80,7 +80,7 @@ export class Markers extends EventEmitter {
     } else if (s === 'RESUMED' && r && r.paused) {
       r.paused = false;
       r.runSince = now();
-      if (this.streaming) r.wasLive = true;
+      if (this.streaming && !r.wasLive) { r.wasLive = true; r.dirty = true; }
       this.emit('change');
     } else if (s === 'STOPPING' && r && !r.paused) {
       // freeze the length here: STOPPED can come seconds later, after OBS
@@ -297,6 +297,7 @@ export class Markers extends EventEmitter {
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
     if (a?.held_title) r.heldTitle = String(a.held_title); // the name this part was given (kept across a restart)
+    if (a?.was_live) r.wasLive = true;
     if (r.part > 1) {
       const total = r.activeMs; // OBS's clock now (what _begin got)
       if (Number.isFinite(a?.obs_offset)) {
@@ -467,7 +468,7 @@ export class Markers extends EventEmitter {
     };
     if (this.saveChat) o.chat = r.chat;
     // only while the recording is in progress (so a restart of Allmind can pick the right clock up again); dropped when it ends
-    if (!r.done) o.allmind = { part: r.part || 1, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null };
+    if (!r.done) o.allmind = { part: r.part || 1, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true };
     return o;
   }
 
@@ -521,7 +522,7 @@ export class Markers extends EventEmitter {
     r.activeMs = this._obsT(r, st);
     r.runSince = now();
     r.paused = !!st.outputPaused;
-    if (this.streaming && !r.paused) r.wasLive = true;
+    if (this.streaming && !r.paused && !r.wasLive) { r.wasLive = true; r.dirty = true; }
     r.lastObsMs = st.outputDuration;
   }
 

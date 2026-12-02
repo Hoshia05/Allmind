@@ -27,6 +27,44 @@ test('finished files carry recording time and live overlap, including across str
   assert.equal((await second)[0].wasLive, false, 'finalization does not count as recording live');
 });
 
+test('in-progress markers recovery preserves live overlap after an Allmind restart post-stream', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-markers-recover-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const video = path.join(dir, 'live-outro.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  const obs1 = new EventEmitter();
+  obs1.connected = true;
+  obs1.call = async (req) => {
+    if (req === 'GetRecordStatus') return { outputActive: true, outputDuration: 400000, outputPaused: false };
+    if (req === 'GetRecordDirectory') return { recordDirectory: dir };
+    return {};
+  };
+  const m1 = new Markers(obs1);
+  m1.setStreaming(true);
+  await m1._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: video });
+  m1.addChat({ kind: 'chat', nick: '시청자', text: '안녕' });
+  m1._save(m1.cur);
+  m1.setStreaming(false);
+
+  // Simulate Allmind restarting while OBS is still recording the outro after the stream ended.
+  const obs2 = new EventEmitter();
+  obs2.connected = false;
+  obs2.call = async (req) => {
+    if (req === 'GetRecordStatus') return { outputActive: true, outputDuration: 420000, outputPaused: false };
+    if (req === 'GetRecordDirectory') return { recordDirectory: dir };
+    return {};
+  };
+  const m2 = new Markers(obs2);
+  obs2.connected = true;
+  await m2._sync();
+  const done = once(m2, 'finished');
+  await m2._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: video });
+  const [rec] = await done;
+  assert.equal(rec.wasLive, true, 'recovered recording retains prior live overlap');
+  assert.ok(rec.durationMs >= 420000);
+});
+
 test('auto-upload filters each file, and skipped video and markers can be queued manually after restart', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));

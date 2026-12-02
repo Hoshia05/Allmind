@@ -209,10 +209,8 @@ export function mount(container, x) {
     busy = true;
     try {
       const res = await x.post(BASE + rel, body);
-      if (res.ok) {
-        if (okMsg) x.toast(okMsg);
-        await load();
-      }
+      if (res.ok && okMsg) x.toast(okMsg);
+      await load();
     } finally {
       busy = false;
     }
