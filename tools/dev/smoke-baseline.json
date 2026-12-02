@@ -1,6 +1,6 @@
 {
   "recorded": "2026-12-02",
-  "version": "0.55.0",
+  "version": "0.56.0",
   "checks": {
     "platform/ping": {
       "status": 200,

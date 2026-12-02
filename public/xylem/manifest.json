@@ -1,7 +1,7 @@
 {
-  "version": "1.8.0",
-  "minAllmind": "0.55.0",
-  "notes": "OBS 장면에 따라 바뀌는 시즌 장식을 추가했어요",
+  "version": "1.9.0",
+  "minAllmind": "0.56.0",
+  "notes": "시청자 합작 크리스마스 트리를 추가하고 오버레이 배치·룰렛 볼륨 오류를 고쳤어요",
   "modules": [
     {
       "id": "layout",
