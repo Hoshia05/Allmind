@@ -629,9 +629,15 @@ test('seasonal decor switches on mock OBS events, replays, and stops all work wh
     assert.equal(replay.data.data.scene, 'BRB');
     assert.equal(replay.data.data.set.items.length, 2);
     assert.ok(await page.evaluate(() => window.decorPending()) > 0, 'snow is animating');
+    scene('Main');
+    await layer.locator('canvas').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.decorPending()), 0, 'switching to a dry set stops the snow loop');
+    scene('BRB');
+    await layer.locator('canvas').waitFor();
     assert.ok((await post(base + '/enabled', { on: false })).ok);
     await layer.locator('canvas').waitFor({ state: 'detached' });
     assert.equal(await img.count(), 0);
+    assert.equal(await layer.evaluate((el) => el.shadowRoot.childElementCount), 0);
     assert.equal(await page.evaluate(() => window.decorPending()), 0);
     assert.ok((await post(base + '/enabled', { on: true })).ok);
     await layer.locator('canvas').waitFor();
@@ -648,5 +654,102 @@ test('seasonal decor switches on mock OBS events, replays, and stops all work wh
     await post(base + '/enabled', { on: panel.enabled });
     await post('/api/xylem/overlay/reset', {});
     scene(panel.scene || 'Main');
+    await sleep(300); // the host flushes state after 250 ms, before up/down can restart this mock
+  }
+});
+
+test('seasonal decor editor uploads from the browser, saves touch drags, and exchanges presets', async () => {
+  const base = '/api/xylem/decor';
+  const getDecor = async () => (await api('GET', base)).json;
+  const before = await getDecor();
+  const token = Date.now().toString(36);
+  const setName = 'Editor ' + token, first = token + '-tree.png', second = token + '-lights.png';
+  const ctx = await browser.newContext({ viewport: { width: 834, height: 1024 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  attachErrorListeners(page, errors);
+  try {
+    await page.goto(BASE + '/xylem#decor');
+    const setMenu = page.locator('[data-field="set"]');
+    await setMenu.waitFor();
+    page.once('dialog', (d) => d.accept(setName));
+    await page.getByRole('button', { name: '새 세트' }).tap();
+    await page.locator('.dec-preview').waitFor();
+    const setId = await setMenu.inputValue();
+    assert.ok(setId);
+
+    const png = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 160; canvas.height = 120;
+      canvas.getContext('2d').fillRect(0, 0, 160, 120);
+      return canvas.toDataURL('image/png').split(',')[1];
+    }), 'base64');
+    await page.locator('[data-file="upload"]').setInputFiles([first, second].map((name) => ({
+      name, mimeType: 'image/png', buffer: png,
+    })));
+    await page.getByRole('button', { name: first, exact: true }).tap();
+    const piece = page.locator('.dec-piece');
+    await piece.waitFor();
+    const art = piece.locator('img');
+    await art.waitFor({ state: 'attached', timeout: 5000 });
+    assert.equal(await art.evaluate(async (img) => { await img.decode(); return img.naturalWidth; }), 160);
+    const original = (await getDecor()).sets[setId].items[0];
+
+    // CDP sends touch input through pointer capture, including a move with the finger still down.
+    const cdp = await ctx.newCDPSession(page);
+    await piece.scrollIntoViewIfNeeded();
+    const rect = await piece.boundingBox();
+    const center = { x: Math.round(rect.x + rect.width / 4), y: Math.round(rect.y + rect.height / 4) };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [center] });
+    const patched = page.waitForResponse((r) => r.url() === BASE + base + '/item' && r.ok());
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: center.x + 45, y: center.y + 25 }] });
+    await patched;
+    assert.ok((await getDecor()).sets[setId].items[0].x > original.x, 'the update reaches the server before touchend');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+    await page.locator('[data-field="frame"]').selectOption({ label: second });
+    await page.locator('[data-field="ref"]').selectOption({ label: first });
+    await page.locator('.dec-reference').waitFor();
+    await page.locator('[data-field="show-ref"]').uncheck();
+    await page.locator('.dec-reference').waitFor({ state: 'detached' });
+    const set = (await getDecor()).sets[setId];
+    assert.equal(set.ref, set.items[0].img);
+    assert.equal(set.items[0].frames.length, 1);
+
+    await page.locator('[data-field="snow"]').check();
+    await page.locator('[data-field="edit-snow"]').check();
+    const handle = page.locator('.dec-snow [data-resize]');
+    await handle.scrollIntoViewIfNeeded();
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 45, box.y - 35, { steps: 3 });
+    const snowSaved = page.waitForResponse((r) => r.url() === BASE + base + '/set' && r.ok());
+    await page.mouse.up();
+    await snowSaved;
+    assert.ok((await getDecor()).sets[setId].snow.region.w < 1920);
+
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: '프리셋 내보내기' }).tap();
+    const stream = await (await download).createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const exported = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    assert.equal(exported.sets[setId].name, setName);
+    const preset = { ...exported, sets: { [setId]: exported.sets[setId] },
+      images: Object.fromEntries(Object.entries(exported.images).filter(([, image]) => image.name.startsWith(token))) };
+    const imported = page.waitForResponse((r) => r.url() === BASE + base + '/import' && r.ok());
+    await page.locator('[data-file="import"]').setInputFiles({
+      name: 'preset.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(preset)),
+    });
+    assert.equal((await (await imported).json()).replaced, 1);
+    assert.equal((await getDecor()).sets[setId].name, setName);
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    const current = await getDecor();
+    for (const id of Object.keys(current.sets)) if (!Object.hasOwn(before.sets, id)) await post(base + '/set-delete', { setId: id });
+    for (const id of Object.keys(current.images)) if (!Object.hasOwn(before.images, id)) await post(base + '/image-delete', { id });
+    await sleep(300); // leave a clean fixture for the next run
   }
 });

@@ -1,7 +1,7 @@
 {
-  "version": "1.7.1",
-  "minAllmind": "0.54.0",
-  "notes": "예전 개별 오버레이 주소(/roulette, /draw …)가 통합 오버레이와 같은 코드를 쓰도록 정리했어요 (주소와 옵션은 그대로)",
+  "version": "1.8.0",
+  "minAllmind": "0.55.0",
+  "notes": "OBS 장면에 따라 바뀌는 시즌 장식을 추가했어요",
   "modules": [
     {
       "id": "layout",
@@ -209,9 +209,42 @@
           "fitable": true
         }
       ]
+    },
+    {
+      "id": "decor",
+      "name": "시즌 장식",
+      "icon": "🎄",
+      "panel": "decor.panel.js",
+      "layers": [
+        {
+          "type": "decor",
+          "name": "시즌 장식",
+          "icon": "🎄",
+          "script": "decor.layer.js",
+          "topic": "decor",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 5
+          },
+          "defaultVisible": true,
+          "minSize": {
+            "w": 1920,
+            "h": 1080
+          },
+          "fit": "stretch",
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false
+        }
+      ]
     }
   ],
   "files": {
+    "decor.layer.js": "09ba9a70525ea09f922b24c7e63c481fd938a36d6bbdc438ed262245e3c69730",
+    "decor.panel.js": "b54b20bdc9ca2811f1ac859890f20e99a6173ff9dfd82afc254678bd21b93b91",
     "dogfight.html": "d4e25bc44d3deffd0a0650f995cdfa7e8f6332683f6221754c3472bf574a2185",
     "dogfight.layer.js": "e5a63b4382632c85a07d18dfe7c274c5988fb24d97056804c1e9c66dba28f4ff",
     "dogfight.panel.js": "85ccfe888bd7d652e7d98f30b2576a9876bf5b4b5d5d92f712f44ef64dee8db2",

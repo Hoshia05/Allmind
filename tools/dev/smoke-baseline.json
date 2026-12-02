@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-11-29",
-  "version": "0.54.1",
+  "recorded": "2026-12-02",
+  "version": "0.54.2",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -448,6 +448,7 @@
         "allmind",
         "board",
         "chat",
+        "decor",
         "dogfight",
         "draw",
         "ok",
@@ -460,6 +461,7 @@
         "vts"
       ],
       "packModules": [
+        "decor",
         "dogfight",
         "draw",
         "layout",
@@ -491,6 +493,7 @@
         "ok"
       ],
       "layerIds": [
+        "decor",
         "dogfight",
         "draw",
         "pets",

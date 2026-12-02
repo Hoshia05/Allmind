@@ -337,9 +337,11 @@ test('dogfight cleanMode clamps the overlay options and keeps the old fields', (
 test('the real pack manifest declares valid layers for every overlay feature', () => {
   const m = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));
   const layers = defaultLayoutFromManifest(m).profiles.default.layers;
-  assert.deepEqual(layers.map((l) => l.id).sort(), ['dogfight', 'draw', 'pets', 'roulette', 'roulette-board', 'text']);
+  assert.deepEqual(layers.map((l) => l.id).sort(), ['decor', 'dogfight', 'draw', 'pets', 'roulette', 'roulette-board', 'text']);
   const vis = Object.fromEntries(layers.map((l) => [l.id, l.visible]));
-  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, text: true });
+  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, text: true, decor: true });
+  const decor = layers.find((l) => l.id === 'decor');
+  assert.deepEqual([decor.x, decor.y, decor.w, decor.h, decor.z, decor.fit], [0, 0, 1920, 1080, 5, 'stretch']);
   for (const mod of m.modules) for (const def of mod.layers || []) {
     assert.ok(m.files[def.script], `${def.script} is listed in files`);
     assert.ok(fs.existsSync(new URL(`../../public/xylem/${def.script}`, import.meta.url)), `${def.script} exists`);

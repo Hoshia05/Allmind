@@ -76,15 +76,15 @@ export function imageInfo(buf) {
       i += 2 + len;
     }
   }
-  if (buf.length > 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+  if (buf.length >= 16 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
     const chunk = buf.toString('ascii', 12, 16);
-    if (chunk === 'VP8X') return { type: 'webp', w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
-    if (chunk === 'VP8 ' && buf.length > 30) return { type: 'webp', w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
-    if (chunk === 'VP8L' && buf.length > 25) {
+    if (chunk === 'VP8X' && buf.length >= 30) return { type: 'webp', w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+    if (chunk === 'VP8 ' && buf.length >= 30) return { type: 'webp', w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+    if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2f) {
       const b = buf.readUInt32LE(21);
       return { type: 'webp', w: (b & 0x3fff) + 1, h: ((b >> 14) & 0x3fff) + 1 };
     }
-    return { type: 'webp', w: 256, h: 256 };
+    return null;
   }
   return null;
 }
