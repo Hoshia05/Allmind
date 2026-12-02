@@ -139,3 +139,19 @@ body.embed .x-main { min-height: calc(100vh - 50px); }
 .lay-row button:hover { background: var(--line); color: var(--text); }
 .lay-num { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
 .lay-warn { padding: 8px 12px; border-radius: 9px; border: 1px solid #5a4320; background: #2a2010; color: var(--warn); margin-top: 10px; }
+/* 오버레이 배치: per-scene editor additions (layout.panel.js) */
+.lay-scene { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.lay-canvas.ro .lay-box { cursor: default; opacity: .8; }
+.lay-frame .lay-rot { position: absolute; left: 50%; top: -36px; width: 24px; height: 24px; margin-left: -12px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); pointer-events: auto; touch-action: none; cursor: grab; }
+.lay-frame .lay-rot::after { content: ''; position: absolute; left: 50%; top: 100%; width: 2px; height: 12px; margin-left: -1px; background: #fff; }
+.lay-frame .lay-rot[hidden], .lay-frame .lay-h[hidden] { display: none; }
+.lay-scopebox { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.lay-row button:disabled, .lay-num .in:disabled { opacity: .4; cursor: not-allowed; }
+#lyErr { margin: 0 0 10px; }
+@media (pointer: coarse) {
+  .lay-h { width: 28px; height: 28px; margin: -14px 0 0 -14px; }
+  .lay-frame .lay-rot { width: 34px; height: 34px; margin-left: -17px; top: -52px; }
+  .lay-row button { padding: 8px 12px; }
+  .lay-touch .btn, .lay-scene .btn { min-height: 40px; }
+}
+.lay-scene[hidden], .lay-scene .btn[hidden], .lay-scene .field[hidden] { display: none; }
