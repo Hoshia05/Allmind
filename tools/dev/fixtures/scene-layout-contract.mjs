@@ -134,7 +134,7 @@ export function makeDefaultLayers() {
       opacity: 1,
       locked: false,
       fit: 'native',
-      binding: { boxId: 1 },
+      binding: { boxId: '1' },
       textPlacement: null,
       opts: {},
     },
@@ -152,7 +152,7 @@ export function makeDefaultLayers() {
       opacity: 0.9,
       locked: false,
       fit: 'native',
-      binding: { boxId: 2 },
+      binding: { boxId: '2' },
       textPlacement: { anchor: 'bc', offsetX: 0, offsetY: 40 },
       opts: {},
     },
@@ -316,6 +316,10 @@ export function makeMutationResponses() {
 export function makeSseSequence() {
   const doc = makeContractLayoutDoc();
   const programLayers = doc.profiles[FIXTURE_IDS.PROGRAM_PROFILE].layers;
+  const boxes = [
+    { id: '1', name: '텍스트 1', text: '첫 번째 텍스트', visible: true, style: { anchor: 'bc', offsetX: 0, offsetY: 80 }, anim: { in: 'fade', loop: 'none', change: 'fade', speed: 1 }, rev: 1 },
+    { id: '2', name: '텍스트 2', text: '두 번째 텍스트', visible: true, style: { anchor: 'bc', offsetX: 0, offsetY: 80 }, anim: { in: 'fade', loop: 'none', change: 'fade', speed: 1 }, rev: 1 },
+  ];
   return [
     {
       event: 'hello',
@@ -329,18 +333,18 @@ export function makeSseSequence() {
       event: 'topic',
       data: {
         topic: 'text',
-        event: 'snapshot',
+        event: 'boxes',
         layerId: FIXTURE_IDS.TEXT_LAYER_1,
-        data: { id: 1, text: '첫 번째 텍스트', show: true, style: { anchor: 'bc', offsetX: 0, offsetY: 80 } },
+        data: boxes,
       },
     },
     {
       event: 'topic',
       data: {
         topic: 'text',
-        event: 'snapshot',
+        event: 'boxes',
         layerId: FIXTURE_IDS.TEXT_LAYER_2,
-        data: { id: 2, text: '두 번째 텍스트', show: true, style: { anchor: 'bc', offsetX: 0, offsetY: 80 } },
+        data: boxes,
       },
     },
   ];
