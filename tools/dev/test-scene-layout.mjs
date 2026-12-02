@@ -548,3 +548,61 @@ test('ChristmasTree with deferObsProgram: true skips GetSceneList and GetCurrent
   assert.equal(obs.calls.includes('GetSceneList'), false, 'GetSceneList should NOT be called when deferObsProgram is true');
   assert.equal(obs.calls.includes('GetCurrentProgramScene'), false, 'GetCurrentProgramScene should NOT be called when deferObsProgram is true');
 });
+
+// ---------- Program layout switches at the cut, not when OBS finishes the transition ----------
+// OBS sends CurrentProgramSceneChanged when a transition ENDS, so with a 300 ms fade or a 1-2 s stinger the layout used to
+// change that long after the picture did. SceneTransitionStarted carries no scene name; GetCurrentProgramScene then
+// answers with the destination, so the observer asks at the start of every transition.
+test('Program layout follows SceneTransitionStarted without waiting for CurrentProgramSceneChanged', async () => {
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, '채팅화면');
+  const seen = [];
+  hub.observer.on('program', (s) => seen.push(s));
+
+  // the transition starts: OBS already reports the destination, the end event is still pending
+  obs.programScene = '게임화면';
+  obs.emit('SceneTransitionStarted', { transitionName: 'Fade' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, '게임화면', 'switched at the start of the transition');
+  assert.deepEqual(seen, ['게임화면']);
+  // the end event repeats the scene: nothing changes, no second program event
+  obs.emit('CurrentProgramSceneChanged', { sceneName: '게임화면' });
+  assert.deepEqual(seen, ['게임화면']);
+});
+
+test('Transition start changes nothing when OBS still reports the old Program scene (Studio Mode preview, same scene)', async () => {
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  const seen = [];
+  hub.observer.on('program', (s) => seen.push(s));
+  obs.emit('SceneTransitionStarted', { transitionName: 'Fade' });  // GetCurrentProgramScene still says 채팅화면
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(seen, []);
+  assert.equal(hub.observer.programScene, '채팅화면');
+});
+
+test('A late GetCurrentProgramScene reply from a transition start never overrides a newer Program event or a disconnect', async () => {
+  let release;
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const base = obs.call;
+  obs.call = async (method, params) => {
+    if (method === 'GetCurrentProgramScene' && obs.slow) { await new Promise((r) => { release = r; }); return { currentProgramSceneName: '게임화면' }; }
+    return base(method, params);
+  };
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  obs.slow = true;
+  obs.emit('SceneTransitionStarted', {});
+  obs.emit('CurrentProgramSceneChanged', { sceneName: '대기화면' });   // a newer event wins
+  release();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, '대기화면');
+  obs.emit('SceneTransitionStarted', {});
+  obs.emit('disconnected');
+  release();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, null);
+});

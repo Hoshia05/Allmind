@@ -259,6 +259,10 @@ export class ObsSceneObserver extends EventEmitter {
         this.emit('change', this.snapshot());
       }
     });
+    // OBS only sends CurrentProgramSceneChanged when a transition has finished (300 ms for a fade, seconds for a stinger), so the layout
+    // would lag the picture by that long. SceneTransitionStarted has no scene name, but GetCurrentProgramScene already names the destination.
+    // Studio Mode preview is never read: it still reports the Program scene until a scene really goes to Program.
+    obs.on('SceneTransitionStarted', () => { if (this.connected) this._fetchProgram(this._sceneGen); });
     obs.on('SceneListChanged', ({ scenes } = {}) => {
       if (Array.isArray(scenes)) {
         this._listGen++;
@@ -328,7 +332,7 @@ export class ObsSceneObserver extends EventEmitter {
 
   _fetchProgram(sGen) {
     this.obs.call('GetCurrentProgramScene').then((res) => {
-      if (sGen === this._sceneGen && typeof res?.currentProgramSceneName === 'string') {
+      if (sGen === this._sceneGen && typeof res?.currentProgramSceneName === 'string' && res.currentProgramSceneName !== this.programScene) {
         this.programScene = res.currentProgramSceneName;
         this.emit('program', this.programScene);
         this.emit('change', this.snapshot());

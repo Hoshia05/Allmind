@@ -14,11 +14,13 @@ let current = null; // { id, params, unmount }
 let packVersion = null;
 
 function toast(text, bad = false) {
+  // a burst of the same message shows once (the earlier one is refreshed instead of stacking)
+  for (const old of $('xToasts').children) if (old.textContent === text && old.classList.contains('bad') === bad) { clearTimeout(old._t); old._t = setTimeout(() => old.remove(), bad ? 6000 : 2600); return; }
   const el = document.createElement('div');
   el.className = 'x-toast' + (bad ? ' bad' : '');
   el.textContent = text;
   $('xToasts').append(el);
-  setTimeout(() => el.remove(), bad ? 6000 : 2600);
+  el._t = setTimeout(() => el.remove(), bad ? 6000 : 2600);
 }
 
 async function post(p, body = {}) {
@@ -137,7 +139,10 @@ async function open(id, params = {}) {
   try {
     const mod = await import(`/xylem/${m.panel}?v=${encodeURIComponent(state.pack.version)}`);
     $('xBody').innerHTML = '';
-    current.unmount = mod.mount($('xBody'), x, m) || null;
+    // every visit gets its own container: panels hang listeners on the element they are given, and #xBody lives for the whole session
+    const host = document.createElement('div');
+    $('xBody').append(host);
+    current.unmount = mod.mount(host, x, m) || null;
     if (m.overlay) $('xBody').prepend(legacyNotice());
   } catch (e) {
     $('xBody').innerHTML = `<div class="card"><b>이 패널을 불러오지 못했어요.</b><div class="hint">${esc(e.message)}</div><div class="hint">팩을 되돌리거나 다시 적용해 보세요.</div></div>`;

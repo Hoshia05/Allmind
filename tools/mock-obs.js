@@ -220,7 +220,12 @@ function handle(type, d) {
     case 'SetCurrentProgramScene':
       if (!scene.list.includes(d.sceneName)) throw new Error('no scene');
       scene.current = d.sceneName; log('scene →', d.sceneName);
-      setTimeout(() => broadcast('CurrentProgramSceneChanged', { sceneName: d.sceneName }, 1 << 2), 30);
+      // MOCK_TRANSITION_MS=N: like OBS, SceneTransitionStarted goes out at once and CurrentProgramSceneChanged only when the transition ends
+      // (GetCurrentProgramScene already names the destination in between)
+      if (process.env.MOCK_TRANSITION_MS) {
+        setTimeout(() => broadcast('SceneTransitionStarted', { transitionName: 'Fade' }, 1 << 4), 5);
+        setTimeout(() => broadcast('CurrentProgramSceneChanged', { sceneName: d.sceneName }, 1 << 2), Number(process.env.MOCK_TRANSITION_MS));
+      } else setTimeout(() => broadcast('CurrentProgramSceneChanged', { sceneName: d.sceneName }, 1 << 2), 30);
       return;
     case 'GetSpecialInputs': return { desktop1: 'Desktop Audio', mic1: 'Mic' };
     case 'GetInputMute': need(d.inputName); return { inputMuted: !!need(d.inputName).muted };
