@@ -38,6 +38,7 @@ export class Markers extends EventEmitter {
   constructor(obs, { fallbackDir, saveChat = true, getTitle = () => '' } = {}) {
     super();
     this.obs = obs;
+    this.streaming = false;
     this.getTitle = getTitle;
     this.saveChat = saveChat !== false; // 채팅 로그 저장 (SkyEye용)
     this.chatUp = false; // is the Chzzk chat connected right now
@@ -51,9 +52,17 @@ export class Markers extends EventEmitter {
     obs.on('RecordFileChanged', (e) => this._split(e).catch((err) => this._log('split', err)));
     obs.on('connected', () => this._sync().catch((err) => this._log('sync', err)));
     obs.on('disconnected', () => {
+      this.streaming = false;
       if (this.cur && !this.cur.done) this.cur.lostAt = now();
     });
     if (obs.connected) this._sync().catch(() => {});
+  }
+
+  // Keep evidence of an on-air interval for each file, even when OBS stops the stream first.
+  setStreaming(active) {
+    this.streaming = active;
+    const r = this.cur;
+    if (active && r && !r.done && !r.paused && r.lostAt == null) r.wasLive = true;
   }
 
   // ---------- recording lifecycle ----------
@@ -71,6 +80,7 @@ export class Markers extends EventEmitter {
     } else if (s === 'RESUMED' && r && r.paused) {
       r.paused = false;
       r.runSince = now();
+      if (this.streaming) r.wasLive = true;
       this.emit('change');
     } else if (s === 'STOPPING' && r && !r.paused) {
       // freeze the length here: STOPPED can come seconds later, after OBS
@@ -156,6 +166,7 @@ export class Markers extends EventEmitter {
       activeMs: durationMs,
       runSince: now(),
       paused: !!paused,
+      wasLive: this.streaming && !paused,
       outputPath: outputPath || null,
       dir: outputPath ? path.dirname(outputPath) : null,
       tmpFile: null,
@@ -334,6 +345,8 @@ export class Markers extends EventEmitter {
       markersFile: r.file && fs.existsSync(r.file) ? r.file : null,
       startedAt: r.startedAt,
       title: this.bestTitle(r),
+      durationMs: r.activeMs,
+      wasLive: r.wasLive,
     });
   }
 
@@ -508,6 +521,7 @@ export class Markers extends EventEmitter {
     r.activeMs = this._obsT(r, st);
     r.runSince = now();
     r.paused = !!st.outputPaused;
+    if (this.streaming && !r.paused) r.wasLive = true;
     r.lastObsMs = st.outputDuration;
   }
 

@@ -16,7 +16,12 @@ const SCHEMA = 1;
 const DEFAULT_PROFILE = 'default';
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
-const clampInt = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
+const clampInt = (v, lo, hi, d) => {
+  if (v === null || v === undefined || typeof v === 'boolean' || typeof v === 'object') return d;
+  if (typeof v === 'string' && v.trim() === '') return d;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+};
 
 // manifest.json modules[].layers[] → Map(type → definition)
 export function layerDefs(manifest) {

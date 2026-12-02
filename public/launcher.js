@@ -327,6 +327,7 @@ function fillLinks(r) {
     chzzkClientId: r.chzzk.clientId, chzzkClientSecret: r.chzzk.clientSecret,
     youtubeEnabled: r.youtube.enabled, titleTemplate: r.youtube.titleTemplate, ytPrivacy: r.youtube.privacy, ytChat: r.youtube.chat,
     driveEnabled: r.drive.enabled, nameTemplate: r.drive.nameTemplate, maxMbps: r.drive.maxMbps, driveFolder: r.drive.folder || '',
+    minRecordingSeconds: r.drive.minRecordingSeconds,
   };
   for (const [k, x] of Object.entries(v)) {
     const el = lf.elements[k];

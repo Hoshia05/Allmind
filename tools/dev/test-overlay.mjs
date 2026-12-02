@@ -39,6 +39,13 @@ test('cleanLayer clamps every number and fixes bad enums', () => {
   assert.equal(cleanLayer({ id: 'a', type: 'roulette', x: 10.6 }, def).x, 11);
 });
 
+test('cleanLayer retains layout values on null or blank numbers while accepting explicit zero', () => {
+  const def = MANIFEST.modules[0].layers[0];
+  const previous = cleanLayer({ id: 'roulette', type: 'roulette', x: 560, y: 90, w: 800, h: 900, z: 50 }, def);
+  const next = cleanLayer({ id: 'roulette', type: 'roulette', x: null, y: '', w: null, h: ' ', z: 0 }, def, previous);
+  assert.deepEqual([next.x, next.y, next.w, next.h, next.z], [560, 90, 800, 900, 0]);
+});
+
 test('cleanLayer rejects bad ids and keeps oversized opts out', () => {
   assert.throws(() => cleanLayer({ id: '../x', type: 'a' }, null), /ID/);
   assert.throws(() => cleanLayer({ id: '', type: 'a' }, null));

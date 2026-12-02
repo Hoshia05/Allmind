@@ -1,4 +1,5 @@
-// Automatic Drive upload of each recording + its markers file (docs/plans/google-archive.md).
+// Drive upload of eligible recordings and their markers files (docs/plans/google-archive.md).
+// Skipped recordings can be queued from 방송 준비.
 //
 // - Named "{date} - {title}" (Chzzk title that was up the longest), only on Drive: the local OBS
 //   file keeps its name and is never moved or deleted.
@@ -16,6 +17,13 @@ import { fillTemplate } from './youtube.js';
 
 const CHUNK = 16 * 1024 * 1024; // multiple of 256 KiB, as Drive requires
 const FOLDER_NAME = 'Allmind 녹화';
+const DEFAULT_MIN_RECORDING_SECONDS = 300;
+
+export function cleanMinRecordingSeconds(value, fallback = DEFAULT_MIN_RECORDING_SECONDS) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return fallback;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) ? Math.max(0, Math.min(86400, Math.round(seconds))) : fallback;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const MIME = { '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.flv': 'video/x-flv', '.ts': 'video/mp2t', '.json': 'application/json' };
@@ -58,6 +66,7 @@ export class DriveUploader extends EventEmitter {
   }
 
   get cfg() { return this.config.drive || {}; }
+  get minRecordingSeconds() { return cleanMinRecordingSeconds(this.cfg.minRecordingSeconds); }
   enabled() { return this.cfg.enabled !== false && this.g.has('drive'); }
 
   _save() { saveState('uploads', { folderId: this.folderId, items: this.items.slice(-100) }); }
@@ -67,6 +76,7 @@ export class DriveUploader extends EventEmitter {
     const busy = this.busy();
     return {
       enabled: this.cfg.enabled !== false,
+      minRecordingSeconds: this.minRecordingSeconds,
       folderUrl: this.target() ? `https://drive.google.com/drive/folders/${this.target()}` : this.folderId ? `https://drive.google.com/drive/folders/${this.folderId}` : null,
       folderName: this.folderName || null,
       custom: !!this.target(),
@@ -76,6 +86,7 @@ export class DriveUploader extends EventEmitter {
       speed: this.speed,
       items: this.items.slice(-20).reverse().map((i) => ({
         id: i.id, name: i.name, kind: i.kind, status: i.status, size: i.size, offset: i.offset || 0, error: i.error || null,
+        skipReason: i.skipReason || null,
         url: i.driveId ? `https://drive.google.com/file/d/${i.driveId}/view` : null, at: i.at,
       })),
     };
@@ -83,7 +94,7 @@ export class DriveUploader extends EventEmitter {
 
   // Called when a recording has finished (markers.js 'finished').
   // name: a file name typed in 방송 준비 (without extension); otherwise the template with the title
-  add({ video, markersFile, startedAt, title, name }) {
+  add({ video, markersFile, startedAt, title, name, durationMs, wasLive }) {
     if (!this.enabled() || !video) return;
     let size = 0;
     try { size = fs.statSync(video).size; } catch { console.log(`[drive] video not found: ${video}`); return; }
@@ -91,16 +102,42 @@ export class DriveUploader extends EventEmitter {
     const date = startedAt ? new Date(startedAt) : new Date();
     const ext = path.extname(video).toLowerCase();
     const t = safeName(title) || '녹화';
-    let base = safeName(name || '') || safeName(fillTemplate(this.cfg.nameTemplate || '{date} - {title}', { date, title: t })) || safeName(path.parse(video).name);
+    const reasons = [];
+    const minimum = this.minRecordingSeconds;
+    if (!wasLive) reasons.push('방송 중에 녹화한 구간이 없어요');
+    if (!Number.isFinite(durationMs)) reasons.push('녹화 길이를 확인할 수 없어요');
+    else if (durationMs < minimum * 1000) reasons.push(`녹화 길이 ${Math.floor(durationMs / 1000)}초 (최소 ${minimum}초)`);
+    const skipReason = reasons.join(' · ');
+    const status = skipReason ? 'skipped' : 'waiting';
+    const localName = safeName(path.parse(video).name);
+    let base = skipReason ? localName : safeName(name || '') || safeName(fillTemplate(this.cfg.nameTemplate || '{date} - {title}', { date, title: t })) || localName;
     // same name already used (two recordings with the same title on one day) → " (2)"
     const taken = new Set(this.items.map((i) => i.base));
     if (taken.has(base)) { let n = 2; while (taken.has(`${base} (${n})`)) n++; base = `${base} (${n})`; }
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    this.items.push({ id, kind: 'video', local: video, base, name: base + ext, size, mime: MIME[ext] || 'video/mp4', status: 'waiting', at: Date.now() });
-    if (markersFile) this.items.push({ id: id + 'm', kind: 'markers', local: markersFile, base, name: `${base}.markers.json`, videoName: base + ext, status: 'waiting', at: Date.now(), after: id });
-    console.log(`[drive] queued ${base + ext}${markersFile ? ' + markers' : ''}`);
+    this.items.push({ id, kind: 'video', local: video, base, name: base + ext, size, mime: MIME[ext] || 'video/mp4', status, skipReason, at: Date.now() });
+    if (markersFile) this.items.push({ id: id + 'm', kind: 'markers', local: markersFile, base, name: `${base}.markers.json`, videoName: base + ext, status, at: Date.now(), after: id });
     this._changed();
+    if (skipReason) {
+      console.log(`[drive] skipped auto-upload for ${base + ext}: ${skipReason}`);
+      return;
+    }
+    console.log(`[drive] queued ${base + ext}${markersFile ? ' + markers' : ''}`);
     this.emit('toast', { text: `☁️ 녹화가 끝나면 드라이브에 올려요: ${base + ext}` });
+    this.kick();
+  }
+
+  queueSkipped(id) {
+    const video = this.items.find((i) => i.id === id && i.kind === 'video');
+    if (!video) throw new Error('녹화 파일을 찾을 수 없어요');
+    if (video.status !== 'skipped') return; // an earlier click already queued it
+    if (!this.enabled()) throw new Error('설정 창에서 Google을 연결하고 드라이브 업로드를 켜 주세요');
+    if (!fs.existsSync(video.local)) throw new Error('녹화 파일이 원래 위치에 없어요');
+    video.status = 'waiting';
+    delete video.skipReason;
+    const markers = this.items.find((i) => i.after === id && i.status === 'skipped');
+    if (markers) markers.status = 'waiting';
+    this._changed();
     this.kick();
   }
 

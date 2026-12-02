@@ -573,6 +573,78 @@ test('5: a reset right after a drag waits for the drag POSTs that are still on t
   } finally { await post('/api/xylem/overlay/reset', {}); await ctx.close(); }
 });
 
+test('layout keeps the opposite corner anchored during Shift resize', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = await ctx.newPage();
+  try {
+    await p.goto(`${BASE}/xylem#layout`);
+    await p.locator('.lay-row[data-id="roulette"] .nm').click();
+    const handle = p.locator('#lyFrame [data-h="nw"]');
+    await handle.scrollIntoViewIfNeeded();
+    const bb = await handle.boundingBox();
+    await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await p.keyboard.down('Shift');
+    await p.keyboard.down('Alt'); // disable snapping
+    await p.mouse.down();
+    await p.mouse.move(bb.x + bb.width / 2 - 130, bb.y + bb.height / 2 + 30, { steps: 4 });
+    await p.mouse.up();
+    await p.keyboard.up('Alt');
+    await p.keyboard.up('Shift');
+    await p.waitForFunction(async () => (await (await fetch('/api/xylem/overlay/layout')).json()).layout.profiles.default.layers.find((l) => l.id === 'roulette')?.h === 1080);
+    const l = await layerOf('roulette');
+    assert.deepEqual([l.x, l.y, l.w, l.h], [400, -90, 960, 1080]);
+  } finally {
+    await ctx.close();
+    await post('/api/xylem/overlay/reset', {});
+  }
+});
+
+test('layout ignores cleared numbers', async () => {
+  await post('/api/xylem/overlay/reset', {});
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  try {
+    await p.goto(`${BASE}/xylem#layout`);
+    await p.locator('.lay-row[data-id="roulette"] .nm').click();
+    const x = p.locator('#lyInsp [data-k="x"]');
+    await x.fill('');
+    await x.press('Tab');
+    assert.equal(await x.inputValue(), '560');
+  } finally {
+    await ctx.close();
+    await post('/api/xylem/overlay/reset', {});
+  }
+});
+
+test('zero roulette volume creates no audio context or oscillators', async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  const prior = (await api('GET', '/api/xylem/state')).json.roulette.settings;
+  await post('/api/roulette/settings', { settings: { ...prior, sound: true, volume: 0 } });
+  await p.addInitScript(() => {
+    window.contexts = 0;
+    const RealAudioContext = window.AudioContext;
+    window.AudioContext = class extends RealAudioContext {
+      constructor() { super(); window.contexts++; }
+    };
+  });
+  try {
+    await p.goto(`${BASE}/overlay?only=roulette`);
+    await p.waitForSelector('[data-layer-id="roulette"] canvas');
+    const r = await api('POST', '/api/roulette/test', { spins: 1 });
+    assert.equal(r.json.spins.length, 1);
+    await sleep(2000); // the wheel enters and starts ticking over slices
+    assert.equal(await p.evaluate(() => window.contexts), 0);
+    await post('/api/roulette/settings', { settings: { ...prior, sound: true, volume: 80 } });
+    await p.waitForFunction(() => window.contexts > 0);
+  } finally {
+    await ctx.close();
+    await post('/api/roulette/skip', {});
+    await post('/api/roulette/settings', { settings: prior });
+  }
+});
+
 test('seasonal decor switches on mock OBS events, replays, and stops all work when disabled or hidden', async () => {
   const base = '/api/xylem/decor';
   const panel = (await api('GET', base)).json;

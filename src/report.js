@@ -181,7 +181,7 @@ export class StreamReports extends EventEmitter {
   // the upload rows of a report's recording (Drive queue items made after the stream started)
   uploads(rep) {
     return this.c.drive.status().items.filter((i) => i.at >= rep.startedAt && i.at <= (rep.endedAt || Date.now()) + 6 * 3600000 && i.kind === 'video')
-      .map((i) => ({ name: i.name, status: i.status, pct: i.size ? Math.floor((i.offset / i.size) * 100) : 0, url: i.url, error: i.error }));
+      .map((i) => ({ name: i.name, status: i.status, pct: i.size ? Math.floor((i.offset / i.size) * 100) : 0, url: i.url, error: i.error, skipReason: i.skipReason }));
   }
   view(id) {
     const rep = id ? this.list.find((x) => x.id === id) : this.list.at(-1);

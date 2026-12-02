@@ -252,9 +252,17 @@ export function mount(el, x) {
       }
       if (right - left < min.w) { if (m.includes('w')) left = right - min.w; else right = left + min.w; }
       if (bottom - top < min.h) { if (m.includes('n')) top = bottom - min.h; else bottom = top + min.h; }
+      if (right - left > W) { if (m.includes('w')) left = right - W; else right = left + W; }
+      if (bottom - top > H) { if (m.includes('n')) top = bottom - H; else bottom = top + H; }
       nw = right - left; nh = bottom - top; nx = left; ny = top;
       if (ev.shiftKey && m.length === 2) { // corner + Shift keeps the shape
+        const loW = Math.max(min.w, min.h * drag.ratio);
+        const hiW = Math.min(W, H * drag.ratio);
+        nw = clamp(nw, loW, Math.max(loW, hiW));
         nh = nw / drag.ratio;
+        nw = Math.round(clamp(nw, min.w, W));
+        nh = Math.round(clamp(nh, min.h, H));
+        if (m.includes('w')) nx = o.x + o.w - nw;
         if (m.includes('n')) ny = o.y + o.h - nh;
       }
     }
@@ -352,6 +360,7 @@ export function mount(el, x) {
     const t = ev.target;
     if (!l) return;
     if (t.dataset.k) {
+      if (t.value.trim() === '') { t.value = l[t.dataset.k]; return; }
       const n = Number(t.value);
       if (!Number.isFinite(n)) { t.value = l[t.dataset.k]; return; }
       edit(l.id, { [t.dataset.k]: Math.round(n) });

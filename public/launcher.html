@@ -273,10 +273,11 @@
           <li data-step="drive.folder"><i>(선택)</i> 드라이브에서 올릴 폴더를 열고, 주소창의 링크를 <b>올릴 폴더</b>에 붙여 넣고 저장해요. 비워 두면 "Allmind 녹화" 폴더를 만들어요.</li>
         </ol>
         <div class="fields">
-          <label class="check"><input form="linksForm" type="checkbox" name="driveEnabled"><span>녹화가 끝나면 영상과 ….markers.json을 드라이브에 올리기</span></label>
+          <label class="check"><input form="linksForm" type="checkbox" name="driveEnabled"><span>방송 중에 녹화한 영상과 ….markers.json을 드라이브에 자동으로 올리기</span></label>
           <label>올릴 폴더 <span class="hint">드라이브 폴더 링크</span><input form="linksForm" type="text" name="driveFolder" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off"></label>
           <div class="hint" id="driveFolderNote"></div>
           <label>파일 이름 형식 <span class="hint">{date}, {title} — 그 녹화에서 가장 오래 걸려 있던 치지직 제목</span><input form="linksForm" type="text" name="nameTemplate" placeholder="{date} - {title}"></label>
+          <label>자동으로 올릴 녹화의 최소 길이 (초) <span class="hint">기본 300초 · 0이면 길이 제한을 꺼요</span><input form="linksForm" type="number" name="minRecordingSeconds" min="0" max="86400" step="1"></label>
           <label>업로드 속도 제한 (Mbps) <span class="hint">0 = 제한 없음</span><input form="linksForm" type="number" name="maxMbps" min="0" max="1000"></label>
         </div>
         <div class="m-save"><button class="btn accent" type="submit" form="linksForm">저장</button></div>

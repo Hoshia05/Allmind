@@ -26,7 +26,7 @@ import { Google } from './google.js';
 import { YouTubeGuard, fillTemplate } from './youtube.js';
 import { YouTubeChat } from './ytchat.js';
 import { ViewerCard } from './viewercard.js';
-import { DriveUploader, safeName, parseFolderId } from './drive.js';
+import { DriveUploader, safeName, parseFolderId, cleanMinRecordingSeconds } from './drive.js';
 import { ChzzkOpen, cleanTags } from './chzzkopen.js';
 import { loadState, saveState, freezeState, configPath as cfgPath } from './config.js';
 import * as backup from './backup.js';
@@ -518,6 +518,7 @@ async function main() {
   for (const x of [youtube, drive]) x.on('toast', (t) => sendAll('toast', { long: true, ...t }));
   // OBS's own stream output (the Multi-RTMP plugin's outputs aren't visible over obs-websocket)
   const setStreaming = (active) => {
+    markers.setStreaming(active);
     if (active === obsStreaming) return;
     obsStreaming = active;
     obsStreamStartedAt = active ? Date.now() : 0;
@@ -931,6 +932,7 @@ async function main() {
 
     'POST /api/drive/rename': (b) => drive.rename(b.id, b.name),
     'POST /api/drive/retry': (b) => drive.retry(b.id),
+    'POST /api/drive/queue-skipped': (b) => drive.queueSkipped(b.id),
     'POST /api/drive/remove': (b) => drive.remove(b.id),
 
     'POST /api/todo/add': (b) => todo.add(b),
@@ -1215,7 +1217,12 @@ async function main() {
       const y = { enabled: !!b.youtubeEnabled, titleTemplate: String(b.titleTemplate || '{date} - {title}').trim() || '{date} - {title}', privacy: ['private', 'unlisted', 'public'].includes(b.ytPrivacy) ? b.ytPrivacy : 'private', chat: b.ytChat !== false };
       const folder = String(b.driveFolder || '').trim();
       if (folder && !parseFolderId(folder)) throw new Error('드라이브 폴더 링크를 확인해 주세요 (…/drive/folders/… 형태)');
-      const d = { folder, enabled: !!b.driveEnabled, nameTemplate: String(b.nameTemplate || '{date} - {title}').trim() || '{date} - {title}', maxMbps: Math.max(0, Number(b.maxMbps) || 0) };
+      const d = {
+        folder, enabled: !!b.driveEnabled,
+        nameTemplate: String(b.nameTemplate || '{date} - {title}').trim() || '{date} - {title}',
+        maxMbps: Math.max(0, Number(b.maxMbps) || 0),
+        minRecordingSeconds: cleanMinRecordingSeconds(b.minRecordingSeconds, drive.minRecordingSeconds),
+      };
       saveConfig({ google: g, chzzkOpen: c, youtube: y, drive: d });
       // apply now, no restart needed
       config.google = { ...(config.google || {}), ...g };

@@ -904,18 +904,19 @@ function renderUploads() {
   if (d.folderUrl) $('driveFolder').href = d.folderUrl;
   const vids = (d.items || []).filter((i) => i.kind === 'video');
   let html;
-  if (!S.google?.drive) html = '<li class="muted small">Google에 로그인하면 녹화가 끝날 때마다 자동으로 올려요 (방송 PC 설정 창)</li>';
+  if (!S.google?.drive) html = '<li class="muted small">Google에 로그인하면 방송 중에 만든 녹화를 자동으로 올릴 수 있어요 (방송 PC 설정 창)</li>';
   else if (!vids.length) html = '<li class="muted small">아직 올린 녹화가 없어요. 녹화가 끝나면 여기에 나타나요.</li>';
   else {
-    const label = { waiting: d.paused ? '방송·녹화가 끝나면 올려요' : '대기 중', uploading: '올리는 중', done: '완료', error: '실패' };
+    const label = { waiting: d.paused ? '방송·녹화가 끝나면 올려요' : '대기 중', uploading: '올리는 중', done: '완료', error: '실패', skipped: '자동 업로드 건너뜀' };
     html = vids.map((i) => {
       const editable = i.status === 'waiting' && !i.offset;
       const name = editable ? `<input class="up-name" data-id="${esc(i.id)}" value="${esc(i.name)}" title="올리기 전이라 이름을 바꿀 수 있어요">` : i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.name)}</a>` : `<span>${esc(i.name)}</span>`;
       const bar = i.status === 'uploading' || (i.status === 'waiting' && i.offset) ? `<div class="up-bar"><i style="width:${pct(i)}%"></i></div>` : '';
       const retry = i.status === 'error' ? `<button class="btn small-btn" data-up="retry" data-id="${esc(i.id)}">다시 시도</button>` : '';
+      const manual = i.status === 'skipped' && d.enabled ? `<button class="btn small-btn" data-up="queue-skipped" data-id="${esc(i.id)}">직접 올리기</button>` : '';
       const rm = i.status !== 'uploading' ? `<button class="btn ghost small-btn" data-up="remove" data-id="${esc(i.id)}" title="목록에서 지우기 (파일은 그대로)">✕</button>` : '';
       const sizeGb = (i.size / 2 ** 30).toFixed(2);
-      return `<li class="up ${i.status}"><div class="up-top">${name}${retry}${rm}</div><div class="muted small">${label[i.status] || i.status}${i.status === 'uploading' || i.offset ? ` · ${pct(i)}%` : ''} · ${sizeGb} GB${i.error ? ` · ${esc(i.error)}` : ''}</div>${bar}</li>`;
+      return `<li class="up ${i.status}"><div class="up-top">${name}${retry}${manual}${rm}</div><div class="muted small">${label[i.status] || i.status}${i.status === 'uploading' || i.offset ? ` · ${pct(i)}%` : ''} · ${sizeGb} GB${i.skipReason ? ` · ${esc(i.skipReason)}` : ''}${i.error ? ` · ${esc(i.error)}` : ''}</div>${bar}</li>`;
     }).join('');
   }
   if (document.activeElement?.classList.contains('up-name')) return; // don't rebuild while a name is being typed
@@ -2055,7 +2056,7 @@ async function showReport(id) {
   const q = (v, warn, bad) => (v == null ? '<span class="muted">–</span>' : `<span class="${v >= bad ? 'rep-bad' : v >= warn ? 'rep-warn' : 'rep-good'}">${v}%</span>`);
   const card = (k, v, sub = '') => `<div class="rep-card"><div class="k">${k}</div><div class="v">${v}</div>${sub ? `<div class="s">${sub}</div>` : ''}</div>`;
   const up = p.uploads || [];
-  const upHtml = up.length ? up.map((u) => `<li>${esc(u.name)} — ${u.status === 'done' ? `<span class="rep-good">올림</span>${u.url ? ` · <a href="${esc(u.url)}" target="_blank" rel="noopener">열기</a>` : ''}` : u.status === 'uploading' ? `올리는 중 ${u.pct}%` : u.status === 'error' ? `<span class="rep-bad">실패</span> ${esc(u.error || '')}` : '대기 중'}</li>`).join('') : '<li class="muted">이 방송의 녹화 업로드가 없어요</li>';
+  const upHtml = up.length ? up.map((u) => `<li>${esc(u.name)} — ${u.status === 'done' ? `<span class="rep-good">올림</span>${u.url ? ` · <a href="${esc(u.url)}" target="_blank" rel="noopener">열기</a>` : ''}` : u.status === 'uploading' ? `올리는 중 ${u.pct}%` : u.status === 'error' ? `<span class="rep-bad">실패</span> ${esc(u.error || '')}` : u.status === 'skipped' ? `자동 업로드 건너뜀 · ${esc(u.skipReason || '')}` : '대기 중'}</li>`).join('') : '<li class="muted">이 방송의 녹화 업로드가 없어요</li>';
   $('reportBody').innerHTML = `
     <div class="rep-title">${esc(p.title || '제목 없음')}</div>
     <div class="rep-when">${esc(fmtWhen(p.startedAt))} – ${esc(fmtWhen(p.endedAt))}${p.category ? ` · ${esc(p.category)}` : ''}${p.stale ? ' · Allmind가 꺼져 있어서 끝 부분은 빠졌을 수 있어요' : ''}</div>

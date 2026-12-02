@@ -44,7 +44,7 @@ export function mount(root, api) {
   // ---------- sound (WebAudio; OBS captures browser-source audio) ----------
   let ac = null;
   function beep(freq, dur, vol = 0.12, type = 'triangle', delay = 0) {
-    if (!SOUND) return;
+    if (!SOUND || VOLUME <= 0) return;
     try {
       ac ||= new AudioContext();
       const t = ac.currentTime + delay;
