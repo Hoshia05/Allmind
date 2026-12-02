@@ -1,8 +1,8 @@
 {
-  "version": "1.9.0",
-  "minAllmind": "0.56.0",
+  "version": "2.0.0",
+  "minAllmind": "0.57.0",
   "overlayLayoutVersion": 2,
-  "notes": "시청자 합작 크리스마스 트리를 추가하고 오버레이 배치·룰렛 볼륨 오류를 고쳤어요",
+  "notes": "OBS 장면별 오버레이 배치, 레이어 회전, 글상자 개별 배치와 모든 장면에서 숨기기를 추가했어요",
   "modules": [
     {
       "id": "layout",
