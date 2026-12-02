@@ -9,7 +9,7 @@ import { Channel } from '../../modules/xylem/pack.js';
 import { TextBoxes } from '../../modules/xylem/textbox.js';
 import { ChristmasTree } from '../../modules/xylem/christmas-tree.js';
 import {
-  cleanLayer, cleanLayout, reconcileLayout, defaultLayoutFromManifest, OverlayHub,
+  cleanLayer, cleanLayout, reconcileLayout, defaultLayoutFromManifest, OverlayHub, ObsSceneObserver,
 } from '../../modules/xylem/overlay.js';
 import { FIXTURE_IDS } from './fixtures/scene-layout-contract.mjs';
 
@@ -632,4 +632,50 @@ test('Overlapping transition starts: only the latest reply applies, an older lat
   assert.equal(hub.observer.programScene, '대기화면');
   obs.emit('CurrentProgramSceneChanged', { sceneName: '대기화면' });   // authoritative event: no change
   assert.deepEqual(seen, ['대기화면']);
+});
+
+// A Studio Mode T-bar take that is dragged back: OBS restores the source scene but sends no CurrentProgramSceneChanged (and no
+// SceneTransitionEnded; reproduced on OBS 31.1.0 / obs-websocket 5.6.2). The speculative layout must roll back by re-querying.
+test('Cancelled manual take: layout returns to the source scene with no Program event', async () => {
+  ObsSceneObserver.reconcileMs = 15;
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  const seen = [];
+  hub.observer.on('program', (s) => seen.push(s));
+  obs.programScene = '게임화면';                       // T-bar held: OBS already reports the destination
+  obs.emit('SceneTransitionStarted', { transitionName: 'Fade' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(seen, ['게임화면']);
+  await new Promise((r) => setTimeout(r, 60));          // still held: stays on the destination
+  assert.equal(hub.observer.programScene, '게임화면');
+  obs.programScene = '채팅화면';                       // dragged back: OBS rolls back silently
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(hub.observer.programScene, '채팅화면');
+  assert.deepEqual(seen, ['게임화면', '채팅화면']);
+  const calls = obs.calls.length;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(obs.calls.length, calls, 'polling stopped once the source scene is back');
+});
+
+test('SceneTransitionEnded / VideoEnded re-query Program; a Program event stops the reconcile polling', async () => {
+  ObsSceneObserver.reconcileMs = 15;
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  obs.programScene = '게임화면';
+  obs.emit('SceneTransitionStarted', {});
+  await new Promise((r) => setTimeout(r, 5));
+  obs.programScene = '대기화면';                       // OBS moved on without a Program event reaching us
+  obs.emit('SceneTransitionEnded', {});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, '대기화면');
+  obs.programScene = '채팅화면';
+  obs.emit('SceneTransitionVideoEnded', {});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(hub.observer.programScene, '채팅화면');
+  obs.emit('CurrentProgramSceneChanged', { sceneName: '채팅화면' });   // authoritative: polling stops
+  const calls = obs.calls.length;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(obs.calls.length, calls);
 });
