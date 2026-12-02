@@ -783,7 +783,7 @@ async function decorEditorFixture(t) {
     const x = {
       state: { decor: { enabled: true, obs: true, scene: 'Main', set: 'Small' } },
       onState(fn) { window.receiveDecorState = (decor) => fn({ decor }); fn(this.state); return () => {}; },
-      async post() { return { ok: true }; },
+      async post(path, body) { return { ok: true, set: body.set }; },
       refresh() {},
       esc: (value) => String(value ?? ''),
       toast: (error) => { throw new Error(error); },
@@ -799,6 +799,7 @@ test('decor review: stale pointer capture leaves the editor usable', async (t) =
   const { page, errors, piece } = await decorEditorFixture(t);
   // Synthetic pointer ids aren't active, matching a pointer that Safari invalidated before capture.
   await piece.dispatchEvent('pointerdown', { pointerId: 42, pointerType: 'touch', isPrimary: true, button: 0 });
+  assert.deepEqual(errors, []);
   await page.locator('[data-field="snow"]').check();
   await page.locator('[data-field="edit-snow"]').waitFor({ timeout: 3000 });
   assert.deepEqual(errors, []);
