@@ -349,9 +349,9 @@ check('xylem', 'overlay-layout', async () => {
   try {
     const hello = await s.wait((e) => e.event === 'hello');
     const st = await apiStatus();
-    const patched = await post('/api/xylem/overlay/layer', { id: 'text', patch: { x: 123 } });
-    const ev = await s.wait((e) => e.event === 'layout' && e.data.layers.some((l) => l.id === 'text' && l.x === 123));
-    await post('/api/xylem/overlay/reset', { id: 'text' });
+    const patched = await post('/api/xylem/overlay/layer', { id: 'text:box-1', patch: { x: 123 } });
+    const ev = await s.wait((e) => e.event === 'layout' && e.data.layers.some((l) => l.id === 'text:box-1' && l.x === 123));
+    await post('/api/xylem/overlay/reset', { id: 'text:box-1' });
     return {
       layout: lay.status, layoutKeys: Object.keys(lay.json || {}).sort(), layerIds: lay.json.layout.profiles.default.layers.map((l) => l.id).sort(),
       sse: s.status(), helloKeys: Object.keys(hello.data).sort(), patched: patched.status, pushed: !!ev,

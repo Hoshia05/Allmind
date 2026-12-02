@@ -422,3 +422,101 @@ test('Tree migration uses true when v1 layout lacked tree, and text migration pr
   const t2Idx = ids.indexOf('text:box-2');
   assert.ok(rIdx < t1Idx && t1Idx < t2Idx && t2Idx < pIdx, `expected roulette < t1 < t2 < pets, got ${ids.join(',')}`);
 });
+
+test('Legacy omitted-profile writes target default even when another scene is live, and profile capacity rejection leaves state clean', async () => {
+  const store = {
+    'overlay-layout': {
+      schemaVersion: 2,
+      activeProfile: 'default',
+      sceneMap: { '채팅화면': 'scene-chat' },
+      profiles: {
+        default: { name: '기본 배치', layers: [{ id: 'roulette', type: 'roulette', x: 560, y: 90, w: 800, h: 900, z: 50, visible: true }] },
+        'scene-chat': { name: '채팅화면', layers: [{ id: 'roulette', type: 'roulette', x: 100, y: 100, w: 800, h: 900, z: 50, visible: true }] },
+      },
+    },
+  };
+  for (let i = 2; i < 128; i++) {
+    store['overlay-layout'].profiles[`extra-${i}`] = { name: `예비 ${i}`, layers: [{ id: 'roulette', type: 'roulette', x: 560, y: 90, w: 800, h: 900, z: 50, visible: true }] };
+  }
+  setHost({ state: { load: (k, fb) => store[k] ?? fb, save: (k, v) => { store[k] = v; } }, assets: { read: () => null }, services: {}, dataDir: '.' });
+  const obs = makeMockObs({ programScene: '채팅화면', scenes: ['채팅화면', '대기화면'] });
+  const hub = new OverlayHub(makePack(), {
+    load: (k, fb) => store[k] ?? fb,
+    save: (k, v) => { store[k] = v; },
+    saveDelay: 0,
+    obs,
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hub.activeLayout().profile, 'scene-chat');
+
+  // Omitted profile on patchLayer, setLayers, reset targets default, NOT live scene-chat
+  hub.patchLayer('roulette', { x: 222 });
+  assert.equal(hub.view().layout.profiles.default.layers.find((l) => l.id === 'roulette').x, 222);
+  assert.equal(hub.view().layout.profiles['scene-chat'].layers.find((l) => l.id === 'roulette').x, 100);
+
+  hub.setLayers([{ id: 'roulette', y: 333 }]);
+  assert.equal(hub.view().layout.profiles.default.layers.find((l) => l.id === 'roulette').y, 333);
+  assert.equal(hub.view().layout.profiles['scene-chat'].layers.find((l) => l.id === 'roulette').y, 100);
+
+  hub.reset('roulette');
+  assert.equal(hub.view().layout.profiles.default.layers.find((l) => l.id === 'roulette').x, 560);
+  assert.equal(hub.view().layout.profiles['scene-chat'].layers.find((l) => l.id === 'roulette').x, 100);
+
+  // Profile capacity (128) rejection on unmapped scene leaves sceneMap and profiles unchanged
+  const revBefore = hub.view().revision;
+  assert.throws(() => hub.sceneLayout({ scene: '대기화면', action: 'copy', sourceProfile: 'default', revision: revBefore }), /128개/);
+  assert.equal(Object.hasOwn(hub.view().layout.sceneMap, '대기화면'), false);
+  assert.equal(Object.keys(hub.view().layout.profiles).length, 128);
+});
+
+test('Old-pack fallback serves grouped text, legacy tree eye (true), rejects writes, and switching back to v2 restores all v2 data', () => {
+  const store = {
+    'christmas-tree': { enabled: true, sceneNames: ['채팅화면'] },
+  };
+  let packVer = '1.10.0';
+  let curManifest = V2_MANIFEST;
+  const V1_MANIFEST = {
+    version: '1.9.0',
+    modules: V2_MANIFEST.modules.map((m) => (m.id === 'text' ? { ...m, layers: m.layers.map((l) => ({ ...l, multi: false })) } : m)),
+  };
+  const pack = {
+    manifest: () => curManifest,
+    version: () => packVer,
+    channel: (snap) => new Channel(snap || (() => [])),
+  };
+  setHost({ state: { load: (k, fb) => store[k] ?? fb, save: (k, v) => { store[k] = v; } }, assets: { read: () => null }, services: {}, dataDir: '.' });
+  const textBoxes = new TextBoxes(pack);
+  const hub = new OverlayHub(pack, {
+    load: (k, fb) => store[k] ?? fb,
+    save: (k, v) => { store[k] = v; },
+    saveDelay: 0,
+    obs: makeMockObs({ programScene: '채팅화면', scenes: ['채팅화면', '게임화면'] }),
+    textBoxes,
+    treeConfig: store['christmas-tree'],
+  });
+
+  // v2 state initially: migrated tree scene in sceneMap, default tree eye false
+  const v2Initial = hub.view();
+  assert.equal(v2Initial.layout.schemaVersion, 2);
+  assert.ok(Object.hasOwn(v2Initial.layout.sceneMap, '채팅화면'));
+  assert.equal(v2Initial.layout.profiles.default.layers.find((l) => l.id === 'christmas-tree').visible, false);
+
+  // Switch to v1 pack explicitly
+  packVer = '1.9.0';
+  curManifest = V1_MANIFEST;
+  const v1Active = hub.activeLayout();
+  assert.equal(v1Active.profile, 'default');
+  assert.ok(v1Active.layers.some((l) => l.type === 'text'), 'grouped text template served in v1 fallback');
+  assert.equal(v1Active.layers.some((l) => l.type === 'text-box'), false);
+  assert.equal(v1Active.layers.find((l) => l.id === 'christmas-tree').visible, true, 'v1 fallback restores 0.56 default tree eye=true');
+  assert.throws(() => hub.patchLayer('roulette', { x: 10 }), /기본 팩/);
+
+  // Switch back to v2 pack: v2 sceneMap, profiles, and tree visibility are intact
+  packVer = '1.10.0';
+  curManifest = V2_MANIFEST;
+  const v2Restored = hub.view();
+  assert.equal(v2Restored.layout.schemaVersion, 2);
+  assert.ok(Object.hasOwn(v2Restored.layout.sceneMap, '채팅화면'));
+  assert.equal(v2Restored.layout.profiles.default.layers.find((l) => l.id === 'christmas-tree').visible, false);
+  assert.ok(v2Restored.layout.profiles.default.layers.some((l) => l.type === 'text-box'));
+});

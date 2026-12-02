@@ -99,6 +99,10 @@ before(async () => {
     startedMock = true;
   }
   await waitForServer();
+  let cur = await api('GET', '/api/xylem/overlay/layout');
+  for (const scene of Object.keys(cur.json?.layout?.sceneMap || {})) {
+    cur = await api('POST', '/api/xylem/overlay/scene-layout', { scene, action: 'clear', revision: cur.json.revision });
+  }
   await api('POST', '/api/xylem/overlay/reset', {});
   browser = await chromium.launch({ headless: true });
 });

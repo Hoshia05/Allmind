@@ -492,7 +492,9 @@
         "connections",
         "defaults",
         "layout",
-        "ok"
+        "obs",
+        "ok",
+        "revision"
       ],
       "layerIds": [
         "christmas-tree",
@@ -502,7 +504,7 @@
         "pets",
         "roulette",
         "roulette-board",
-        "text"
+        "text:box-1"
       ],
       "sse": 200,
       "helloKeys": [

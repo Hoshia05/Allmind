@@ -265,7 +265,7 @@ export function mount(container, x) {
     const box = el('div', 'ct-scenes');
     box.append(el('span', 'muted small', d.visible ? '현재 방송 장면에서 트리가 보여요.' : '현재 방송 장면에서 트리가 숨겨져 있어요.'));
     const goBtn = el('button', 'btn sm', '오버레이 배치에서 설정하기');
-    goBtn.onclick = () => x.go('layout', { layer: 'christmas-tree' });
+    goBtn.onclick = () => x.go('layout', { select: 'christmas-tree' });
     box.append(goBtn);
     card.append(box);
     return card;

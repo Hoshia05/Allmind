@@ -285,7 +285,10 @@ export function mount(el, x) {
   $('tClear').onclick = () => { $('tText').value = ''; sendText(false); };
   $('tCopy').onclick = () => x.copy($('tUrl').textContent);
   $('tReplay').onclick = async () => { flushStyle(); await patchBox({ visible: false }); setTimeout(() => patchBox({ visible: true }), 500); };
-  $('tGoLayout').onclick = () => x.go('layout', { boxId: sel });
+  $('tGoLayout').onclick = () => {
+    const b = box();
+    x.go('layout', { select: b?.layoutKey ? `text:${b.layoutKey}` : `text:box-${sel}` });
+  };
   $('tPSave').onclick = async () => {
     flushStyle();
     const r = await x.post('/api/text/preset-save', { id: sel, name: $('tPName').value });

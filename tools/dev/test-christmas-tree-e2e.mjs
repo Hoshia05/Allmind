@@ -111,7 +111,7 @@ test('tree joins live Chzzk chat, moderation, finale, OBS scene events and overl
     await marker.waitFor();
     await panel.locator(`[data-mod="hide"][data-id="${ornament.id}"]`).click();
     await marker.waitFor({ state: 'detached' });
-    await request(BASE + '/api/xylem/overlay/layer', { id: 'christmas-tree', patch: { visible: false } });
+    await request(BASE + '/api/xylem/overlay/layer', { profile: copy.profile.id, id: 'christmas-tree', patch: { visible: false } });
     await overlay.locator('.tree-art').waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   } finally {

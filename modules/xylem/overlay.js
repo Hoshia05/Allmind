@@ -218,6 +218,7 @@ export function cleanLayout(input, manifest) {
     activeProfile: DEFAULT_PROFILE,
     sceneMap,
     ...(Object.keys(legacySceneMap).length ? { legacySceneMap } : {}),
+    ...(typeof base.legacyTreeVisible === 'boolean' ? { legacyTreeVisible: base.legacyTreeVisible } : {}),
     hiddenLayers,
     profiles,
   }, manifest);
@@ -482,6 +483,7 @@ export class OverlayHub {
     if (oldTreeDefault && (raw || allowlist.length > 0)) {
       oldTreeDefault.visible = false;
     }
+    doc.legacyTreeVisible = oldTreeVisible;
     doc.mode = Object.keys(doc.sceneMap).length ? 'per-scene' : 'global';
     return !!raw || allowlist.length > 0;
   }
@@ -581,13 +583,23 @@ export class OverlayHub {
   }
 
   _editableLayers(layers) {
-    return this._isV2Pack() ? layers.filter((l) => l.type !== 'text') : layers.filter((l) => l.type !== 'text-box');
+    if (this._isV2Pack()) return layers.filter((l) => l.type !== 'text');
+    const legacyTreeVis = typeof this.doc?.legacyTreeVisible === 'boolean' ? this.doc.legacyTreeVisible : true;
+    const out = layers.filter((l) => l.type !== 'text-box').map((l) => (
+      l.id === 'christmas-tree' ? { ...l, visible: legacyTreeVis } : l
+    ));
+    if (!out.some((l) => l.type === 'text')) {
+      const textDef = this._def('text');
+      if (textDef) out.push(defaultLayer(textDef));
+    }
+    return out;
   }
 
   _effectiveLayers(profileId) {
     const d = this._d;
     const p = own(d.profiles, profileId);
     if (!p) return null;
+    if (!this._isV2Pack()) return this._editableLayers(p.layers);
     const hidden = new Set(d.hiddenLayers || []);
     return this._editableLayers(p.layers).map((l) => ({
       ...l,
@@ -643,7 +655,7 @@ export class OverlayHub {
   patchLayer(id, patch = {}, profile, revision) {
     this._assertV2Pack();
     this._checkRevision(revision, false);
-    const key = profile || this.programProfile();
+    const key = profile || DEFAULT_PROFILE;
     const prof = this._prof(key);
     const i = prof.layers.findIndex((l) => l.id === id);
     if (i < 0) throw new Error(LAYOUT_ERRORS.LAYER_NOT_FOUND);
@@ -658,7 +670,7 @@ export class OverlayHub {
   setLayers(list, profile, revision) {
     this._assertV2Pack();
     this._checkRevision(revision, false);
-    const key = profile || this.programProfile();
+    const key = profile || DEFAULT_PROFILE;
     const prof = this._prof(key);
     const plan = (Array.isArray(list) ? list : []).map((item) => {
       const i = prof.layers.findIndex((l) => l.id === item?.id);
@@ -674,7 +686,7 @@ export class OverlayHub {
   reset(id, profile, revision) {
     this._assertV2Pack();
     this._checkRevision(revision, false);
-    const key = profile || this.programProfile();
+    const key = profile || DEFAULT_PROFILE;
     const prof = this._prof(key);
     const defs = layerDefs(this.pack.manifest());
     if (id) {
@@ -730,6 +742,10 @@ export class OverlayHub {
       if (!existingId && Object.keys(d.sceneMap).length >= MAX_SCENE_MAP) {
         throw new Error(LAYOUT_ERRORS.SCENE_MAP_CAPACITY);
       }
+      const reclaimable = existingId && !Object.entries(d.sceneMap).some(([s, pid]) => s !== sceneName && pid === existingId) ? 1 : 0;
+      if (Object.keys(d.profiles).length - reclaimable + 1 > MAX_PROFILES) {
+        throw new Error(LAYOUT_ERRORS.PROFILE_CAPACITY);
+      }
       const newId = this._allocProfileId(d);
       const copied = {
         name: sceneName.slice(0, 32),
@@ -738,11 +754,6 @@ export class OverlayHub {
       setOwn(d.profiles, newId, copied);
       setOwn(d.sceneMap, sceneName, newId);
       if (existingId) this._reclaimUnusedProfile(d, existingId);
-      if (Object.keys(d.profiles).length > MAX_PROFILES) {
-        delete d.profiles[newId];
-        if (existingId) setOwn(d.sceneMap, sceneName, existingId);
-        throw new Error(LAYOUT_ERRORS.PROFILE_CAPACITY);
-      }
       d.mode = Object.keys(d.sceneMap).length ? 'per-scene' : 'global';
       this._bumpRevision();
       this._persist(true);
