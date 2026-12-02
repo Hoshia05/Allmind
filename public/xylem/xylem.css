@@ -155,3 +155,4 @@ body.embed .x-main { min-height: calc(100vh - 50px); }
   .lay-touch .btn, .lay-scene .btn { min-height: 40px; }
 }
 .lay-scene[hidden], .lay-scene .btn[hidden], .lay-scene .field[hidden] { display: none; }
+.lay-frame ~ * .t-anchor button.inh, #lyAnchor button.inh { opacity: .55; }

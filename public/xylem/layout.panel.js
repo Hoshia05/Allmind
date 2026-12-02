@@ -108,12 +108,16 @@ export function mount(el, x) {
   const sceneNames = () => { const c = catalog(); return [...c, ...Object.keys(sceneMap()).filter((n) => !c.includes(n))]; };
   const boxIdOf = (l) => String(l.binding?.boxId ?? l.binding?.id ?? '');
   const featureBox = (l) => (x.state?.text?.boxes || []).find((b) => String(b.id) === boxIdOf(l));
+  // the text panel's own anchor / offsets: what a box uses until a layout overrides them (기본 위치 사용)
+  const basePlacement = (l) => { const b = featureBox(l); return { anchor: b?.anchor || 'bc', offsetX: Number.isFinite(b?.offsetX) ? b.offsetX : 0, offsetY: Number.isFinite(b?.offsetY) ? b.offsetY : 80 }; };
   const hiddenSet = () => new Set(view?.layout?.hiddenLayers || []);
   // the all-scenes switch: text and decor own theirs (their feature panels), everything else lives in the layout document
   const globalHidden = (l) => (l.type === 'text-box' ? featureBox(l)?.visible === false : l.type === 'decor' ? x.state?.decor?.enabled === false : hiddenSet().has(l.id));
   const nameOf = (l) => l.label || (l.type === 'text-box' ? `텍스트 ${boxIdOf(l) || ''}`.trim() : '') || (view?.defaults || []).find((d) => d.id === l.id)?.label || l.id;
-  const moduleOf = (l) => (x.state?.pack?.modules || []).find((m) => (m.layers || []).some((d) => d.type === l.type));
-  const defOf = (l) => (moduleOf(l)?.layers || []).find((d) => d.type === l.type) || null;
+  // a v2 text-box layer is one instance of the pack's `text` layer definition (sizing, fit, settings link) when it has no definition of its own
+  const typeIs = (l, d) => d.type === l.type || (l.type === 'text-box' && d.type === 'text');
+  const moduleOf = (l) => (x.state?.pack?.modules || []).find((m) => (m.layers || []).some((d) => d.type === l.type)) || (x.state?.pack?.modules || []).find((m) => (m.layers || []).some((d) => typeIs(l, d)));
+  const defOf = (l) => (moduleOf(l)?.layers || []).find((d) => d.type === l.type) || (moduleOf(l)?.layers || []).find((d) => typeIs(l, d)) || null;
   const minOf = (l) => ({ w: defOf(l)?.minSize?.w ?? 64, h: defOf(l)?.minSize?.h ?? 64 });
   const scale = () => canvas.clientWidth / W || 1;
   const targetName = () => (target.scene == null ? '기본 배치' : target.scene);
@@ -526,7 +530,7 @@ export function mount(el, x) {
     const ro2 = readonly() ? 'disabled' : '';
     const gh = globalHidden(l);
     const isText = l.type === 'text-box';
-    const tp = l.textPlacement;
+    const tp = l.textPlacement, shownTp = tp || basePlacement(l);
     box.innerHTML = `
       <h2>${esc(nameOf(l))}</h2>
       <div class="lay-num">
@@ -547,10 +551,10 @@ export function mount(el, x) {
       </div>
       ${fitable ? `<label class="field" style="margin-top:10px">맞춤 방식<select class="in" id="lyFit" ${ro2}>${[['contain', '비율 유지'], ['cover', '꽉 채우기 (넘치는 부분은 잘려요)'], ['stretch', '늘려서 맞추기'], ['native', '원본 크기']].map(([v, t]) => `<option value="${v}" ${l.fit === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}
       ${isText ? `<div class="field" style="margin-top:10px">글상자 위치 <span class="muted small">${tp ? '이 배치만의 위치' : '텍스트 설정의 기본 위치를 써요'}</span>
-        <div class="t-anchor" id="lyAnchor">${ANCH.map(([k, t]) => `<button data-anchor="${k}" class="${tp?.anchor === k ? 'on' : ''}" title="${k}" ${ro2}>${t}</button>`).join('')}</div>
+        <div class="t-anchor" id="lyAnchor">${ANCH.map(([k, t]) => `<button data-anchor="${k}" class="${shownTp.anchor === k ? 'on' : ''} ${tp ? '' : 'inh'}" title="${k}" ${ro2}>${t}</button>`).join('')}</div>
         <div class="row" style="margin-top:6px;flex-wrap:wrap">
-          <label class="field" style="margin:0">가로 오프셋<input class="in" type="number" data-po="offsetX" value="${tp?.offsetX ?? 0}" ${tp && !ro2 ? '' : 'disabled'}></label>
-          <label class="field" style="margin:0">세로 오프셋<input class="in" type="number" data-po="offsetY" value="${tp?.offsetY ?? 0}" ${tp && !ro2 ? '' : 'disabled'}></label>
+          <label class="field" style="margin:0">가로 오프셋<input class="in" type="number" data-po="offsetX" value="${shownTp.offsetX}" ${tp && !ro2 ? '' : 'disabled'}></label>
+          <label class="field" style="margin:0">세로 오프셋<input class="in" type="number" data-po="offsetY" value="${shownTp.offsetY}" ${tp && !ro2 ? '' : 'disabled'}></label>
           <button class="btn ghost sm" data-q="placement-default" ${tp && !ro2 ? '' : 'disabled'}>기본 위치 사용</button>
         </div></div>` : ''}
       ${d?.hasAudio ? '<div class="hint" style="margin-top:8px">🔊 이 레이어는 소리가 나요. 볼륨은 이 기능의 설정에서 바꿔요.</div>' : ''}
@@ -600,7 +604,7 @@ export function mount(el, x) {
     const l = byId(sel);
     if (!l) return;
     const a = ev.target.closest('button[data-anchor]');
-    if (a && !readonly()) { const tp = l.textPlacement || { anchor: 'bc', offsetX: 0, offsetY: 80 }; edit(l.id, { textPlacement: { ...tp, anchor: a.dataset.anchor } }); return; }
+    if (a && !readonly()) { const tp = l.textPlacement || basePlacement(l); edit(l.id, { textPlacement: { ...tp, anchor: a.dataset.anchor } }); return; }
     const q = ev.target.closest('button[data-q]');
     if (!q || q.disabled) return;
     const k = q.dataset.q;

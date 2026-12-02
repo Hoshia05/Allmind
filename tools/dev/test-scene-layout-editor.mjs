@@ -137,7 +137,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await new Promise((r) => server.close(r)); });
 
-const pollState = () => ({ ok: true, pack: { modules: [{ id: 'text', layers: [{ type: 'text-box', icon: 'T' }] }] }, overlay: { unified: 1, legacyWarnings: [], obs: M.obs, revision: revStr() }, text: { boxes: M.boxes }, decor: { enabled: M.decorOn } });
+const pollState = () => ({ ok: true, pack: { modules: [{ id: 'text', name: '텍스트', icon: '✏', layers: [{ type: 'text', name: '텍스트', icon: '✏', topic: 'text', minSize: { w: 200, h: 80 }, fit: 'native', fitable: false }] }] }, overlay: { unified: 1, legacyWarnings: [], obs: M.obs, revision: revStr() }, text: { boxes: M.boxes }, decor: { enabled: M.decorOn } });
 const push = () => page.evaluate((s) => window.__push(s), pollState());
 async function open() {
   await page.reload(); await page.waitForFunction(() => window.__ok); await push(); await page.waitForSelector('#lyCanvas .lay-box');
@@ -565,6 +565,27 @@ test('text boxes: placement override and 기본 위치 사용 clear', async () =
   assert.equal(layerOf(CHAT, T1).textPlacement, null);
   await pick(T2); // this box starts with an override from the fixture
   assert.match(await page.locator('#lyInsp').innerText(), /이 배치만의 위치/);
+});
+
+test('text placement override starts from the text box’s own anchor and offsets, shown while inherited', async () => {
+  M.boxes[0] = { id: '1', visible: true, anchor: 'tr', offsetX: 30, offsetY: -20 };
+  await push(); await pick(T1);
+  assert.equal(await page.locator('#lyInsp input[data-po=offsetX]').inputValue(), '30');
+  assert.equal(await page.locator('#lyInsp input[data-po=offsetX]').isDisabled(), true); // inherited: shown, not editable
+  assert.equal(await page.locator('#lyAnchor button.on').getAttribute('data-anchor'), 'tr');
+  await page.click('#lyInsp [data-anchor=mc]'); await settle();
+  assert.deepEqual(layerOf(CHAT, T1).textPlacement, { anchor: 'mc', offsetX: 30, offsetY: -20 });
+  assert.equal(await page.locator('#lyInsp input[data-po=offsetX]').isDisabled(), false);
+});
+
+test('a v2 text-box uses the pack’s `text` layer definition: its minimum size and settings link', async () => {
+  await placeLayer(CHAT, T1, { x: 300, y: 300, w: 400, h: 200 });
+  await pick(T1);
+  const [hx, hy] = await center('#lyFrame .lay-h[data-h=se]'); const s = await k();
+  await page.mouse.move(hx, hy); await page.mouse.down(); await page.mouse.move(hx - 600 * s, hy - 600 * s, { steps: 4 }); await page.mouse.up(); await settle();
+  assert.deepEqual([layerOf(CHAT, T1).w, layerOf(CHAT, T1).h], [200, 80]); // not the generic 64×64
+  assert.match(await page.locator(row(T1)).innerText(), /✏/);
+  assert.equal(await page.locator(`${row(T1)} [data-act=open]`).count(), 1);
 });
 
 test('layer names come from the layer; "설정 →" links to the owning feature panel', async () => {
