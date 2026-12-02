@@ -11,6 +11,7 @@ const EMBED = new URLSearchParams(location.search).has('embed') && window.parent
 let embedVisible = true;
 const listeners = new Set();
 let current = null; // { id, params, unmount }
+let navGen = 0;     // each open() owns one generation; a slow panel import that resolves after a newer open() must not touch the page
 let packVersion = null;
 
 function toast(text, bad = false) {
@@ -131,6 +132,7 @@ async function open(id, params = {}) {
   if (!m) return;
   try { current?.unmount?.(); } catch {}
   listeners.clear();
+  const gen = ++navGen;
   current = { id, params };
   const q = new URLSearchParams(params).toString();
   history.replaceState(null, '', `#${id}${q ? `?${q}` : ''}`);
@@ -138,6 +140,7 @@ async function open(id, params = {}) {
   $('xBody').innerHTML = '<p class="muted">불러오는 중…</p>';
   try {
     const mod = await import(`/xylem/${m.panel}?v=${encodeURIComponent(state.pack.version)}`);
+    if (gen !== navGen) return;   // navigated away while importing: never mounted, so there is nothing to clean up
     $('xBody').innerHTML = '';
     // every visit gets its own container: panels hang listeners on the element they are given, and #xBody lives for the whole session
     const host = document.createElement('div');
@@ -145,6 +148,7 @@ async function open(id, params = {}) {
     current.unmount = mod.mount(host, x, m) || null;
     if (m.overlay) $('xBody').prepend(legacyNotice());
   } catch (e) {
+    if (gen !== navGen) return;
     $('xBody').innerHTML = `<div class="card"><b>이 패널을 불러오지 못했어요.</b><div class="hint">${esc(e.message)}</div><div class="hint">팩을 되돌리거나 다시 적용해 보세요.</div></div>`;
   }
 }

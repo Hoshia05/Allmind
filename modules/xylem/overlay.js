@@ -234,6 +234,7 @@ export class ObsSceneObserver extends EventEmitter {
     this.scenes = [];
     this._sceneGen = 0;
     this._listGen = 0;
+    this._startGen = 0;   // one per SceneTransitionStarted request: only the newest reply may apply
     if (!obs) return;
 
     obs.on('connected', () => {
@@ -262,7 +263,7 @@ export class ObsSceneObserver extends EventEmitter {
     // OBS only sends CurrentProgramSceneChanged when a transition has finished (300 ms for a fade, seconds for a stinger), so the layout
     // would lag the picture by that long. SceneTransitionStarted has no scene name, but GetCurrentProgramScene already names the destination.
     // Studio Mode preview is never read: it still reports the Program scene until a scene really goes to Program.
-    obs.on('SceneTransitionStarted', () => { if (this.connected) this._fetchProgram(this._sceneGen); });
+    obs.on('SceneTransitionStarted', () => { if (this.connected) this._fetchProgram(this._sceneGen, ++this._startGen); });
     obs.on('SceneListChanged', ({ scenes } = {}) => {
       if (Array.isArray(scenes)) {
         this._listGen++;
@@ -330,9 +331,9 @@ export class ObsSceneObserver extends EventEmitter {
     }).catch(() => {});
   }
 
-  _fetchProgram(sGen) {
+  _fetchProgram(sGen, startGen = null) {
     this.obs.call('GetCurrentProgramScene').then((res) => {
-      if (sGen === this._sceneGen && typeof res?.currentProgramSceneName === 'string' && res.currentProgramSceneName !== this.programScene) {
+      if (sGen === this._sceneGen && (startGen === null || startGen === this._startGen) && typeof res?.currentProgramSceneName === 'string' && res.currentProgramSceneName !== this.programScene) {
         this.programScene = res.currentProgramSceneName;
         this.emit('program', this.programScene);
         this.emit('change', this.snapshot());

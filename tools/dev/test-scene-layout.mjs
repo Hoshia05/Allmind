@@ -606,3 +606,30 @@ test('A late GetCurrentProgramScene reply from a transition start never override
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(hub.observer.programScene, null);
 });
+
+// Two quick transition starts used to share one generation: an older GetCurrentProgramScene reply that landed after the newer one
+// replaced the newer layout until the authoritative CurrentProgramSceneChanged arrived.
+test('Overlapping transition starts: only the latest reply applies, an older late reply is ignored', async () => {
+  const waiting = [];
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const base = obs.call;
+  obs.call = (method, params) => {
+    if (method === 'GetCurrentProgramScene' && obs.slow) return new Promise((r) => waiting.push(r));
+    return base(method, params);
+  };
+  const hub = new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+  await new Promise((r) => setTimeout(r, 5));
+  const seen = [];
+  hub.observer.on('program', (s) => seen.push(s));
+  obs.slow = true;
+  obs.emit('SceneTransitionStarted', {});   // B
+  obs.emit('SceneTransitionStarted', {});   // C
+  assert.equal(waiting.length, 2);
+  waiting[1]({ currentProgramSceneName: '대기화면' });   // C answers first
+  waiting[0]({ currentProgramSceneName: '게임화면' });   // the older B reply arrives late
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(seen, ['대기화면']);
+  assert.equal(hub.observer.programScene, '대기화면');
+  obs.emit('CurrentProgramSceneChanged', { sceneName: '대기화면' });   // authoritative event: no change
+  assert.deepEqual(seen, ['대기화면']);
+});
