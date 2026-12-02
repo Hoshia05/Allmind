@@ -43,17 +43,30 @@ test('tree joins live Chzzk chat, moderation, finale, OBS scene events and overl
   assert.equal(up.status, 0, up.error?.message);
 
   let browser;
+  let initial;
   try {
     await until(async () => (await request(BASE + '/api/xylem/state')).chat === 'connected', 'mock Chzzk chat');
-    const initial = await until(async () => {
+    initial = await until(async () => {
       const d = await tree();
       return d.live && d.scene ? d : null;
     }, 'OBS scene and live status');
     const otherScene = initial.scenes.find((scene) => scene !== initial.scene);
     assert.ok(otherScene);
     await tree('/reset', { confirm: true });
-    await tree('/settings', { enabled: true, accepting: true, sceneNames: [initial.scene], blockedWords: [] });
-    await request(BASE + '/api/xylem/overlay/reset', { id: 'christmas-tree' });
+    await tree('/settings', { enabled: true, accepting: true, blockedWords: [] });
+    // In v2, sceneNames on christmas-tree settings is rejected with a Korean message pointing to layout editor
+    const rejected = await fetch(BASE + TREE + '/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sceneNames: [initial.scene] }),
+    });
+    assert.equal(rejected.status, 400);
+    const ly0 = await (await fetch(BASE + '/api/xylem/overlay/layout')).json();
+    const copy = await request(BASE + '/api/xylem/overlay/scene-layout', {
+      scene: initial.scene, action: 'copy', sourceProfile: 'default', replace: true, revision: ly0.revision,
+    });
+    await request(BASE + '/api/xylem/overlay/layer', {
+      profile: copy.profile.id, id: 'christmas-tree', patch: { visible: true }, revision: copy.revision,
+    });
 
     browser = await chromium.launch();
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -105,7 +118,11 @@ test('tree joins live Chzzk chat, moderation, finale, OBS scene events and overl
     await browser?.close();
     try {
       await tree('/reset', { confirm: true });
-      await tree('/settings', { enabled: false, accepting: true, sceneNames: [], blockedWords: [] });
+      await tree('/settings', { enabled: false, accepting: true, blockedWords: [] });
+      const lyEnd = await (await fetch(BASE + '/api/xylem/overlay/layout')).json();
+      if (initial?.scene && lyEnd.layout?.sceneMap?.[initial.scene]) {
+        await request(BASE + '/api/xylem/overlay/scene-layout', { scene: initial.scene, action: 'clear', revision: lyEnd.revision });
+      }
       await request(BASE + '/api/xylem/overlay/reset', { id: 'christmas-tree' });
     } finally {
       spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit' });

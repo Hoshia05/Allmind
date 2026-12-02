@@ -34,10 +34,12 @@ const wordList = (value) => cleanList(value, 40, (word) => typeof word === 'stri
 const publicOrnament = ({ id, slot, icon }) => ({ id, slot, icon });
 
 export class ChristmasTree {
-  constructor({ obs, channel, now = Date.now, load, save }) {
+  constructor({ obs, channel, now = Date.now, load, save, deferObsProgram = false, isLayoutVisible = null, isV2Layout = null }) {
     this.obs = obs;
     this.now = now;
     this.save = save;
+    this.isLayoutVisible = isLayoutVisible;
+    this.isV2Layout = isV2Layout;
     const saved = load(STATE, {});
     const { year, month } = koreaDay(now());
     this.s = {
@@ -65,10 +67,13 @@ export class ChristmasTree {
     obs?.on('disconnected', () => {
       this.scenesEpoch++;
       this.scenes = [];
-      this.setScene(null);
+      if (!deferObsProgram) this.setScene(null);
+      else this.stageScene(null);
       this.setStreaming(false);
     });
-    obs?.on('CurrentProgramSceneChanged', ({ sceneName }) => this.setScene(sceneName));
+    if (!deferObsProgram) {
+      obs?.on('CurrentProgramSceneChanged', ({ sceneName }) => this.setScene(sceneName));
+    }
     obs?.on('SceneListChanged', ({ scenes } = {}) => {
       if (Array.isArray(scenes)) {
         this.scenesEpoch++;
@@ -76,12 +81,13 @@ export class ChristmasTree {
       } else this.refreshScenes();
     });
     obs?.on('SceneNameChanged', ({ oldSceneName, sceneName }) => {
-      if (this.scene === oldSceneName) { this.scene = sceneName; this.sceneEpoch++; }
+      if (!deferObsProgram && this.scene === oldSceneName) { this.scene = sceneName; this.sceneEpoch++; }
       this.scenes = sceneList(this.scenes.map((name) => name === oldSceneName ? sceneName : name));
       if (this.s.sceneNames.includes(oldSceneName)) {
         this.s.sceneNames = sceneList(this.s.sceneNames.map((name) => name === oldSceneName ? sceneName : name));
-        this.changed();
-      } else this.broadcast();
+        if (!deferObsProgram) this.changed();
+        else this.save(STATE, this.s);
+      } else if (!deferObsProgram) this.broadcast();
     });
     if (month === 12 && this.s.season !== year) {
       this.newSeason(year);
@@ -131,7 +137,15 @@ export class ChristmasTree {
     } else this.broadcast();
   }
 
-  visible() { return this.s.enabled && this.s.sceneNames.includes(this.scene); }
+  stageScene(name) {
+    this.sceneEpoch++;
+    this.scene = typeof name === 'string' ? name : null;
+  }
+
+  visible() {
+    if (this.isV2Layout?.()) return this.s.enabled && this.scene !== null && !!this.isLayoutVisible?.();
+    return this.s.enabled && this.s.sceneNames.includes(this.scene);
+  }
 
   snapshot() {
     const visible = this.visible();
@@ -177,6 +191,9 @@ export class ChristmasTree {
   }
 
   setSettings({ enabled, accepting, sceneNames, blockedWords }) {
+    if (sceneNames !== undefined && this.isV2Layout?.()) {
+      throw new Error('장면별 트리 표시는 오버레이 배치에서 설정해 주세요');
+    }
     if (typeof enabled === 'boolean') this.s.enabled = enabled;
     if (typeof accepting === 'boolean') this.s.accepting = accepting;
     if (Array.isArray(sceneNames)) this.s.sceneNames = sceneList(sceneNames);

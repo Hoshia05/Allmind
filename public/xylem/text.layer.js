@@ -73,7 +73,9 @@ export function mount(root, api) {
     let typing = null;   // typewriter timer
 
     function applyStyle(b) {
-      const s = b.style, a = b.anim;
+      const tp = api.textPlacement;
+      const s = tp ? { ...b.style, anchor: tp.anchor, offsetX: tp.offsetX, offsetY: tp.offsetY } : b.style;
+      const a = b.anim;
       loadFont(s.font);
       const pos = $('pos'), box = $('box'), txt = $('txt'), loop = $('loop'), ol = $('outline'), stack = $('stack');
       // where: 3×3 anchor, offset = distance from that edge (or a shift from the centre)
@@ -190,7 +192,7 @@ export function mount(root, api) {
 
 
     const destroy = () => { clearInterval(typing); el.remove(); };
-    return { draw, destroy, get cur() { return cur; } };
+    return { draw, destroy, restyle: () => { if (cur) applyStyle(cur); }, get cur() { return cur; } };
   }
 
   const boxes = new Map(); // Xylem text box id → its drawing
@@ -212,9 +214,10 @@ export function mount(root, api) {
     });
   } else {
     const es = kit.es();
-    // opts.singleBox (the old /text?id=N page, via legacy-host.js): follow one box only — box `boxId`, or the first one when none is named
-    const single = api.opts.singleBox === true;
-    const want = api.opts.boxId ? String(api.opts.boxId) : null;
+    // opts.singleBox (the old /text?id=N page, via legacy-host.js) or v2 api.binding.boxId: follow one box only
+    const boundId = api.binding?.boxId ? String(api.binding.boxId) : null;
+    const single = api.opts.singleBox === true || !!boundId;
+    const want = boundId || (api.opts.boxId ? String(api.opts.boxId) : null);
     let bound = want;
     es.addEventListener('boxes', (e) => {
       const all = Array.isArray(e.data) ? e.data : [];
@@ -234,6 +237,7 @@ export function mount(root, api) {
 
   return {
     resize: () => st.resize(),
+    updatePlacement: (tp) => { api.textPlacement = tp; for (const x of boxes.values()) x.restyle(); },
     unmount: () => { kit.unmount(); for (const x of boxes.values()) x.destroy(); boxes.clear(); },
   };
 }

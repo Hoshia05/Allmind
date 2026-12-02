@@ -258,31 +258,15 @@ export function mount(container, x) {
   function buildScenesCard(d) {
     const card = el('section', 'card');
     const head = el('div', 'ct-row');
-    head.append(el('b', '', '표시할 OBS 장면'));
-    head.append(el('span', 'muted small', d.scene ? `현재 장면: ${d.scene}` : '현재 장면 없음'));
+    head.append(el('b', '', '장면별 표시'));
+    head.append(el('span', 'muted small', d.scene ? `현재 방송 장면: ${d.scene}` : '현재 방송 장면 없음'));
     card.append(head);
 
-    const names = [...new Set([...(d.scenes || []), ...(d.sceneNames || [])])];
     const box = el('div', 'ct-scenes');
-    if (!names.length) {
-      box.append(el('span', 'muted small', '연결된 OBS 장면이 없어요.'));
-    } else {
-      const selected = new Set(d.sceneNames || []);
-      for (const name of names) {
-        const lab = el('label', 'ct-check');
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = selected.has(name);
-        cb.onchange = () => {
-          const next = new Set(d.sceneNames || []);
-          if (cb.checked) next.add(name);
-          else next.delete(name);
-          mutate('/settings', { sceneNames: [...next] });
-        };
-        lab.append(cb, document.createTextNode(' ' + name));
-        box.append(lab);
-      }
-    }
+    box.append(el('span', 'muted small', d.visible ? '현재 방송 장면에서 트리가 보여요.' : '현재 방송 장면에서 트리가 숨겨져 있어요.'));
+    const goBtn = el('button', 'btn sm', '오버레이 배치에서 설정하기');
+    goBtn.onclick = () => x.go('layout', { layer: 'christmas-tree' });
+    box.append(goBtn);
     card.append(box);
     return card;
   }

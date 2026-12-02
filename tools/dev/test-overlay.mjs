@@ -16,6 +16,7 @@ const L = (type, extra = {}) => ({
 });
 const MANIFEST = {
   version: '1.7.0',
+  overlayLayoutVersion: 2,
   modules: [
     { id: 'roulette', name: '치즈 룰렛', layers: [L('roulette', { name: '치즈 룰렛', defaultRect: { x: 560, y: 90, w: 800, h: 900, z: 50 }, fit: 'native' })] },
     { id: 'pets', name: '화면 펫', layers: [L('pets', { name: '화면 펫', defaultVisible: false, defaultRect: { x: 0, y: 0, w: 1920, h: 1080, z: 10 } })] },
@@ -61,7 +62,7 @@ test('cleanLayer without a manifest definition keeps unknown types, with the glo
 
 test('defaultLayoutFromManifest follows the manifest order, rects and default visibility', () => {
   const d = defaultLayoutFromManifest(MANIFEST);
-  assert.equal(d.schemaVersion, 1);
+  assert.equal(d.schemaVersion, 2);
   assert.deepEqual(d.canvas, { w: 1920, h: 1080 });
   assert.equal(d.mode, 'global'); assert.equal(d.activeProfile, 'default'); assert.deepEqual(d.sceneMap, {});
   const layers = d.profiles.default.layers;
@@ -169,7 +170,7 @@ test('hello → layout → snapshots only for visible layers', () => {
   const c = sseClient(hub);
   const ev = c.events();
   assert.deepEqual(ev.map((e) => e.event).slice(0, 2), ['hello', 'layout']);
-  assert.equal(ev[0].data.pack, '1.7.0'); assert.equal(ev[0].data.schemaVersion, 1);
+  assert.equal(ev[0].data.pack, '1.7.0'); assert.equal(ev[0].data.schemaVersion, 2);
   assert.deepEqual(ev[0].data.canvas, { w: 1920, h: 1080 });
   assert.equal(ev[1].data.profile, 'default');
   assert.ok(ev[1].data.layers.some((l) => l.id === 'pets' && l.visible === false));
@@ -344,9 +345,9 @@ test('dogfight cleanMode clamps the overlay options and keeps the old fields', (
 test('the real pack manifest declares valid layers for every overlay feature', () => {
   const m = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));
   const layers = defaultLayoutFromManifest(m).profiles.default.layers;
-  assert.deepEqual(layers.map((l) => l.id).sort(), ['christmas-tree', 'decor', 'dogfight', 'draw', 'pets', 'roulette', 'roulette-board', 'text']);
+  assert.deepEqual(layers.map((l) => l.id).sort(), ['christmas-tree', 'decor', 'dogfight', 'draw', 'pets', 'roulette', 'roulette-board']);
   const vis = Object.fromEntries(layers.map((l) => [l.id, l.visible]));
-  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, text: true, decor: true, 'christmas-tree': true });
+  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, decor: true, 'christmas-tree': false });
   const decor = layers.find((l) => l.id === 'decor');
   assert.deepEqual([decor.x, decor.y, decor.w, decor.h, decor.z, decor.fit], [0, 0, 1920, 1080, 5, 'stretch']);
   const tree = layers.find((l) => l.id === 'christmas-tree');
@@ -371,7 +372,7 @@ test('roulette settings keep sound and clamp volume', async () => {
 
 // ---------- prototype keys can't crash the layout (review blocker 5) ----------
 test('profile names like toString / constructor never reach Object.prototype', () => {
-  const evil = JSON.parse('{"activeProfile":"constructor","sceneMap":{"Main":"toString"},"profiles":{"toString":{"layers":[]},"constructor":{"layers":"x"},"__proto__":{"layers":[]}}}');
+  const evil = JSON.parse('{"schemaVersion":2,"activeProfile":"constructor","sceneMap":{"Main":"toString"},"profiles":{"toString":{"layers":[]},"constructor":{"layers":"x"},"__proto__":{"layers":[]}}}');
   const c = cleanLayout(evil, MANIFEST);
   assert.equal(c.activeProfile, 'default');
   assert.ok(Object.hasOwn(c.profiles, 'toString'), 'a real own profile called toString is fine');

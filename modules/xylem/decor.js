@@ -113,7 +113,7 @@ function checkImage(bytes) {
 }
 
 export class Decor {
-  constructor({ obs, dataDir, channel, load = loadState, save = saveState, saveDelay = 500 }) {
+  constructor({ obs, dataDir, channel, load = loadState, save = saveState, saveDelay = 500, deferObsProgram = false } = {}) {
     this.obs = obs;
     this.dir = path.join(dataDir, 'decor-images');
     this.s = cleanDecor(load('decor', null));
@@ -125,11 +125,18 @@ export class Decor {
     this.version = 0;
     this.ch = channel(() => [['state', this.snapshot()]]);
 
-    obs?.on('connected', () => this.refreshScene());
-    obs?.on('disconnected', () => this.setScene(null));
-    obs?.on('CurrentProgramSceneChanged', ({ sceneName }) => this.setScene(sceneName));
-    obs?.on('SceneNameChanged', ({ sceneName, oldSceneName }) => this.renameScene(oldSceneName, sceneName));
-    if (obs?.connected) this.refreshScene();
+    if (!deferObsProgram) {
+      obs?.on('connected', () => this.refreshScene());
+      obs?.on('disconnected', () => this.setScene(null));
+      obs?.on('CurrentProgramSceneChanged', ({ sceneName }) => this.setScene(sceneName));
+      obs?.on('SceneNameChanged', ({ sceneName, oldSceneName }) => this.renameScene(oldSceneName, sceneName));
+      if (obs?.connected) this.refreshScene();
+    }
+  }
+
+  stageScene(scene) {
+    this.sceneEpoch++;
+    this.scene = typeof scene === 'string' ? scene : null;
   }
 
   async refreshScene() {

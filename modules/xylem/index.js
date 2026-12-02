@@ -55,20 +55,52 @@ export function register(ctx) {
   const vtsThrow = new VTSThrow(vts, chat);
   const pets = new ScreenPets(chat, xylem); // 화면 펫: viewer-summoned roaming pets (/pets overlay)
   // the unified overlay (docs/plans/unified-overlay.md): one OBS source for every feature below. Wiring a new feature in = one line.
-  const overlay = new OverlayHub(xylem);
+  const decor = new Decor({ obs: ctx.services.obs, dataDir: ctx.dataDir, channel: (snapshot) => xylem.channel(snapshot), deferObsProgram: true });
+  let overlay;
+  const christmasTree = new ChristmasTree({
+    obs: ctx.services.obs, channel: (snapshot) => xylem.channel(snapshot),
+    load: ctx.state.load, save: ctx.state.save,
+    deferObsProgram: true,
+    isV2Layout: () => overlay?._isV2Pack() ?? false,
+    isLayoutVisible: () => overlay?.isLayerVisibleInProgram('christmas-tree') ?? false,
+  });
+  overlay = new OverlayHub(xylem, {
+    obs: ctx.services.obs,
+    textBoxes,
+    treeConfig: ctx.state.load('christmas-tree', null),
+    onBeforeProgram: (scene) => {
+      decor.stageScene(scene);
+      christmasTree.stageScene(scene);
+    },
+    onAfterProgram: () => {
+      decor.broadcast();
+      christmasTree.broadcast();
+    },
+    onAfterLayoutEdit: () => {
+      christmasTree.broadcast();
+    },
+  });
+  overlay.observer.on('rename', ({ oldSceneName, sceneName }) => {
+    decor.renameScene(oldSceneName, sceneName);
+    christmasTree.stageScene(overlay.observer.programScene);
+    christmasTree.broadcast();
+  });
+  overlay.observer.on('change', ({ connected }) => {
+    if (!connected) {
+      decor.stageScene(null);
+      decor.broadcast();
+      christmasTree.stageScene(null);
+      christmasTree.broadcast();
+    }
+  });
   overlay.registerTopic('roulette', roulette.ch);
   overlay.registerTopic('roulette-board', roulette.boardCh);
   overlay.registerTopic('dogfight', dogfight.ch);
   overlay.registerTopic('draw', draw.ch);
   overlay.registerTopic('text', textBoxes.ch, { previewChannel: textBoxes.pv });
   overlay.registerTopic('pets', pets.ch);
-  const decor = new Decor({ obs: ctx.services.obs, dataDir: ctx.dataDir, channel: (snapshot) => xylem.channel(snapshot) });
   overlay.registerTopic('decor', decor.ch);
   registerDecorRoutes(ctx, decor);
-  const christmasTree = new ChristmasTree({
-    obs: ctx.services.obs, channel: (snapshot) => xylem.channel(snapshot),
-    load: ctx.state.load, save: ctx.state.save,
-  });
   overlay.registerTopic('christmas-tree', christmasTree.ch);
   registerChristmasTreeRoutes(ctx, christmasTree);
   ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
@@ -133,6 +165,7 @@ export function register(ctx) {
   ctx.sse('/api/text/events', (req, res, url) => textBoxes.attach(req, res, url.searchParams.get('preview') === '1'), { pinFree: true });
   ctx.sse('/api/dogfight/events', (req, res) => dogfight.attach(req, res), { pinFree: true });
   ctx.sse('/api/xylem/overlay/events', (req, res, url) => overlay.attach(req, res, url), { pinFree: true }); // the unified overlay (never counts as a dashboard)
+  ctx.sse('/api/xylem/overlay/preview-events', (req, res, url) => overlay.attachPreview(req, res, url)); // pinned profile preview (PIN-protected)
   ctx.sse('/api/pets/events', (req, res) => pets.attach(req, res), { pinFree: true });
   ctx.route('POST', '/api/draw/shown', async (req, res) => { draw.shown(String((await readBody(req)).id || '')); sendJson(res, 200, { ok: true }); }, { raw: true, pinFree: true });
   ctx.route('POST', '/api/roulette/shown', async (req, res) => { roulette.shown(String((await readBody(req)).id || '')); sendJson(res, 200, { ok: true }); }, { raw: true, pinFree: true });
@@ -168,8 +201,8 @@ export function register(ctx) {
     'POST /api/xylem/use': (b) => ({ pack: xylem.use(b.version || null) }),
     'POST /api/text/set': (b) => ({ box: textBoxes.set(String(b.id || ''), b.patch || {}) }),
     'POST /api/text/forget': (b) => ({ box: textBoxes.forget(String(b.id || ''), String(b.text ?? '')) }),
-    'POST /api/text/add': (b) => ({ box: textBoxes.add(b.copyFrom ? String(b.copyFrom) : null) }),
-    'POST /api/text/remove': (b) => textBoxes.remove(String(b.id || '')),
+    'POST /api/text/add': (b) => { const box = textBoxes.add(b.copyFrom ? String(b.copyFrom) : null); overlay.syncTextBoxes(); return { box }; },
+    'POST /api/text/remove': (b) => { const res = textBoxes.remove(String(b.id || '')); overlay.syncTextBoxes(); return res; },
     'POST /api/text/preset-save': (b) => textBoxes.savePreset(b.name, String(b.id || '')),
     'POST /api/text/preset-delete': (b) => textBoxes.deletePreset(b.name),
     // 시청자 추첨 (draw.js)
@@ -200,9 +233,11 @@ export function register(ctx) {
     'POST /api/dogfight/mode': (b) => ({ mode: dogfight.setMode(b) }),
     // 통합 오버레이 배치 (overlay.js)
     'GET /api/xylem/overlay/layout': () => overlay.view(),
-    'POST /api/xylem/overlay/layer': (b) => ({ layer: overlay.patchLayer(String(b.id || ''), b.patch || {}, b.profile ? String(b.profile) : undefined) }),
-    'POST /api/xylem/overlay/layout': (b) => ({ layers: overlay.setLayers(b.layers, b.profile ? String(b.profile) : undefined) }),
-    'POST /api/xylem/overlay/reset': (b) => ({ layers: overlay.reset(b.id ? String(b.id) : undefined, b.profile ? String(b.profile) : undefined) }),
+    'POST /api/xylem/overlay/layer': (b) => ({ layer: overlay.patchLayer(String(b.id || ''), b.patch || {}, b.profile ? String(b.profile) : undefined, b.revision), revision: overlay.revision }),
+    'POST /api/xylem/overlay/layout': (b) => ({ layers: overlay.setLayers(b.layers, b.profile ? String(b.profile) : undefined, b.revision), revision: overlay.revision }),
+    'POST /api/xylem/overlay/reset': (b) => ({ layers: overlay.reset(b.id ? String(b.id) : undefined, b.profile ? String(b.profile) : undefined, b.revision), revision: overlay.revision }),
+    'POST /api/xylem/overlay/scene-layout': (b) => overlay.sceneLayout(b),
+    'POST /api/xylem/overlay/layer-global': (b) => overlay.setLayerGlobal(b.id, b.hidden, b.revision),
     // VTS 던지기 (the VTS connection itself stays in the platform)
     'POST /api/vts/throw-settings': (b) => ({ settings: vtsThrow.setSettings(b.settings) }),
     'POST /api/vts/test-throw': (b) => {

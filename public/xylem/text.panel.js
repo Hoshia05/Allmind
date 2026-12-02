@@ -95,7 +95,10 @@ export function mount(el, x) {
         <div class="row">${color('borderColor', '테두리')}<div style="flex:1">${range('borderWidth', '테두리 두께', 0, 20, 1, 'px')}</div></div>
       </section>
       <section class="card">
-        <h2>위치</h2>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <h2 style="margin:0">기본 위치</h2>
+          <button class="btn sm" id="tGoLayout" type="button">오버레이 배치에서 열기</button>
+        </div>
         <div class="row" style="align-items:flex-start;gap:16px">
           <div class="t-anchor" id="sAnchor">${ANCH.map(([k, l]) => `<button data-v="${k}" title="${k}">${l}</button>`).join('')}</div>
           <div style="flex:1;min-width:200px">
@@ -282,6 +285,7 @@ export function mount(el, x) {
   $('tClear').onclick = () => { $('tText').value = ''; sendText(false); };
   $('tCopy').onclick = () => x.copy($('tUrl').textContent);
   $('tReplay').onclick = async () => { flushStyle(); await patchBox({ visible: false }); setTimeout(() => patchBox({ visible: true }), 500); };
+  $('tGoLayout').onclick = () => x.go('layout', { boxId: sel });
   $('tPSave').onclick = async () => {
     flushStyle();
     const r = await x.post('/api/text/preset-save', { id: sel, name: $('tPName').value });

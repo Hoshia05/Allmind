@@ -2,6 +2,7 @@
 // Each box is one OBS browser source: http://localhost:<port>/text?id=<id> (1920×1080, transparent).
 // The text, every style property and the animations live here; overlays get the whole box on every change
 // over SSE, so typing / dragging a slider shows on stream at once. Saved to DATA_DIR/textbox.json.
+import crypto from 'node:crypto';
 import { loadState, saveState } from './host.js';
 
 export const MAX_BOXES = 12;
@@ -82,8 +83,11 @@ export class TextBoxes {
   }
 
   _clean(b, id) {
+    const cleanId = String(b.id || id).replace(/[^\w-]/g, '').slice(0, 16) || id;
+    const rawKey = b.layoutKey ? String(b.layoutKey).replace(/[^\w-]/g, '').slice(0, 32) : '';
     return {
-      id: String(b.id || id).replace(/[^\w-]/g, '').slice(0, 16) || id,
+      id: cleanId,
+      layoutKey: rawKey || `box-${cleanId}`,
       name: String(b.name || `텍스트 ${id}`).slice(0, 30),
       text: cleanText(b.text),
       visible: b.visible !== false,
@@ -138,7 +142,8 @@ export class TextBoxes {
     let n = 1;
     while (this.boxes.some((x) => x.id === String(n))) n++;
     const src = copyFrom ? this.boxes.find((x) => x.id === String(copyFrom)) : null;
-    const b = this._clean({ id: String(n), name: `텍스트 ${n}`, text: '', visible: true, style: src?.style, anim: src?.anim });
+    const layoutKey = `box-${n}-${crypto.randomBytes(3).toString('hex')}`;
+    const b = this._clean({ id: String(n), layoutKey, name: `텍스트 ${n}`, text: '', visible: true, style: src?.style, anim: src?.anim });
     this.boxes.push(b);
     this._push(b);
     return b;

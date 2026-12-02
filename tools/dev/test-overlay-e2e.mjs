@@ -211,12 +211,12 @@ test('[C2 core] CSS Shadow DOM isolation & Google Font hoisting (§10.3 #3)', as
   try {
     await page.goto(`${BASE}/xylem/overlay.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
-      ['roulette-board', 'text', 'pets'].every((id) => !!document.querySelector(`[data-layer-id="${id}"]`)?.shadowRoot)
+      ['roulette-board', 'text:box-1', 'pets'].every((id) => !!document.querySelector(`[data-layer-id="${id}"]`)?.shadowRoot)
     );
 
     const roots = await page.evaluate(() => {
       const rb = document.querySelector('[data-layer-id="roulette-board"]').shadowRoot;
-      const tx = document.querySelector('[data-layer-id="text"]').shadowRoot;
+      const tx = document.querySelector('[data-layer-id="text:box-1"]').shadowRoot;
       const pt = document.querySelector('[data-layer-id="pets"]').shadowRoot;
       return {
         distinct: rb !== tx && tx !== pt && rb !== pt,
@@ -252,13 +252,13 @@ test('[C2 core] Live feature end-to-end (roulette, text, draw, dogfight) (§10.3
   try {
     await page.goto(`${BASE}/xylem/overlay.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
-      ['roulette', 'text', 'draw', 'dogfight'].every((id) => !!document.querySelector(`[data-layer-id="${id}"]`)?.shadowRoot)
+      ['roulette', 'text:box-1', 'draw', 'dogfight'].every((id) => !!document.querySelector(`[data-layer-id="${id}"]`)?.shadowRoot)
     );
 
     // Text
     await api('POST', '/api/text/set', { id: '1', patch: { text: '통합 오버레이 테스트' } });
     await page.waitForFunction(() =>
-      document.querySelector('[data-layer-id="text"]')?.shadowRoot?.textContent?.includes('통합 오버레이 테스트')
+      document.querySelector('[data-layer-id="text:box-1"]')?.shadowRoot?.textContent?.includes('통합 오버레이 테스트')
     );
 
     // Roulette
@@ -303,9 +303,9 @@ test('[C2 core] Overlay HTTP routes, PIN-free SSE & layout broadcast (§10.4)', 
   assert.equal(hello.status, 200);
   assert.ok(hello.data?.pack);
 
-  const layoutEvPromise = readSseOnce('/api/xylem/overlay/events?preview=1', (e) => e.event === 'layout' && e.data?.layers?.some((l) => l.id === 'text' && l.x === 123));
+  const layoutEvPromise = readSseOnce('/api/xylem/overlay/events?preview=1', (e) => e.event === 'layout' && e.data?.layers?.some((l) => l.id === 'text:box-1' && l.x === 123));
   await sleep(100);
-  const patchRes = await api('POST', '/api/xylem/overlay/layer', { id: 'text', patch: { x: 123 } });
+  const patchRes = await api('POST', '/api/xylem/overlay/layer', { id: 'text:box-1', patch: { x: 123 } });
   assert.equal(patchRes.status, 200);
   await layoutEvPromise;
   await api('POST', '/api/xylem/overlay/reset', {});
@@ -904,4 +904,92 @@ test('decor review: a small item has separate move and resize targets', async (t
   });
   assert.ok(handle.move, 'the center of a small item remains draggable');
   assert.ok(handle.width >= 32, 'the resize target remains wide enough for touch');
+});
+
+test('[v2 per-scene] Program cuts snap layout, preserve DOM identity & rotation, and keep shared text message', async () => {
+  const initial = await api('GET', '/api/xylem/overlay/layout');
+  assert.equal(initial.status, 200);
+  const scenes = initial.json.obs?.scenes || [];
+  assert.ok(scenes.length >= 2, 'mock OBS should expose at least 2 scenes');
+  const sceneA = scenes[0];
+  const sceneB = scenes[1];
+
+  const copyA = await api('POST', '/api/xylem/overlay/scene-layout', { scene: sceneA, action: 'copy', sourceProfile: 'default', replace: true, revision: initial.json.revision });
+  assert.equal(copyA.status, 200);
+  const profA = copyA.json.profile.id;
+
+  const copyB = await api('POST', '/api/xylem/overlay/scene-layout', { scene: sceneB, action: 'copy', sourceProfile: 'default', replace: true, revision: copyA.json.revision });
+  assert.equal(copyB.status, 200);
+  const profB = copyB.json.profile.id;
+
+  // Customize sceneA vs sceneB: different text:box-1 y/rotation, roulette visible in A and hidden in B
+  const p1 = await api('POST', '/api/xylem/overlay/layer', { profile: profA, id: 'text:box-1', patch: { y: 40, rotation: 0 }, revision: copyB.json.revision });
+  assert.equal(p1.status, 200);
+  const p2 = await api('POST', '/api/xylem/overlay/layer', { profile: profB, id: 'text:box-1', patch: { y: 600, rotation: 15 }, revision: p1.json.revision });
+  assert.equal(p2.status, 200);
+  const p3 = await api('POST', '/api/xylem/overlay/layer', { profile: profB, id: 'roulette', patch: { visible: false }, revision: p2.json.revision });
+  assert.equal(p3.status, 200);
+
+  const setScene = (name) => {
+    const r = spawnSync(process.execPath, ['tools/dev/obs.mjs', 'SetCurrentProgramScene', JSON.stringify({ sceneName: name })], { cwd: ROOT, encoding: 'utf8' });
+    assert.match(r.stdout || '', /SetCurrentProgramScene ok/);
+  };
+
+  const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+  const page = await ctx.newPage();
+  const errs = [];
+  attachErrorListeners(page, errs);
+
+  try {
+    setScene(sceneA);
+    await api('POST', '/api/text/set', { id: '1', patch: { text: '공유 메시지 v2', visible: true } });
+    await page.goto(`${BASE}/xylem/overlay.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() =>
+      document.querySelector('[data-layer-id="text:box-1"]')?.shadowRoot?.textContent?.includes('공유 메시지 v2')
+    );
+
+    // Record DOM identity of text:box-1 and verify initial sceneA geometry
+    const infoA = await page.evaluate(() => {
+      const el = document.querySelector('[data-layer-id="text:box-1"]');
+      window.__retainedTextEl = el;
+      return {
+        top: el.style.top,
+        transform: el.style.transform,
+        hasRoulette: !!document.querySelector('[data-layer-id="roulette"]'),
+      };
+    });
+    assert.equal(infoA.top, '40px');
+    assert.equal(infoA.transform, '');
+    assert.equal(infoA.hasRoulette, true);
+
+    // Cut to sceneB: text:box-1 keeps exact DOM node identity, moves to 600px + rotate(15deg), roulette unmounts
+    setScene(sceneB);
+    await page.waitForFunction(() => document.querySelector('[data-layer-id="text:box-1"]')?.style.top === '600px');
+    await page.waitForFunction(() => !document.querySelector('[data-layer-id="roulette"]'));
+
+    const infoB = await page.evaluate(() => {
+      const el = document.querySelector('[data-layer-id="text:box-1"]');
+      return {
+        sameNode: el === window.__retainedTextEl,
+        transform: el.style.transform,
+        text: el.shadowRoot?.textContent || '',
+      };
+    });
+    assert.equal(infoB.sameNode, true, 'retained layer wrapper must keep DOM identity across Program cuts');
+    assert.equal(infoB.transform, 'rotate(15deg)');
+    assert.ok(infoB.text.includes('공유 메시지 v2'));
+
+    assert.deepEqual(errs, []);
+  } finally {
+    await api('POST', '/api/text/set', { id: '1', patch: { text: '' } });
+    let cur = await api('GET', '/api/xylem/overlay/layout');
+    if (cur.json?.layout?.sceneMap?.[sceneA]) {
+      cur = await api('POST', '/api/xylem/overlay/scene-layout', { scene: sceneA, action: 'clear', revision: cur.json.revision });
+    }
+    if (cur.json?.layout?.sceneMap?.[sceneB]) {
+      cur = await api('POST', '/api/xylem/overlay/scene-layout', { scene: sceneB, action: 'clear', revision: cur.json.revision });
+    }
+    await api('POST', '/api/xylem/overlay/reset', {});
+    await ctx.close();
+  }
 });

@@ -6,6 +6,7 @@ import { connect } from './overlay-bus.js';
 const P = new URLSearchParams(location.search);
 const DEMO = P.get('demo') === '1';
 const PREVIEW = P.get('preview') === '1'; // inside the layout editor: silent, never answers the server
+const PROFILE = P.get('profile') || '';
 const ONLY = new Set(String(P.get('only') || '').split(',').map((s) => s.trim()).filter(Boolean));
 const W = 1920, H = 1080;
 
@@ -29,9 +30,11 @@ const defsReady = fetch('/xylem/manifest.json', { cache: 'no-store' }).then((r) 
 }).catch((e) => console.error('[overlay] manifest', e));
 
 function makeApi(entry, layer) {
-  const { id, def } = entry;
+  const { id } = entry;
   const api = {
     id, type: layer.type, size: { w: layer.w, h: layer.h }, fit: layer.fit, opts: Object.freeze({ ...layer.opts }),
+    binding: layer.binding ? Object.freeze({ ...layer.binding }) : null,
+    textPlacement: layer.textPlacement ? { ...layer.textPlacement } : null,
     demo: DEMO, preview: PREVIEW,
     on(event, fn) {
       let set = entry.handlers.get(event);
@@ -59,24 +62,28 @@ function makeApi(entry, layer) {
   return api;
 }
 
-function place(el, l) {
+function place(el, l, idx = 0) {
   const s = el.style;
   s.left = `${l.x}px`; s.top = `${l.y}px`; s.width = `${l.w}px`; s.height = `${l.h}px`;
-  s.zIndex = String(l.z); s.opacity = String(l.opacity);
+  s.zIndex = String((Number(l.z) || 0) * 10000 + idx);
+  s.opacity = String(l.opacity);
+  const rot = Number(l.rotation) || 0;
+  s.transform = rot ? `rotate(${rot}deg)` : '';
+  s.transformOrigin = 'center center';
 }
 
 function dispatch(entry, event, data) {
   for (const fn of [...(entry.handlers.get(event) || [])]) { try { fn(data); } catch (e) { console.error(`[overlay] ${entry.id}.${event}:`, e); } }
 }
 
-function show(layer, def) {
+function show(layer, def, idx = 0) {
   const el = document.createElement('div');
   el.className = 'xy-layer';
   el.dataset.layerId = layer.id;
-  place(el, layer);
+  place(el, layer, idx);
   stage.append(el);
   const root = el.attachShadow({ mode: 'open' });
-  const entry = { id: layer.id, def, el, root, handlers: new Map(), buf: [], ready: false, dead: false, inst: null, api: null, key: '' };
+  const entry = { id: layer.id, type: layer.type, def, el, root, handlers: new Map(), buf: [], ready: false, dead: false, inst: null, api: null, key: '', tpKey: JSON.stringify(layer.textPlacement || null) };
   entry.api = makeApi(entry, layer);
   entry.key = JSON.stringify([layer.w, layer.h, layer.fit, layer.opts]);
   layers.set(layer.id, entry);
@@ -90,24 +97,42 @@ function show(layer, def) {
 
 function hide(entry) {
   entry.dead = true;
-  layers.delete(entry.id);
+  if (layers.get(entry.id) === entry) layers.delete(entry.id);
+  entry.buf.length = 0;
   try { entry.inst?.unmount?.(); } catch (e) { console.error(`[overlay] ${entry.id} unmount:`, e); }
   entry.handlers.clear();
   entry.el.remove();
 }
 
-function applyLayout({ layers: list }) {
+function applyLayout({ profile, layers: list }) {
+  if (PREVIEW && PROFILE && profile === null) {
+    for (const entry of [...layers.values()]) hide(entry);
+    if (window.parent !== window) {
+      window.parent.postMessage({ source: 'xylem-overlay', type: 'preview-profile-removed', profile: PROFILE }, location.origin);
+    }
+    return;
+  }
   const wanted = new Map();
   for (const l of list || []) {
-    if (ONLY.size && !ONLY.has(l.id)) continue;
-    const def = defs.get(l.type);
+    if (ONLY.size && !(ONLY.has(l.id) || (l.type === 'text-box' && ONLY.has('text')))) continue;
+    const def = defs.get(l.type === 'text-box' ? 'text' : l.type);
     if (l.visible && def) wanted.set(l.id, [l, def]); // a type this pack doesn't ship stays in the layout but is never mounted
   }
-  for (const entry of [...layers.values()]) if (!wanted.has(entry.id)) hide(entry);
+  for (const entry of [...layers.values()]) {
+    const w = wanted.get(entry.id);
+    if (!w || w[0].type !== entry.type) hide(entry);
+  }
+  let idx = 0;
   for (const [id, [l, def]] of wanted) {
     const entry = layers.get(id);
-    if (!entry) { show(l, def); continue; }
-    place(entry.el, l); // z, position and opacity change in place: nothing is reloaded
+    if (!entry) { show(l, def, idx++); continue; }
+    place(entry.el, l, idx++); // z, position, rotation and opacity change in place: nothing is reloaded or reparented
+    const tpKey = JSON.stringify(l.textPlacement || null);
+    if (tpKey !== entry.tpKey) {
+      entry.tpKey = tpKey;
+      entry.api.textPlacement = l.textPlacement ? { ...l.textPlacement } : null;
+      try { entry.inst?.updatePlacement?.(entry.api.textPlacement); } catch (e) { console.error(`[overlay] ${entry.id}:`, e); }
+    }
     const key = JSON.stringify([l.w, l.h, l.fit, l.opts]);
     if (key === entry.key) continue;
     const sizeChanged = entry.api.size.w !== l.w || entry.api.size.h !== l.h || entry.api.fit !== l.fit;
@@ -126,7 +151,9 @@ function applyLayout({ layers: list }) {
 const qs = new URLSearchParams();
 if (PREVIEW || DEMO) qs.set('preview', '1');
 if (ONLY.size) qs.set('only', [...ONLY].join(','));
-const url = `/api/xylem/overlay/events${qs.size ? `?${qs}` : ''}`;
+const url = (PREVIEW && PROFILE)
+  ? `/api/xylem/overlay/preview-events?profile=${encodeURIComponent(PROFILE)}`
+  : `/api/xylem/overlay/events${qs.size ? `?${qs}` : ''}`;
 connect(url, {
   hello: (d) => {
     if (packVersion && d.pack !== packVersion) return location.reload(); // reconnected to a different pack
@@ -134,6 +161,13 @@ connect(url, {
   },
   layout: (d) => enqueue(async () => { await defsReady; applyLayout(d); }),
   topic: (d) => enqueue(() => {
+    if (d.layerId) {
+      const entry = layers.get(d.layerId);
+      if (!entry || entry.def.topic !== d.topic) return;
+      if (entry.ready) dispatch(entry, d.event, d.data);
+      else entry.buf.push([d.event, d.data]);
+      return;
+    }
     for (const entry of layers.values()) {
       if (entry.def.topic !== d.topic) continue;
       if (entry.ready) dispatch(entry, d.event, d.data);
