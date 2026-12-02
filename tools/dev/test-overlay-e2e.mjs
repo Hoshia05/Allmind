@@ -753,3 +753,82 @@ test('seasonal decor editor uploads from the browser, saves touch drags, and exc
     await sleep(300); // leave a clean fixture for the next run
   }
 });
+
+async function decorEditorFixture(t) {
+  const base = '/api/xylem/decor';
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const errors = [];
+  attachErrorListeners(page, errors);
+  const state = {
+    enabled: true, obs: true, scene: 'Main', scenes: ['Main'],
+    sceneMap: { Main: 'small' }, fallback: null,
+    images: { picture: { name: 'Picture', file: 'fixture.png', w: 1, h: 1 } },
+    sets: { small: { name: 'Small', ref: null, items: [
+      { id: 'one', img: 'picture', x: 650, y: 300, w: 64, h: 64, z: 1, rot: 0, flip: false, opacity: 1, blinkMs: 700 },
+    ], snow: { on: false, density: 60, region: { x: 0, y: 0, w: 1920, h: 1080 } } } },
+  };
+  const fixturePath = BASE + '/__decor-panel-test';
+  await page.route(fixturePath, (route) => route.fulfill({
+    contentType: 'text/html', body: '<meta charset="utf-8"><div id="editor" style="width:600px"></div>',
+  }));
+  await page.route(BASE + base, (route) => route.fulfill({ json: { ok: true, ...state } }));
+  await page.route(BASE + base + '/img/fixture.png', (route) => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mMAAQAABQABo3pyYQAAAABJRU5ErkJggg==', 'base64'),
+  }));
+  await page.goto(fixturePath);
+  await page.evaluate(async () => {
+    const { mount } = await import('/xylem/decor.panel.js');
+    const x = {
+      state: { decor: { enabled: true, obs: true, scene: 'Main', set: 'Small' } },
+      onState(fn) { window.receiveDecorState = (decor) => fn({ decor }); fn(this.state); return () => {}; },
+      async post() { return { ok: true }; },
+      refresh() {},
+      esc: (value) => String(value ?? ''),
+      toast: (error) => { throw new Error(error); },
+    };
+    mount(document.querySelector('#editor'), x);
+  });
+  const piece = page.locator('.dec-piece');
+  await piece.waitFor();
+  return { page, errors, piece, state };
+}
+
+test('decor review: stale pointer capture leaves the editor usable', async (t) => {
+  const { page, errors, piece } = await decorEditorFixture(t);
+  // Synthetic pointer ids aren't active, matching a pointer that Safari invalidated before capture.
+  await piece.dispatchEvent('pointerdown', { pointerId: 42, pointerType: 'touch', isPrimary: true, button: 0 });
+  await page.locator('[data-field="snow"]').check();
+  await page.locator('[data-field="edit-snow"]').waitFor({ timeout: 3000 });
+  assert.deepEqual(errors, []);
+});
+
+test('decor review: a disconnect during a drag updates the panel after the drag', async (t) => {
+  const { page, errors, piece, state } = await decorEditorFixture(t);
+  const box = await piece.boundingBox();
+  await page.mouse.move(box.x + 4, box.y + 4);
+  await page.mouse.down();
+  state.obs = false;
+  state.scene = null;
+  state.scenes = [];
+  const emit = () => page.evaluate(() => window.receiveDecorState({ enabled: true, obs: false, scene: null, set: null }));
+  const offline = page.getByText('OBS 연결을 기다리고 있어요');
+  await emit();
+  assert.equal(await offline.count(), 0, 'keep the editor in place during the drag');
+  await page.mouse.up();
+  await offline.waitFor({ timeout: 3000 });
+  assert.deepEqual(errors, []);
+});
+
+test('decor review: a small item has separate move and resize targets', async (t) => {
+  const { piece } = await decorEditorFixture(t);
+  const handle = await piece.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    node.classList.add('selected');
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    return { move: hit === node, width: node.querySelector('[data-resize]').getBoundingClientRect().width };
+  });
+  assert.ok(handle.move, 'the center of a small item remains draggable');
+  assert.ok(handle.width >= 32, 'the resize target remains wide enough for touch');
+});

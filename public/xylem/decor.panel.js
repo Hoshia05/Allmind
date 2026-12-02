@@ -24,7 +24,8 @@ const CSS = [
   '.dec-art.blink img:last-child{--first:0;--second:1}',
   '@keyframes dec-preview-blink{0%,100%{opacity:var(--first)}50%{opacity:var(--second)}}',
   '.dec-snow{background:#8ed9ff24;border:1px dashed #8ed9ff;z-index:1001}',
-  '.dec-handle{display:none;position:absolute;right:0;bottom:0;width:24px;height:24px;z-index:1;cursor:nwse-resize;background:#8ed9ff;border:3px solid #1b2432;border-radius:5px}',
+  '.dec-handle{display:none;position:absolute;right:0;bottom:0;width:34px;height:34px;box-sizing:border-box;z-index:1;cursor:nwse-resize;background:#8ed9ff;border:3px solid #1b2432;border-radius:5px}',
+  '.dec-piece>.dec-handle{right:auto;bottom:auto;left:max(75%,calc(100% - 12px));top:max(75%,calc(100% - 12px))}',
   '.dec-piece.selected>.dec-handle,.dec-snow>.dec-handle{display:block}',
   '.dec-library{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-top:8px}',
   '.dec-thumb{min-width:0;padding:6px;border:1px solid #66718555;border-radius:8px}',
@@ -345,6 +346,8 @@ export function mount(el, x) {
   view.addEventListener('pointerdown', (event) => {
     const node = event.target.closest('[data-piece],[data-snow]');
     if (!node || busy || drag || !event.isPrimary || event.button !== 0) return;
+    // Safari can invalidate the pointer before capture. Only start a drag once capture succeeds.
+    try { node.setPointerCapture(event.pointerId); } catch { return; }
     const frame = node.parentElement;
     const rect = frame.getBoundingClientRect();
     const snow = node.hasAttribute('data-snow');
@@ -357,7 +360,6 @@ export function mount(el, x) {
     drag = { node, snow, pointer: event.pointerId, initial: { x: box.x, y: box.y, w: box.w, h: box.h },
       startX: event.clientX, startY: event.clientY, scaleX: W / rect.width, scaleY: H / rect.height,
       resize: event.target.hasAttribute('data-resize'), next: null };
-    node.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
 
@@ -397,18 +399,23 @@ export function mount(el, x) {
     } else {
       flushPatch();
       render();
+      refreshObs();
     }
   }
   view.addEventListener('pointerup', finish);
   view.addEventListener('pointercancel', finish);
   view.addEventListener('lostpointercapture', finish);
 
+  function refreshObs() {
+    if (!doc || !savedStatus || busy || drag) return;
+    const { obs, scene } = savedStatus;
+    if (doc.obs !== obs || (scene && !doc.scenes.includes(scene) && doc.scene !== scene)) mutate(reload);
+  }
+
   const stop = x.onState((s) => {
-    const wasConnected = !!savedStatus?.scene;
     savedStatus = s.decor;
     updateStatus();
-    if (doc && !busy && !drag && (wasConnected !== !!s.decor?.scene ||
-      (s.decor?.scene && !doc.scenes.includes(s.decor.scene) && doc.scene !== s.decor.scene))) mutate(reload);
+    refreshObs();
   });
   mutate(reload);
   return () => {

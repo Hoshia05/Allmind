@@ -127,6 +127,18 @@ test('OBS connect, program events, renames, disconnect and replay use the latest
   obs.connected = false;
   obs.emit('disconnected');
   assert.deepEqual(await decor.view(), { ...saves.at(-1), scene: null, scenes: [], obs: false });
+
+  // Reconnect uses the older OBS reply shape and queries the current scene again.
+  obs.call = async (type) => { obs.calls.push(type); return { sceneName: 'BRB' }; };
+  obs.connected = true;
+  obs.emit('connected');
+  await tick();
+  assert.deepEqual(obs.calls, ['GetCurrentProgramScene', 'GetCurrentProgramScene']);
+  assert.equal(decor.ch.snapshot()[0][1].scene, 'BRB');
+  assert.equal(decor.status().obs, true);
+  obs.connected = false;
+  obs.emit('disconnected');
+  assert.equal(decor.status().obs, false);
 });
 
 test('initial OBS request cannot overwrite a newer program event', async (t) => {
@@ -152,8 +164,7 @@ test('live patches preserve the item id and coalesce disk saves', async (t) => {
   assert.deepEqual([item.id, item.x, item.y], ['one', 11, 12]);
 });
 
-test('HTTP image uploads validate formats and size, serve immutable assets, and delete dependent items', async (t) => {
-  const { decor } = fixture(t);
+async function serveDecor(t, decor) {
   const routes = [];
   registerDecorRoutes({ route: (...args) => routes.push(args) }, decor);
   const server = http.createServer(async (req, res) => {
@@ -166,6 +177,12 @@ test('HTTP image uploads validate formats and size, serve immutable assets, and 
   t.after(() => server.close());
   const base = 'http://127.0.0.1:' + server.address().port + '/api/xylem/decor';
   assert.deepEqual(routes.filter((r) => r[3]?.pinFree).map((r) => r[1]), ['/api/xylem/decor/img/']);
+  return base;
+}
+
+test('HTTP image uploads validate formats and size, serve immutable assets, and delete dependent items', async (t) => {
+  const { decor } = fixture(t);
+  const base = await serveDecor(t, decor);
   const upload = (body) => fetch(base + '/image?name=sample.png', { method: 'POST', body });
   let id;
   for (const [mime, bytes] of [['png', png], ['gif', gif], ['webp', webp], ['jpeg', jpg]]) {
@@ -186,6 +203,31 @@ test('HTTP image uploads validate formats and size, serve immutable assets, and 
   decor.deleteImage(id);
   assert.equal((await decor.view()).sets.main.items.length, 0);
   assert.equal(Object.hasOwn((await decor.view()).images, id), false);
+});
+
+test('HTTP preset import returns 413 for oversized bodies and 400 for invalid JSON and preset details', async (t) => {
+  const { decor, saves } = fixture(t);
+  const base = await serveDecor(t, decor);
+  const upload = (body) => fetch(base + '/import', { method: 'POST', body });
+  const reject = async (body, code) => {
+    const res = await upload(body);
+    assert.equal(res.status, code);
+    assert.equal((await res.json()).ok, false);
+  };
+  await reject(Buffer.alloc(30 * 1024 * 1024 + 1), 413);
+  await reject('{broken', 400);
+  await reject(JSON.stringify({ format: 'something-else' }), 400);
+  assert.equal(saves.length, 0);
+});
+
+test('preset entry caps reject excess records before querying OBS, even for repeated set names', async (t) => {
+  const { decor, obs, saves } = fixture(t);
+  obs.connected = true;
+  const repeat = (count, value) => Object.fromEntries(Array.from({ length: count }, (_, i) => ['entry' + i, value]));
+  await assert.rejects(decor.importPreset({ ...preset, sets: repeat(13, makeSet('Same')) }), { status: 400 });
+  await assert.rejects(decor.importPreset({ ...preset, images: repeat(201, preset.images.art) }), { status: 400 });
+  assert.deepEqual(obs.calls, []);
+  assert.deepEqual(saves, []);
 });
 
 test('preset import validates/remaps files and references, preserves mappings, replaces by name and round-trips', async (t) => {

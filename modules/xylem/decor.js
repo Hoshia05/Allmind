@@ -135,8 +135,8 @@ export class Decor {
   async refreshScene() {
     const epoch = ++this.sceneEpoch;
     try {
-      const { currentProgramSceneName } = await this.obs.call('GetCurrentProgramScene');
-      if (epoch === this.sceneEpoch) this.setScene(currentProgramSceneName);
+      const res = await this.obs.call('GetCurrentProgramScene');
+      if (epoch === this.sceneEpoch) this.setScene(res.currentProgramSceneName ?? res.sceneName);
     } catch { /* OBS may still be loading the scene collection. */ }
   }
 
@@ -169,7 +169,7 @@ export class Decor {
 
   status() {
     const id = activeId(this.s, this.scene);
-    return { enabled: this.s.enabled, scene: this.scene, set: id ? this.s.sets[id].name : null };
+    return { enabled: this.s.enabled, obs: !!this.obs?.connected, scene: this.scene, set: id ? this.s.sets[id].name : null };
   }
 
   async scenes() {
@@ -310,13 +310,15 @@ export class Decor {
     if (preset?.format !== FORMAT || preset.version !== 1 || !object(preset.images) || !object(preset.sets)) {
       throw requestError(400, '시즌 장식 프리셋 파일을 골라 주세요');
     }
+    const incomingImages = Object.entries(preset.images), incomingSets = Object.entries(preset.sets);
+    if (incomingImages.length > MAX_IMAGES) throw requestError(400, '프리셋에 이미지는 200개까지 넣을 수 있어요');
+    if (incomingSets.length > MAX_SETS) throw requestError(400, '프리셋에 세트는 12개까지 넣을 수 있어요');
     // Wait before taking a copy: a simultaneous upload or edit can land during the OBS call.
     const scenes = await this.scenes();
     const images = { ...this.s.images }, sets = { ...this.s.sets }, sceneMap = { ...this.s.sceneMap };
     const plan = [], ids = new Map();
-    const incoming = entries(preset.images);
-    if (Object.keys(images).length + incoming.length > MAX_IMAGES) throw new Error('이미지는 200개까지 올릴 수 있어요');
-    for (const [local, image] of incoming) {
+    if (Object.keys(images).length + incomingImages.length > MAX_IMAGES) throw new Error('이미지는 200개까지 올릴 수 있어요');
+    for (const [local, image] of incomingImages) {
       const match = typeof image?.dataUrl === 'string' && /^data:(image\/(?:png|gif|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.dataUrl);
       if (!idOf(local) || !match || match[2].length % 4 !== 0) throw requestError(400, '프리셋의 이미지 정보가 올바르지 않아요');
       const added = this.planImage(image.name, Buffer.from(match[2], 'base64'));
@@ -334,7 +336,7 @@ export class Decor {
     const byName = new Map(Object.entries(sets).map(([id, set]) => [set.name, id]));
     const obsScenes = new Set(scenes);
     let added = 0, replaced = 0, mapped = 0;
-    for (const [local, input] of entries(preset.sets)) {
+    for (const [local, input] of incomingSets) {
       if (!idOf(local) || !object(input)) throw requestError(400, '프리셋의 세트 정보가 올바르지 않아요');
       const set = cleanSet(input, local);
       const existing = byName.get(set.name);
