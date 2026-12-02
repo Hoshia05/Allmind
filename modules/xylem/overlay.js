@@ -227,7 +227,8 @@ export function cleanLayout(input, manifest) {
 // Xylem-local OBS scene observer (separate generations for scene vs list). Timer polling happens only while a layout switch made at
 // SceneTransitionStarted is still unconfirmed by CurrentProgramSceneChanged (see _reconcile).
 export class ObsSceneObserver extends EventEmitter {
-  static reconcileMs = 500;
+  static reconcileMs = 500;          // first re-ask delay; backs off to 4x
+  static reconcileWindowMs = 8000;   // hard bound: no re-asking later than this after the last transition event / (re)connect
   constructor(obs) {
     super();
     this.obs = obs || null;
@@ -239,6 +240,8 @@ export class ObsSceneObserver extends EventEmitter {
     this._startGen = 0;   // one per SceneTransitionStarted request: only the newest reply may apply
     this._confirmed = null;   // Program scene as last confirmed by CurrentProgramSceneChanged / GetSceneList
     this._pollTimer = null;
+    this._pollDeadline = 0;
+    this._pollAttempts = 0;
     if (!obs) return;
 
     obs.on('connected', () => {
@@ -270,12 +273,16 @@ export class ObsSceneObserver extends EventEmitter {
     // OBS only sends CurrentProgramSceneChanged when a transition has finished (300 ms for a fade, seconds for a stinger), so the layout
     // would lag the picture by that long. SceneTransitionStarted has no scene name, but GetCurrentProgramScene already names the destination.
     // Studio Mode preview is never read: it still reports the Program scene until a scene really goes to Program.
-    obs.on('SceneTransitionStarted', () => { if (this.connected) this._reconcile(); });
+    obs.on('SceneTransitionStarted', () => {
+      if (!this.connected) return;
+      if (this._confirmed === null) this._confirmed = this.programScene;   // the layout shown before this take is what a cancel returns to
+      this._reconcile(true);
+    });
     // A Studio Mode T-bar take that is dragged back restores the source scene in OBS but sends NO Program event and no transition-end
     // event (OBS 31.1.0, reproduced). So while a switch is unconfirmed, keep re-asking until the Program event arrives or OBS is back on
     // the confirmed scene; the end events below just ask once more.
-    obs.on('SceneTransitionEnded', () => { if (this.connected) this._reconcile(); });
-    obs.on('SceneTransitionVideoEnded', () => { if (this.connected) this._reconcile(); });
+    obs.on('SceneTransitionEnded', () => { if (this.connected) this._reconcile(true); });
+    obs.on('SceneTransitionVideoEnded', () => { if (this.connected) this._reconcile(true); });
     obs.on('SceneListChanged', ({ scenes } = {}) => {
       if (Array.isArray(scenes)) {
         this._listGen++;
@@ -327,9 +334,10 @@ export class ObsSceneObserver extends EventEmitter {
       if (sGen === this._sceneGen) {
         if (typeof res?.currentProgramSceneName === 'string') {
           this._stopPoll();
-          this._confirmed = this.programScene = res.currentProgramSceneName;
+          this.programScene = res.currentProgramSceneName;
           this.emit('program', this.programScene);
           this.emit('change', this.snapshot());
+          this._tentative();
         } else {
           this._fetchProgram(sGen);
         }
@@ -347,9 +355,11 @@ export class ObsSceneObserver extends EventEmitter {
 
   // Ask OBS for the Program scene after a transition event; the newest request wins, a Program event/disconnect/refresh voids it.
   // If the answer differs from the confirmed scene the switch is speculative, so keep polling until that is settled.
-  _reconcile() {
+  // `arm` = a transition event (not a poll tick): restart the bounded window. Failed queries are retried inside the window.
+  _reconcile(arm = false) {
     const sGen = this._sceneGen;
     const startGen = ++this._startGen;
+    if (arm) this._armPoll();
     this.obs.call('GetCurrentProgramScene').then((res) => {
       if (sGen !== this._sceneGen || startGen !== this._startGen || !this.connected) return;
       const name = res?.currentProgramSceneName;
@@ -361,15 +371,31 @@ export class ObsSceneObserver extends EventEmitter {
       }
       if (name === this._confirmed) this._stopPoll();
       else this._schedulePoll();
-    }).catch(() => {});
+    }).catch(() => {
+      if (sGen === this._sceneGen && startGen === this._startGen && this.connected) this._schedulePoll();
+    });
+  }
+
+  // The Program scene read at (re)connect can be a held T-bar's destination, so it is not confirmed: poll the same way.
+  _tentative() {
+    this._confirmed = null;
+    this._armPoll();
+    this._schedulePoll();
+  }
+
+  _armPoll() {
+    this._pollDeadline = Date.now() + ObsSceneObserver.reconcileWindowMs;
+    this._pollAttempts = 0;
   }
 
   _schedulePoll() {
     if (this._pollTimer) return;
+    if (Date.now() >= this._pollDeadline) return;   // bound reached: settle on whatever OBS reported last
+    const delay = Math.min(ObsSceneObserver.reconcileMs * 1.5 ** this._pollAttempts++, ObsSceneObserver.reconcileMs * 4);
     this._pollTimer = setTimeout(() => {
       this._pollTimer = null;
       if (this.connected) this._reconcile();
-    }, ObsSceneObserver.reconcileMs);
+    }, delay);
     this._pollTimer.unref?.();
   }
 
@@ -381,10 +407,11 @@ export class ObsSceneObserver extends EventEmitter {
   _fetchProgram(sGen) {
     this.obs.call('GetCurrentProgramScene').then((res) => {
       if (sGen === this._sceneGen && typeof res?.currentProgramSceneName === 'string' && res.currentProgramSceneName !== this.programScene) {
-        this._confirmed = this.programScene = res.currentProgramSceneName;
+        this.programScene = res.currentProgramSceneName;
         this.emit('program', this.programScene);
         this.emit('change', this.snapshot());
       }
+      if (sGen === this._sceneGen) this._tentative();
     }).catch(() => {});
   }
 

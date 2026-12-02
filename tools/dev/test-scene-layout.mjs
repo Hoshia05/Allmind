@@ -679,3 +679,71 @@ test('SceneTransitionEnded / VideoEnded re-query Program; a Program event stops 
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(obs.calls.length, calls);
 });
+
+// Review round 3 (real OBS 31.1.0): connect mid-hold, bounded polling, transient query failure.
+const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+const quickPoll = () => { ObsSceneObserver.reconcileMs = 10; ObsSceneObserver.reconcileWindowMs = 200; };
+const mkHub = (obs) => new OverlayHub(makePack(), { load: () => null, save: () => {}, saveDelay: 0, obs, textBoxes: new TextBoxes({ channel: () => new Channel(() => []) }) });
+
+test('Connecting mid-hold: the first snapshot is tentative, a silent rollback is still picked up', async () => {
+  quickPoll();
+  const obs = makeMockObs({ programScene: '게임화면', connected: false });   // held T-bar: OBS already reports the destination
+  const hub = mkHub(obs);
+  obs.connected = true;
+  obs.emit('connected');
+  await settle(30);
+  assert.equal(hub.observer.programScene, '게임화면');
+  obs.programScene = '채팅화면';                       // dragged back, no event
+  await settle(100);
+  assert.equal(hub.observer.programScene, '채팅화면');
+});
+
+test('Reconnect mid-hold behaves the same', async () => {
+  quickPoll();
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = mkHub(obs);
+  await settle(20);
+  obs.connected = false; obs.emit('disconnected');
+  obs.programScene = '게임화면';
+  obs.connected = true; obs.emit('connected');
+  await settle(30);
+  assert.equal(hub.observer.programScene, '게임화면');
+  obs.programScene = '채팅화면';
+  await settle(100);
+  assert.equal(hub.observer.programScene, '채팅화면');
+});
+
+test('Polling is bounded when OBS keeps answering an unconfirmed scene and no Program event comes', async () => {
+  quickPoll();
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const hub = mkHub(obs);
+  await settle(20);
+  obs.programScene = '게임화면';
+  obs.emit('SceneTransitionStarted', {});
+  obs.emit('SceneTransitionEnded', {});
+  obs.emit('SceneTransitionVideoEnded', {});
+  await settle(400);                                    // well past the 200 ms window
+  const calls = obs.calls.length;
+  await settle(150);
+  assert.equal(obs.calls.length, calls, 'no requests after the window');
+  assert.equal(hub.observer.programScene, '게임화면', 'settles on the last answer');
+  assert.equal(hub.observer._pollTimer, null);
+});
+
+test('A rejected rollback query is retried instead of giving up', async () => {
+  quickPoll();
+  const obs = makeMockObs({ programScene: '채팅화면' });
+  const base = obs.call;
+  let fail = 0;
+  obs.call = (method, params) => (method === 'GetCurrentProgramScene' && fail > 0 && fail-- ? Promise.reject(new Error('timeout')) : base(method, params));
+  const hub = mkHub(obs);
+  await settle(20);
+  obs.programScene = '게임화면';
+  obs.emit('SceneTransitionStarted', {});
+  await settle(30);
+  assert.equal(hub.observer.programScene, '게임화면');
+  obs.programScene = '채팅화면';
+  fail = 2;                                             // the next two queries are rejected
+  await settle(120);
+  assert.equal(hub.observer.programScene, '채팅화면');
+});
