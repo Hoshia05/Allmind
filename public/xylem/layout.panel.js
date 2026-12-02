@@ -109,7 +109,7 @@ export function mount(el, x) {
   const boxIdOf = (l) => String(l.binding?.boxId ?? l.binding?.id ?? '');
   const featureBox = (l) => (x.state?.text?.boxes || []).find((b) => String(b.id) === boxIdOf(l));
   // the text panel's own anchor / offsets: what a box uses until a layout overrides them (기본 위치 사용)
-  const basePlacement = (l) => { const b = featureBox(l); return { anchor: b?.anchor || 'bc', offsetX: Number.isFinite(b?.offsetX) ? b.offsetX : 0, offsetY: Number.isFinite(b?.offsetY) ? b.offsetY : 80 }; };
+  const basePlacement = (l) => { const s = featureBox(l)?.style || {}; return { anchor: s.anchor || 'bc', offsetX: Number.isFinite(s.offsetX) ? s.offsetX : 0, offsetY: Number.isFinite(s.offsetY) ? s.offsetY : 80 }; };
   const hiddenSet = () => new Set(view?.layout?.hiddenLayers || []);
   // the all-scenes switch: text and decor own theirs (their feature panels), everything else lives in the layout document
   const globalHidden = (l) => (l.type === 'text-box' ? featureBox(l)?.visible === false : l.type === 'decor' ? x.state?.decor?.enabled === false : hiddenSet().has(l.id));
@@ -594,8 +594,8 @@ export function mount(el, x) {
   });
   async function setGlobal(l) {
     const hide = !globalHidden(l);
-    if (l.type === 'text-box') { await x.post('/api/text/set', { id: boxIdOf(l), patch: { visible: !hide } }); x.refresh?.(); return; }
-    if (l.type === 'decor') { await x.post('/api/xylem/decor/enabled', { on: !hide }); x.refresh?.(); return; }
+    if (l.type === 'text-box') { await x.post('/api/text/set', { id: boxIdOf(l), patch: { visible: !hide } }); await x.refresh?.(); return; }
+    if (l.type === 'decor') { await x.post('/api/xylem/decor/enabled', { on: !hide }); await x.refresh?.(); return; }
     await settle();
     const r = await write('layer-global', { id: l.id, hidden: hide });
     if (r.ok) { view.layout.hiddenLayers = r.hiddenLayers; syncBoxes(); buildList(); buildInspector(); }
@@ -659,7 +659,7 @@ export function mount(el, x) {
     }
     // the all-scenes switches of text / decor live in their feature panels: follow them
     const sig = JSON.stringify([view.layout.hiddenLayers, (s.text?.boxes || []).map((b) => [b.id, b.visible]), s.decor?.enabled]);
-    if (sig !== globSig) { globSig = sig; syncBoxes(); buildList(); if (!$('lyInsp').contains(document.activeElement)) buildInspector(); }
+    if (sig !== globSig) { globSig = sig; syncBoxes(); buildList(); const ae = document.activeElement; if (!($('lyInsp').contains(ae) && ae?.matches?.('input, select, textarea'))) buildInspector(); }
     // an edit from another device: refetch (never under a gesture or while our own writes are still on their way)
     const pr = s.overlay?.revision;
     if (pr && pr !== rev && pr !== lastPollRev && !busy()) load();

@@ -742,7 +742,7 @@ export class OverlayHub {
       if (!existingId && Object.keys(d.sceneMap).length >= MAX_SCENE_MAP) {
         throw new Error(LAYOUT_ERRORS.SCENE_MAP_CAPACITY);
       }
-      const reclaimable = existingId && !Object.entries(d.sceneMap).some(([s, pid]) => s !== sceneName && pid === existingId) ? 1 : 0;
+      const reclaimable = existingId && existingId !== DEFAULT_PROFILE && !Object.entries(d.sceneMap).some(([s, pid]) => s !== sceneName && pid === existingId) ? 1 : 0;
       if (Object.keys(d.profiles).length - reclaimable + 1 > MAX_PROFILES) {
         throw new Error(LAYOUT_ERRORS.PROFILE_CAPACITY);
       }
@@ -794,6 +794,7 @@ export class OverlayHub {
       throw new Error(LAYOUT_ERRORS.GLOBAL_USE_FEATURE_SWITCH);
     }
     const d = this._d;
+    if (!Object.values(d.profiles).some((p) => p.layers.some((l) => l.id === layerId))) throw new Error(LAYOUT_ERRORS.LAYER_NOT_FOUND);
     const set = new Set(d.hiddenLayers || []);
     if (hidden) set.add(layerId);
     else set.delete(layerId);

@@ -568,7 +568,8 @@ test('text boxes: placement override and 기본 위치 사용 clear', async () =
 });
 
 test('text placement override starts from the text box’s own anchor and offsets, shown while inherited', async () => {
-  M.boxes[0] = { id: '1', visible: true, anchor: 'tr', offsetX: 30, offsetY: -20 };
+  // the real poll shape (TextBoxes.status()): a box keeps its 3×3 anchor and offsets under `style`
+  M.boxes[0] = { id: '1', visible: true, style: { anchor: 'tr', offsetX: 30, offsetY: -20 } };
   await push(); await pick(T1);
   assert.equal(await page.locator('#lyInsp input[data-po=offsetX]').inputValue(), '30');
   assert.equal(await page.locator('#lyInsp input[data-po=offsetX]').isDisabled(), true); // inherited: shown, not editable
@@ -600,4 +601,13 @@ test('the mock honours the fixture’s mutation shapes (contract drift guard)', 
   await pick(T1); await setNum('y', 5); await settle();
   const r = await (await fetch(`${base}/api/xylem/overlay/layer`, { method: 'POST', body: JSON.stringify({ profile: CHAT, id: T1, patch: { y: 6 }, revision: REV.STALE }) })).json();
   assert.deepEqual(r, { ok: false, error: KOREAN_ERRORS.STALE_REVISION });
+});
+
+test('clicking global hide on text-box refreshes inspector button label even while button stays focused', async () => {
+  await pick(T1);
+  await page.click('#lyInsp [data-q=gvis]');
+  await settle();
+  await push();
+  await settle();
+  assert.match(await page.locator('#lyInsp [data-q=gvis]').innerText(), /모든 장면에서 보이기/);
 });

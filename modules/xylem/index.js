@@ -85,7 +85,8 @@ export function register(ctx) {
     christmasTree.stageScene(overlay.observer.programScene);
     christmasTree.broadcast();
   });
-  overlay.observer.on('change', ({ connected }) => {
+  overlay.observer.on('change', ({ connected, scenes }) => {
+    christmasTree.setScenes(scenes);
     if (!connected) {
       decor.stageScene(null);
       decor.broadcast();

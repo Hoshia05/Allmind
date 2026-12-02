@@ -38,6 +38,7 @@ export class ChristmasTree {
     this.obs = obs;
     this.now = now;
     this.save = save;
+    this.deferObsProgram = !!deferObsProgram;
     this.isLayoutVisible = isLayoutVisible;
     this.isV2Layout = isV2Layout;
     const saved = load(STATE, {});
@@ -73,13 +74,13 @@ export class ChristmasTree {
     });
     if (!deferObsProgram) {
       obs?.on('CurrentProgramSceneChanged', ({ sceneName }) => this.setScene(sceneName));
+      obs?.on('SceneListChanged', ({ scenes } = {}) => {
+        if (Array.isArray(scenes)) {
+          this.scenesEpoch++;
+          this.setScenes(scenes);
+        } else this.refreshScenes();
+      });
     }
-    obs?.on('SceneListChanged', ({ scenes } = {}) => {
-      if (Array.isArray(scenes)) {
-        this.scenesEpoch++;
-        this.setScenes(scenes);
-      } else this.refreshScenes();
-    });
     obs?.on('SceneNameChanged', ({ oldSceneName, sceneName }) => {
       if (!deferObsProgram && this.scene === oldSceneName) { this.scene = sceneName; this.sceneEpoch++; }
       this.scenes = sceneList(this.scenes.map((name) => name === oldSceneName ? sceneName : name));
@@ -97,11 +98,13 @@ export class ChristmasTree {
   }
 
   refreshObs() {
-    this.refreshScenes();
-    const sceneEpoch = ++this.sceneEpoch;
-    this.obs.call('GetCurrentProgramScene').then(({ currentProgramSceneName }) => {
-      if (sceneEpoch === this.sceneEpoch) this.setScene(currentProgramSceneName);
-    }).catch(() => {});
+    if (!this.deferObsProgram) {
+      this.refreshScenes();
+      const sceneEpoch = ++this.sceneEpoch;
+      this.obs.call('GetCurrentProgramScene').then(({ currentProgramSceneName }) => {
+        if (sceneEpoch === this.sceneEpoch) this.setScene(currentProgramSceneName);
+      }).catch(() => {});
+    }
     const liveEpoch = ++this.liveEpoch;
     this.obs.call('GetStreamStatus').then(({ outputActive }) => {
       if (liveEpoch === this.liveEpoch) this.setStreaming(outputActive === true);
@@ -116,7 +119,9 @@ export class ChristmasTree {
   }
 
   setScenes(scenes) {
-    this.scenes = sceneList(scenes?.map((scene) => scene.sceneName));
+    const next = sceneList(scenes?.map((scene) => (typeof scene === 'string' ? scene : scene?.sceneName)));
+    if (JSON.stringify(next) === JSON.stringify(this.scenes)) return;
+    this.scenes = next;
     this.revision++;
   }
 

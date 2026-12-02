@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { setHost } from '../../modules/xylem/host.js';
 import { Channel } from '../../modules/xylem/pack.js';
 import { TextBoxes } from '../../modules/xylem/textbox.js';
+import { ChristmasTree } from '../../modules/xylem/christmas-tree.js';
 import {
   cleanLayer, cleanLayout, reconcileLayout, defaultLayoutFromManifest, OverlayHub,
 } from '../../modules/xylem/overlay.js';
@@ -349,6 +350,9 @@ test('Mutation validation: stale revision, retired profile ID, atomic bulk rejec
   assert.throws(() => hub.setLayerGlobal('decor', true, rep.revision), /시즌 장식|전체/);
   const g1 = hub.setLayerGlobal('christmas-tree', true, rep.revision);
   assert.ok(g1.hiddenLayers.includes('christmas-tree'));
+  // a layer no profile has is refused in Korean and never grows hiddenLayers (an unbounded list in the saved file otherwise)
+  assert.throws(() => hub.setLayerGlobal('no-such-layer', true, g1.revision), /그 레이어가 없어요/);
+  assert.deepEqual(hub.view().layout.hiddenLayers, g1.hiddenLayers);
 
   // Text box removal & reused public ID gets a fresh persistent layoutKey
   const b2 = textBoxes.add();
@@ -519,4 +523,28 @@ test('Old-pack fallback serves grouped text, legacy tree eye (true), rejects wri
   assert.ok(Object.hasOwn(v2Restored.layout.sceneMap, '채팅화면'));
   assert.equal(v2Restored.layout.profiles.default.layers.find((l) => l.id === 'christmas-tree').visible, false);
   assert.ok(v2Restored.layout.profiles.default.layers.some((l) => l.type === 'text-box'));
+});
+
+test('ChristmasTree with deferObsProgram: true skips GetSceneList and GetCurrentProgramScene on connected', async () => {
+  const obs = new EventEmitter();
+  obs.connected = false;
+  obs.calls = [];
+  obs.call = async (method) => {
+    obs.calls.push(method);
+    if (method === 'GetStreamStatus') return { outputActive: true };
+    return {};
+  };
+  new ChristmasTree({
+    obs,
+    channel: (snap) => new Channel(snap),
+    load: () => ({}),
+    save: () => {},
+    deferObsProgram: true,
+  });
+  obs.connected = true;
+  obs.emit('connected');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(obs.calls.includes('GetStreamStatus'), 'GetStreamStatus should be called');
+  assert.equal(obs.calls.includes('GetSceneList'), false, 'GetSceneList should NOT be called when deferObsProgram is true');
+  assert.equal(obs.calls.includes('GetCurrentProgramScene'), false, 'GetCurrentProgramScene should NOT be called when deferObsProgram is true');
 });
