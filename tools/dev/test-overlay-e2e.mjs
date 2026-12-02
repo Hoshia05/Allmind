@@ -572,3 +572,81 @@ test('5: a reset right after a drag waits for the drag POSTs that are still on t
     assert.equal(r.x, 560, 'the reset came last: the slow drag POST did not land after it');
   } finally { await post('/api/xylem/overlay/reset', {}); await ctx.close(); }
 });
+
+test('seasonal decor switches on mock OBS events, replays, and stops all work when disabled or hidden', async () => {
+  const base = '/api/xylem/decor';
+  const panel = (await api('GET', base)).json;
+  assert.ok(panel?.ok, 'the decor API is registered');
+  assert.ok(panel.scenes.includes('BRB'));
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const errors = [];
+  attachErrorListeners(page, errors);
+  // Instrument the isolated decor page so the test sees pending work as well as the layer DOM.
+  await page.addInitScript(() => {
+    const pending = new Set();
+    for (const [start, stop, once] of [['requestAnimationFrame', 'cancelAnimationFrame', true],
+      ['setTimeout', 'clearTimeout', true], ['setInterval', 'clearInterval', false]]) {
+      const begin = window[start].bind(window), end = window[stop].bind(window);
+      window[start] = (fn, ...args) => {
+        const id = begin((...values) => { if (once) pending.delete(start + id); fn(...values); }, ...args);
+        pending.add(start + id);
+        return id;
+      };
+      window[stop] = (id) => { pending.delete(start + id); end(id); };
+    }
+    window.decorPending = () => pending.size;
+  });
+  const scene = (name) => {
+    const result = spawnSync(process.execPath, ['tools/dev/obs.mjs', 'SetCurrentProgramScene', JSON.stringify({ sceneName: name })],
+      { cwd: ROOT, encoding: 'utf8', timeout: 5000 });
+    assert.match(result.stdout || '', /SetCurrentProgramScene ok/);
+  };
+  const items = (id, count) => Array.from({ length: count }, (_, i) => ({ id: 'i' + i, img: id, x: i * 100 }));
+  let id;
+  try {
+    scene('Main');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mMAAQAABQABo3pyYQAAAABJRU5ErkJggg==', 'base64');
+    const uploaded = await fetch(BASE + base + '/image?name=dot', { method: 'POST', body: png }).then((r) => r.json());
+    assert.ok(uploaded.ok);
+    id = uploaded.id;
+    assert.ok((await post(base + '/set', { setId: 'test-main', set: { name: 'Main', items: items(id, 1), ref: id } })).ok);
+    assert.ok((await post(base + '/set', { setId: 'test-brb', set: { name: 'BRB', items: items(id, 2), snow: {
+      on: true, density: 15, region: { x: 0, y: 0, w: 400, h: 200 },
+    } } })).ok);
+    assert.ok((await post(base + '/map', { sceneMap: { Main: 'test-main', BRB: 'test-brb' } })).ok);
+    assert.ok((await post(base + '/enabled', { on: true })).ok);
+    await page.goto(BASE + '/overlay?only=decor');
+    const layer = page.locator('[data-layer-id="decor"]');
+    const img = layer.locator('img');
+    await img.waitFor();
+    assert.equal(await img.count(), 1, 'editor reference is absent');
+    assert.equal(await page.evaluate(() => window.decorPending()), 0, 'static art costs no timers');
+    scene('BRB');
+    await layer.locator('canvas').waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelectorAll('img').length === 2);
+    const replay = await readSseOnce('/api/xylem/overlay/events?only=decor', (e) => e.data?.topic === 'decor');
+    assert.equal(replay.data.data.scene, 'BRB');
+    assert.equal(replay.data.data.set.items.length, 2);
+    assert.ok(await page.evaluate(() => window.decorPending()) > 0, 'snow is animating');
+    assert.ok((await post(base + '/enabled', { on: false })).ok);
+    await layer.locator('canvas').waitFor({ state: 'detached' });
+    assert.equal(await img.count(), 0);
+    assert.equal(await page.evaluate(() => window.decorPending()), 0);
+    assert.ok((await post(base + '/enabled', { on: true })).ok);
+    await layer.locator('canvas').waitFor();
+    await post('/api/xylem/overlay/layer', { id: 'decor', patch: { visible: false } });
+    await layer.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.decorPending()), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    await post(base + '/set-delete', { setId: 'test-main' });
+    await post(base + '/set-delete', { setId: 'test-brb' });
+    if (id) await post(base + '/image-delete', { id });
+    await post(base + '/map', { sceneMap: panel.sceneMap, fallback: panel.fallback });
+    await post(base + '/enabled', { on: panel.enabled });
+    await post('/api/xylem/overlay/reset', {});
+    scene(panel.scene || 'Main');
+  }
+});
