@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
-  "minAllmind": "0.57.0",
+  "version": "2.0.1",
+  "minAllmind": "0.57.1",
   "overlayLayoutVersion": 2,
   "notes": "OBS 장면별 오버레이 배치, 레이어 회전, 글상자 개별 배치와 모든 장면에서 숨기기를 추가했어요",
   "modules": [
@@ -309,6 +309,6 @@
     "text.panel.js": "ecadc2b821251092919ef99c2be2ffb44eba2ca57bc6e879265ec8a690eff918",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
     "xylem.css": "f5fce505f60b6b00bd59f1f603d5083a7f255371577af22febfc20e4df65808d",
-    "xylem.js": "1befdc91ece4fc5820e04acda460de9a967a221d21ad57bb077a52b7d0769cdb"
+    "xylem.js": "30eb951082268c83423b1f27950fe683edc5f852908257e4c25b08eacce1e294"
   }
 }
