@@ -224,8 +224,8 @@ export function cleanLayout(input, manifest) {
   }, manifest);
 }
 
-// Xylem-local OBS scene observer (separate generations for scene vs list). Timer polling happens only while a layout switch made at
-// SceneTransitionStarted is still unconfirmed by CurrentProgramSceneChanged (see _reconcile).
+// Xylem-local OBS scene observer (separate generations for scene vs list). Poll briefly while a connection snapshot
+// or transition layout is tentative (see _reconcile).
 export class ObsSceneObserver extends EventEmitter {
   static reconcileMs = 500;          // first re-ask delay; backs off to 4x
   static reconcileWindowMs = 8000;   // hard bound: no re-asking later than this after the last transition event / (re)connect
@@ -238,7 +238,7 @@ export class ObsSceneObserver extends EventEmitter {
     this._sceneGen = 0;
     this._listGen = 0;
     this._startGen = 0;   // one per SceneTransitionStarted request: only the newest reply may apply
-    this._confirmed = null;   // Program scene as last confirmed by CurrentProgramSceneChanged / GetSceneList
+    this._confirmed = null;   // Program scene confirmed by an event or used as a rollback target
     this._pollTimer = null;
     this._pollDeadline = 0;
     this._pollAttempts = 0;
@@ -325,6 +325,8 @@ export class ObsSceneObserver extends EventEmitter {
 
   refresh() {
     if (!this.obs) return;
+    this._stopPoll();
+    this._armPoll();
     const sGen = ++this._sceneGen;
     const lGen = ++this._listGen;
     this.obs.call('GetSceneList').then((res) => {
@@ -379,7 +381,6 @@ export class ObsSceneObserver extends EventEmitter {
   // The Program scene read at (re)connect can be a held T-bar's destination, so it is not confirmed: poll the same way.
   _tentative() {
     this._confirmed = null;
-    this._armPoll();
     this._schedulePoll();
   }
 
@@ -394,7 +395,7 @@ export class ObsSceneObserver extends EventEmitter {
     const delay = Math.min(ObsSceneObserver.reconcileMs * 1.5 ** this._pollAttempts++, ObsSceneObserver.reconcileMs * 4);
     this._pollTimer = setTimeout(() => {
       this._pollTimer = null;
-      if (this.connected) this._reconcile();
+      if (this.connected && Date.now() < this._pollDeadline) this._reconcile();
     }, delay);
     this._pollTimer.unref?.();
   }

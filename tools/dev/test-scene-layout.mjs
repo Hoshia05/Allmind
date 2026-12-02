@@ -747,3 +747,25 @@ test('A rejected rollback query is retried instead of giving up', async () => {
   await settle(120);
   assert.equal(hub.observer.programScene, '채팅화면');
 });
+
+test('Connect polling sends no query at the deadline, even if the scene list arrived late', async (t) => {
+  quickPoll();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const obs = makeMockObs({ connected: false });
+  const call = obs.call;
+  let finishSnapshot;
+  obs.call = (method, params) => {
+    if (method === 'GetSceneList') return new Promise((resolve) => { finishSnapshot = resolve; });
+    return call(method, params);
+  };
+  const observer = new ObsSceneObserver(obs);
+
+  obs.connected = true;
+  obs.emit('connected');
+  t.mock.timers.tick(190);
+  finishSnapshot({ currentProgramSceneName: FIXTURE_IDS.PROGRAM_SCENE, scenes: obs.scenes });
+  await Promise.resolve();
+  assert.equal(observer.programScene, FIXTURE_IDS.PROGRAM_SCENE);
+  t.mock.timers.tick(10);
+  assert.deepEqual(obs.calls, [], 'the scheduled poll must not send at the 200 ms deadline');
+});
