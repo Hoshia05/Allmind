@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { checkInvariants, formatInvariantErrors } from './invariants.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BASELINE = path.join(ROOT, 'tools/dev/smoke-baseline.json');
@@ -462,6 +463,13 @@ function compare(name, want, got, path0 = '') {
   }
   return diffs;
 }
+
+const invViolations = checkInvariants(ROOT);
+if (invViolations.length) {
+  console.error(`  FAIL  repo/invariants (${invViolations.length} violation(s)):\n${formatInvariantErrors(invViolations)}`);
+  process.exit(1);
+}
+console.log('  ok    repo/invariants');
 
 const absentBefore = ensureDirsBefore();
 let started = false;
