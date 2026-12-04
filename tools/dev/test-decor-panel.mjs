@@ -18,7 +18,7 @@ let server, base, browser, page, M;
 
 const item = (id, x) => ({ id, img: 'picture', x, y: 300, w: 64, h: 64, z: 1, rot: 0, flip: false, opacity: 1, blinkMs: 700 });
 const fresh = () => ({
-  log: [], itemDelay: 0, failSet: false,
+  log: [], itemDelay: 0, failSet: false, failItem: false, failSnow: false, rev: 1000, gets: 0,
   doc: {
     enabled: true, obs: true, scene: 'Main', scenes: ['Main', 'BRB'], sceneMap: { Main: 'small' }, fallback: 'small',
     images: { picture: { name: 'Picture', file: 'fixture.png', w: 1, h: 1 }, other: { name: 'Other', file: 'other.png', w: 1, h: 1 } },
@@ -60,36 +60,43 @@ before(async () => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const p = u.pathname;
     if (p === '/harness.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(HARNESS); return; }
-    if (p === BASE && req.method === 'GET') return json(res, { ok: true, ...structuredClone(M.doc) });
+    if (p === BASE && req.method === 'GET') { M.gets++; return json(res, { ok: true, rev: M.rev, ...structuredClone(M.doc) }); }
     if (p.startsWith(BASE + '/img/')) { res.writeHead(200, { 'content-type': 'image/png' }); res.end(PNG); return; }
     if (p.startsWith(BASE + '/') && req.method === 'POST') {
       const route = p.slice(BASE.length + 1), b = await body(req);
       M.log.push({ route, body: b });
+      // the decor contract: undo-capable writes present ifRev and are refused (409, nothing changes) when it is not the current rev
+      if (['set', 'set-delete', 'map', 'snow'].includes(route) && b.ifRev !== undefined && b.ifRev !== M.rev) {
+        return json(res, { ok: false, stale: true, rev: M.rev, error: '다른 곳에서 바뀌어서 되돌리지 않았어요. 최신 상태를 불러왔어요.' }, 409);
+      }
+      const ok = (o) => { M.rev++; return json(res, { ok: true, rev: M.rev, ...o }); };
       if (route === 'item') {
         if (M.itemDelay) await new Promise((r) => setTimeout(r, M.itemDelay));
         const set = M.doc.sets[b.setId], i = set?.items.find((o) => o.id === b.id);
+        if (M.failItem) return json(res, { ok: false, error: '저장하지 못했어요' }, 400);
         if (!i) return json(res, { ok: false, error: '편집할 장식이 없어요' });
         Object.assign(i, b.patch);
-        return json(res, { ok: true, item: i });
+        return ok({ item: i });
       }
       if (route === 'set') {
         if (M.failSet) return json(res, { ok: false, error: '저장하지 못했어요' });
         M.doc.sets[b.setId] = structuredClone(b.set);
-        return json(res, { ok: true, setId: b.setId, set: M.doc.sets[b.setId] });
+        return ok({ setId: b.setId, set: M.doc.sets[b.setId] });
       }
       if (route === 'set-delete') {
         delete M.doc.sets[b.setId];
         for (const [k, v] of Object.entries(M.doc.sceneMap)) if (v === b.setId) delete M.doc.sceneMap[k];
         if (M.doc.fallback === b.setId) M.doc.fallback = null;
-        return json(res, { ok: true });
+        return ok({});
       }
-      if (route === 'map') { M.doc.sceneMap = b.sceneMap; M.doc.fallback = b.fallback; return json(res, { ok: true, sceneMap: b.sceneMap, fallback: b.fallback }); }
+      if (route === 'map') { M.doc.sceneMap = b.sceneMap; M.doc.fallback = b.fallback; return ok({ sceneMap: b.sceneMap, fallback: b.fallback }); }
       if (route === 'snow') {
+        if (M.failSnow) return json(res, { ok: false, error: '저장하지 못했어요' }, 400);
         const n = (v, lo, hi, d) => (Number.isFinite(Number(v)) && v !== null ? Math.max(lo, Math.min(hi, Math.round(Number(v)))) : d);
         M.doc.snow = { density: n(b.density, 0, 300, M.doc.snow.density), size: n(b.size, 50, 300, M.doc.snow.size) };
-        return json(res, { ok: true, snow: M.doc.snow });
+        return ok({ snow: M.doc.snow });
       }
-      if (route === 'enabled') { M.doc.enabled = !!b.on; return json(res, { ok: true, enabled: M.doc.enabled }); }
+      if (route === 'enabled') { M.doc.enabled = !!b.on; return ok({ enabled: M.doc.enabled }); }
       return json(res, { ok: false, error: '알 수 없는 요청이에요' });
     }
     const fp = path.resolve(PUBLIC_DIR, '.' + p);
@@ -117,6 +124,8 @@ beforeEach(async () => {
   await page.waitForSelector('.dec-piece');
 });
 
+// an edit made on another device: the document changes and the server revision moves on
+const foreign = (fn) => { fn(M.doc); M.rev++; };
 const posts = (route) => M.log.filter((l) => l.route === route);
 const settle = (ms = 250) => page.waitForTimeout(ms);
 const ctrl = async (combo) => { await page.keyboard.press(combo); await settle(); };
@@ -258,32 +267,116 @@ test('the reference image field is undoable', async () => {
   assert.equal(M.doc.sets.small.ref, null);
 });
 
-test('undo is refused, with a message, when the server copy is no longer what we last saw', async () => {
+test('undo of a set edit sends the revision it last saw; a foreign edit makes the server refuse it and nothing is overwritten', async () => {
   await select('one');
   await setRange('rot', 20); await settle();
-  itemOf('two').x = 1500;                          // another device moved a different item of the same set
+  const seen = M.rev;
+  foreign((d) => { d.sets.small.items.find((i) => i.id === 'two').x = 1500; }); // another device moved a different item of the same set
   await ctrl('Control+z');
-  assert.equal(posts('set').length, 0, 'nothing was overwritten');
-  assert.equal(itemOf('two').x, 1500);
+  const tries = posts('set');
+  assert.equal(tries.length, 1);
+  assert.equal(tries[0].body.ifRev, seen, 'the undo write carries the rev of our last response, not a fresh read');
+  assert.equal(itemOf('two').x, 1500, 'the foreign edit is intact');
+  assert.equal(itemOf('one').rot, 20, 'nothing was restored');
   assert.deepEqual(await hist(), [false, false]);
-  assert.ok((await toasts()).some((t) => /다른 곳에서/.test(t)));
-  assert.equal(await page.locator('[data-piece="two"]').count(), 1, 'the panel shows the server copy now');
+  assert.ok((await toasts()).some((t) => t === '다른 곳에서 바뀌어서 되돌리지 않았어요. 최신 상태를 불러왔어요.'));
+  assert.equal(await page.locator('[data-piece="two"]').evaluate((el) => el.style.left), 1500 / 1920 * 100 + '%', 'the panel shows the latest state');
 });
 
-test('an undo whose images were deleted meanwhile is skipped with a message, the steps after it still work', async () => {
-  await select('two');
-  await page.locator('[data-action="item-delete"]').click(); await settle();   // item two uses the image "other"
+test('a foreign snow change wins over our undo of the snow slider', async () => {
+  await setRange('snow-density', 200); await settle();
+  assert.equal(M.doc.snow.density, 200);
+  foreign((d) => { d.snow = { density: 5, size: 100 }; });
+  await ctrl('Control+z');
+  assert.notEqual(posts('snow').at(-1).body.ifRev, undefined);
+  assert.equal(M.doc.snow.density, 5, 'the other device keeps its value');
+  assert.deepEqual(await hist(), [false, false]);
+  assert.equal(await page.locator('[data-field="snow-density"]').inputValue(), '5', 'the slider shows the server value');
+});
+
+test('a foreign change also stops a stale undo of a set deletion', async () => {
+  await page.locator('[data-action="set-delete"]').click(); await settle();
+  assert.equal(M.doc.sets.small, undefined);
+  assert.deepEqual(await hist(), [true, false]);
+  foreign((d) => { d.fallback = null; });
+  await ctrl('Control+z');
+  assert.equal(M.doc.sets.small, undefined, 'the set was not brought back over a newer state');
+  assert.deepEqual(await hist(), [false, false]);
+});
+
+test('a second undo step after a successful one still works: the panel follows the revisions of its own responses', async () => {
+  await select('one'); await setRange('rot', 20); await settle();
+  await setRange('rot', 45); await settle();
+  await ctrl('Control+z'); await ctrl('Control+z');
+  assert.equal(itemOf('one').rot, 0);
+  assert.equal(posts('set').length, 2);
+  assert.equal(posts('set')[1].body.ifRev, posts('set')[0].body.ifRev + 1, 'the second undo presents the first one response rev');
+  await ctrl('Control+Shift+z');
+  assert.equal(itemOf('one').rot, 20);
+});
+
+test('a failed live item save clears the history, reloads the server state and shows the error', async () => {
+  await select('two'); await page.locator('[data-action="item-delete"]').click(); await settle();
+  assert.deepEqual(await hist(), [true, false]);
   await select('one');
-  await setRange('rot', 20); await settle();
-  delete M.doc.images.other;                         // deleted on another device afterwards
+  M.failItem = true;
+  const gets = M.gets;
+  await setRange('rot', 33); await settle(500);
+  assert.deepEqual(await hist(), [false, false]);
+  assert.ok(M.gets > gets, 'the authoritative state was reloaded');
+  assert.equal(await page.locator('[data-field="rot"]').inputValue(), '0', 'the field shows what the server has');
+  assert.ok((await toasts()).some((t) => /저장하지 못했어요/.test(t)));
+  M.failItem = false;
   await ctrl('Control+z');
-  assert.equal(itemOf('one').rot, 0, 'a step that does not need the image still works');
-  const saved = posts('set').length;
+  assert.equal(posts('set').length, 1, 'only the delete of item two was stored; the undo did nothing');
+});
+
+test('a failed live snow save clears the history, reloads and an undo cannot write the old value over the server data', async () => {
+  await setRange('snow-density', 150); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+  M.failSnow = true;
+  const gets = M.gets;
+  await setRange('snow-density', 250); await settle(500);
+  assert.deepEqual(await hist(), [false, false]);
+  assert.ok(M.gets > gets);
+  assert.equal(await page.locator('[data-field="snow-density"]').inputValue(), '150', 'back to what the server has');
+  M.failSnow = false;
+  const n = posts('snow').length;
   await ctrl('Control+z');
-  assert.equal(posts('set').length, saved, 'the skipped undo wrote nothing');
-  assert.equal(M.doc.sets.small.items.length, 1);
-  assert.ok((await toasts()).some((t) => /이미지/.test(t)));
-  assert.deepEqual(await hist(), [false, true], 'the skipped step is gone');
+  assert.equal(posts('snow').length, n, 'no undo write');
+  assert.equal(M.doc.snow.density, 150);
+});
+
+test('a rejected request (network error) on a live save is handled the same way', async () => {
+  await select('one');
+  await page.route('**/api/xylem/decor/item', (r) => r.abort());
+  await setRange('rot', 12); await settle(500);
+  await page.unroute('**/api/xylem/decor/item');
+  assert.deepEqual(await hist(), [false, false]);
+  assert.equal(await page.locator('[data-field="rot"]').inputValue(), '0');
+});
+
+test('pointercancel puts the item back where it started, sends that, and pushes no undo step', async () => {
+  const b = await page.locator('[data-piece="one"]').boundingBox();
+  await page.mouse.move(b.x + 4, b.y + 4); await page.mouse.down(); await page.mouse.move(b.x + 124, b.y + 64, { steps: 6 });
+  await page.waitForTimeout(150);                                // a patch with the moved position is already on its way
+  assert.ok(posts('item').length > 0);
+  await page.locator('[data-piece="one"]').dispatchEvent('pointercancel', { pointerId: 1, bubbles: true });
+  await settle(400);
+  await page.mouse.up();
+  assert.equal(itemOf('one').x, 650, 'the server ends at the start position');
+  assert.equal(posts('item').at(-1).body.patch.x, 650, 'the last patch is the start state');
+  assert.deepEqual(await hist(), [false, false], 'no undo entry');
+  assert.ok(Math.abs(parseFloat(await page.locator('[data-piece="one"]').evaluate((el) => el.style.left)) - 650 / 1920 * 100) < 0.01);
+});
+
+test('an image deleted on another device makes a stale undo a refusal, not a write', async () => {
+  await select('two');
+  await page.locator('[data-action="item-delete"]').click(); await settle();
+  foreign((d) => { delete d.images.other; });
+  await ctrl('Control+z');
+  assert.equal(M.doc.sets.small.items.length, 1, 'the item that needs the deleted image was not brought back');
+  assert.deepEqual(await hist(), [false, false]);
 });
 
 test('a refused save drops the whole history', async () => {
@@ -321,7 +414,7 @@ test('the history survives a remount while the server copy is unchanged and is d
   await ctrl('Control+z');
   assert.equal(itemOf('one').rot, 0);
   await select('one'); await setRange('rot', 25); await settle();
-  itemOf('two').x = 1400;                            // changed elsewhere while the panel was closed
+  foreign((d) => { d.sets.small.items.find((i) => i.id === 'two').x = 1400; }); // changed elsewhere while the panel was closed
   await page.evaluate(() => window.__unmount());
   await page.evaluate(() => { document.getElementById('root').innerHTML = ''; window.__unmount = window.__mount(document.getElementById('root'), window.__x); });
   await page.waitForSelector('.dec-piece'); await settle(100);

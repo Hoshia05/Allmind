@@ -5,16 +5,12 @@ const BASE = '/api/xylem/decor';
 const W = 1920, H = 1080;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, Math.round(v)));
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, '0')).join('');
-// Module scope: switching Xylem tabs keeps the undo steps. histSig = what the saved decor looked like when the panel was last closed;
-// a history is only valid while it still matches (another device edited otherwise).
+// Module scope: switching Xylem tabs keeps the undo steps. histRev = the revision our own last write produced; a history is only valid
+// while the saved decor is still at it. Undo / redo writes carry ifRev, so the server itself refuses them once anything else has written.
 const hist = createHistory();
-let histSig = '';
+let histRev = null;
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const canon = (v) => JSON.stringify(v ?? null, (k, val) => (val && typeof val === 'object' && !Array.isArray(val)
-  ? Object.fromEntries(Object.entries(val).filter(([key, n]) => !(key === 'frames' && Array.isArray(n) && !n.length)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-  : val));
 const SNOW_FIELDS = { 'snow-density': 'density', 'snow-size': 'size' };
-const imagesOf = (s) => (s ? [s.ref, ...s.items.flatMap((i) => [i.img, ...(i.frames || [])])].filter(Boolean) : []);
 const mapsOf = (d, id) => ({ scenes: Object.keys(d.sceneMap).filter((k) => d.sceneMap[k] === id), fallback: d.fallback === id });
 const src = (image) => BASE + '/img/' + image.file;
 const rectStyle = ({ x, y, w, h }) => 'left:' + x / W * 100 + '%;top:' + y / H * 100 +
@@ -65,6 +61,8 @@ export function mount(el, x) {
   let savedStatus = x.state?.decor;
   let closed = false, busy = false, drag = null, timer = null, pending = null;
   let wire = Promise.resolve();
+  let rev = null;       // the server revision after the last response we saw (GET or one of our own writes)
+  let dirty = false;    // a write failed or was refused: the history is gone and the server state is reloaded
 
   const set = () => doc?.sets[selected];
   const item = () => set()?.items.find((i) => i.id === selectedItem);
@@ -83,16 +81,37 @@ export function mount(el, x) {
     status.textContent = s ? (s.scene || 'OBS 장면 없음') + ' · ' + (s.set || '표시 중인 장식 없음') : '';
   }
 
+  function track(data, own) {
+    if (data?.rev == null) return;
+    rev = data.rev;
+    if (own) histRev = rev;
+  }
+  // a write that did not land: the steps we hold no longer describe the server, so drop them and load what it has
+  function fail() {
+    hist.clear();
+    dirty = true;
+  }
+
   async function request(rel, opts) {
+    const write = opts?.method === 'POST';
     try {
       const res = await fetch(BASE + rel, { cache: 'no-store', ...opts });
       const data = await res.json();
-      if (!res.ok || data.ok === false) x.toast(data.error || '시즌 장식 요청이 실패했어요', true);
-      else return data;
+      if (!res.ok || data.ok === false) { x.toast(data.error || '시즌 장식 요청이 실패했어요', true); if (write) fail(); }
+      else { track(data, write); return data; }
     } catch {
       x.toast('시즌 장식을 불러오거나 저장할 수 없어요', true);
+      if (write) fail();
     }
     return null;
+  }
+
+  async function post(path, body) {
+    let r = null;
+    try { r = await x.post(path, body); } catch { x.toast('시즌 장식을 저장할 수 없어요', true); }
+    if (r?.ok) { track(r, true); return r; }
+    fail();
+    return r || { ok: false };
   }
 
   const artTransform = (i) => 'rotate(' + i.rot + 'deg) scaleX(' + (i.flip ? -1 : 1) + ')';
@@ -169,7 +188,21 @@ export function mount(el, x) {
     if (!pending) return;
     const patch = pending;
     pending = null;
-    wire = wire.then(() => x.post(BASE + '/item', patch));
+    queue(() => post(BASE + '/item', patch));
+  }
+
+  async function recover() {
+    if (!dirty) return;
+    dirty = false;
+    if (!closed) await reload();
+  }
+  // live saves (item patches, snow): one after another; a failure reloads the server state and redraws unless something else is going on
+  function queue(fn) {
+    wire = wire.then(fn).catch(() => { x.toast('변경 내용을 저장할 수 없어요', true); fail(); }).then(async () => {
+      if (!dirty) return;
+      await recover();
+      if (!closed && !busy && !drag) render();
+    });
   }
 
   // the snow sliders are live: one POST shortly after the last input
@@ -184,7 +217,7 @@ export function mount(el, x) {
     if (!snowDirty) return;
     snowDirty = false;
     const body = { ...doc.snow };
-    wire = wire.then(() => x.post(BASE + '/snow', body));
+    queue(() => post(BASE + '/snow', body));
   }
 
   function patchItem(id, fields) {
@@ -204,7 +237,7 @@ export function mount(el, x) {
     busy = true;
     const fields = view.querySelector('.dec-fields');
     if (fields) fields.disabled = true;
-    wire = wire.then(fn).catch(() => x.toast('변경 내용을 저장할 수 없어요', true)).finally(() => {
+    wire = wire.then(fn).catch(() => { x.toast('변경 내용을 저장할 수 없어요', true); fail(); }).then(recover).finally(() => {
       busy = false;
       render();
       if (!closed) x.refresh();
@@ -217,15 +250,15 @@ export function mount(el, x) {
     if (!doc && !closed) content.innerHTML = '<p class="muted">장식을 불러오지 못했어요.</p>' + btn('refresh', '다시 불러오기');
   }
 
-  async function storeSet(id, s) {
-    const r = await x.post(BASE + '/set', { setId: id, set: s });
+  async function storeSet(id, s, ifRev) {
+    const r = await post(BASE + '/set', { setId: id, set: s, ...(ifRev !== undefined ? { ifRev } : {}) });
     if (!r.ok) return false;
     doc.sets[id] = r.set;
     return true;
   }
 
   // an edit that is one undo step: the set as it was is kept, and pushed once the save has succeeded
-  const snap = () => ({ kind: 'set', setId: selected, set: clone(set()), used: imagesOf(set()).filter((id) => currentImage(id)) });
+  const snap = () => ({ kind: 'set', setId: selected, set: clone(set()) });
   function recorded(save) {
     const before = snap();
     mutate(async () => { if (await save()) hist.push(before); });
@@ -264,7 +297,7 @@ export function mount(el, x) {
       if (!confirm('이 장식 세트를 삭제할까요?')) return;
       const before = { ...snap(), maps: mapsOf(doc, selected) };
       mutate(async () => {
-        if ((await x.post(BASE + '/set-delete', { setId: selected })).ok) { hist.push(before); await reload(); }
+        if ((await post(BASE + '/set-delete', { setId: selected })).ok) { hist.push(before); await reload(); }
       });
     },
     'image-add': (id) => {
@@ -283,7 +316,7 @@ export function mount(el, x) {
     },
     'image-delete': (id) => {
       if (!confirm('이미지와 이 이미지를 사용하는 장식을 삭제할까요?')) return;
-      mutate(async () => { if ((await x.post(BASE + '/image-delete', { id })).ok) { hist.clear(); await reload(); } });
+      mutate(async () => { if ((await post(BASE + '/image-delete', { id })).ok) { hist.clear(); await reload(); } });
     },
     'item-delete': () => recorded(() => storeSet(selected, { ...set(), items: set().items.filter((i) => i.id !== selectedItem) })),
     raise: () => reorder(1),
@@ -361,7 +394,7 @@ export function mount(el, x) {
     }
     if (field === 'enabled') {
       mutate(async () => {
-        const r = await x.post(BASE + '/enabled', { on: target.checked });
+        const r = await post(BASE + '/enabled', { on: target.checked });
         if (r.ok) doc.enabled = r.enabled;
       });
     } else if (field === 'set' || field === 'selection') {
@@ -377,7 +410,7 @@ export function mount(el, x) {
       }
       const fallback = field === 'fallback' ? value || null : doc.fallback;
       mutate(async () => {
-        const r = await x.post(BASE + '/map', { sceneMap, fallback });
+        const r = await post(BASE + '/map', { sceneMap, fallback });
         if (r.ok) Object.assign(doc, { sceneMap: r.sceneMap, fallback: r.fallback });
       });
     } else if (field === 'show-ref') {
@@ -442,11 +475,15 @@ export function mount(el, x) {
     patchItem(selectedItem, next);
   });
 
+  // pointercancel abandons the gesture: the item goes back to where it started and that is what gets sent last, so patches already
+  // on their way cannot leave it elsewhere. No undo step.
   function finish(event) {
     if (!drag || event.pointerId !== drag.pointer) return;
-    const { next, snap: before } = drag;
+    const { next, snap: before, initial } = drag;
+    const cancelled = event.type === 'pointercancel';
     drag = null;
-    if (next) hist.push(before);
+    if (cancelled) { if (next) patchItem(selectedItem, initial); }
+    else if (next) hist.push(before);
     flushPatch();
     render();
     refreshObs();
@@ -473,66 +510,50 @@ export function mount(el, x) {
     msgTimer = setTimeout(() => { msg.textContent = ''; }, 2500);
   };
 
-  // Brings one entry back and returns the entry for the opposite stack, 'skip' (its images are gone), 'stale' (the server copy is
-  // not what we last saw: nothing is written) or null (the save was refused).
+  // Brings one entry back and returns the entry for the opposite stack, or null (the server refused: a stale ifRev or a failed save).
+  // Every write carries the revision of the last response we saw, so anything another device wrote since is a 409 and nothing changes.
   async function restore(e) {
     if (e.kind === 'snow') {
       const cur = { kind: 'snow', snow: { ...doc.snow } };
-      const r = await x.post(BASE + '/snow', e.snow);
+      const r = await post(BASE + '/snow', { ...e.snow, ifRev: rev });
       if (!r.ok) return null;
       doc.snow = r.snow;
       return cur;
     }
-    const fresh = await request('');
-    if (!fresh) return null;
-    const now = Object.hasOwn(fresh.sets, e.setId) ? fresh.sets[e.setId] : null;
-    const mine = Object.hasOwn(doc.sets, e.setId) ? doc.sets[e.setId] : null;
-    if (canon(now) !== canon(mine)) {
-      doc = fresh;
-      hist.clear();
-      x.toast('다른 곳에서 장식이 바뀌어서 되돌릴 수 없어요', true);
-      return 'stale';
-    }
-    if ((e.used || []).some((id) => !Object.hasOwn(fresh.images, id))) {
-      x.toast('이미지가 없어서 되돌릴 수 없어요', true);
-      return 'skip';
-    }
-    const cur = { kind: 'set', setId: e.setId, set: now && clone(now), used: imagesOf(now).filter((id) => Object.hasOwn(fresh.images, id)),
-      ...(e.set === null ? { maps: mapsOf(fresh, e.setId) } : {}) };
+    const now = Object.hasOwn(doc.sets, e.setId) ? doc.sets[e.setId] : null;
+    const cur = { kind: 'set', setId: e.setId, set: now && clone(now), ...(e.set === null ? { maps: mapsOf(doc, e.setId) } : {}) };
     if (e.set) {
-      if (!(await storeSet(e.setId, e.set))) return null;
+      if (!(await storeSet(e.setId, e.set, rev))) return null;
       selected = e.setId;
       if (e.maps) { // a deleted set comes back with the scene connections it had, unless those scenes were connected elsewhere since
-        const sceneMap = { ...fresh.sceneMap };
+        const sceneMap = { ...doc.sceneMap };
         let touched = false;
         for (const scene of e.maps.scenes) {
           if (Object.hasOwn(sceneMap, scene)) continue;
           Object.defineProperty(sceneMap, scene, { value: e.setId, enumerable: true, configurable: true, writable: true });
           touched = true;
         }
-        const fallback = e.maps.fallback && !fresh.fallback ? e.setId : fresh.fallback;
-        if (touched || fallback !== fresh.fallback) {
-          const r = await x.post(BASE + '/map', { sceneMap, fallback });
-          if (r.ok) Object.assign(doc, { sceneMap: r.sceneMap, fallback: r.fallback });
+        const fallback = e.maps.fallback && !doc.fallback ? e.setId : doc.fallback;
+        if (touched || fallback !== doc.fallback) {
+          const r = await post(BASE + '/map', { sceneMap, fallback, ifRev: rev });
+          if (!r.ok) return null;
+          Object.assign(doc, { sceneMap: r.sceneMap, fallback: r.fallback });
         }
       }
     } else {
-      if (!(await x.post(BASE + '/set-delete', { setId: e.setId })).ok) return null;
+      if (!(await post(BASE + '/set-delete', { setId: e.setId, ifRev: rev })).ok) return null;
       await reload();
     }
     return cur;
   }
 
-  // mutate() first sends the queued item patch, so the snapshot always lands after it
+  // mutate() first sends the queued item patch and snow value, so ifRev already includes them
   function step(dir) {
     if (busy || drag || closed || !hist.peek(dir)) return;
     mutate(async () => {
       const e = hist.peek(dir);
-      let out = null;
-      try { out = e && await restore(e); } catch (error) { hist.clear(); throw error; }
-      if (out === 'skip') hist.drop(dir);
-      else if (out === 'stale') return;
-      else if (out) { hist[dir](out); say(dir === 'undo' ? '되돌렸어요' : '다시 했어요'); }
+      const out = e && await restore(e);
+      if (out && !dirty) { hist[dir](out); say(dir === 'undo' ? '되돌렸어요' : '다시 했어요'); }
       else hist.clear();
     });
   }
@@ -554,13 +575,12 @@ export function mount(el, x) {
   });
   mutate(async () => {
     await reload();
-    if (doc && canon({ sets: doc.sets, snow: doc.snow }) !== histSig) hist.clear();
+    if (doc && rev !== histRev) hist.clear();
   });
   return () => {
     closed = true;
     flushPatch();
     flushSnow();
-    if (doc) histSig = canon({ sets: doc.sets, snow: doc.snow });
     clearTimeout(msgTimer);
     document.removeEventListener('keydown', onKey);
     offHist();

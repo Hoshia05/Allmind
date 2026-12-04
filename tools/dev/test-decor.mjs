@@ -126,7 +126,7 @@ test('OBS connect, program events, renames, disconnect and replay use the latest
   assert.equal(events.at(-1)[1].set, null);
   obs.connected = false;
   obs.emit('disconnected');
-  assert.deepEqual(await decor.view(), { ...saves.at(-1), scene: null, scenes: [], obs: false });
+  assert.deepEqual(await decor.view(), { ...saves.at(-1), scene: null, scenes: [], obs: false, rev: decor.rev });
 
   // Reconnect uses the older OBS reply shape and queries the current scene again.
   obs.call = async (type) => { obs.calls.push(type); return { sceneName: 'BRB' }; };
@@ -171,7 +171,14 @@ async function serveDecor(t, decor) {
     const url = new URL(req.url, 'http://localhost');
     const route = routes.find(([method, p, , o]) => method === req.method && (p === url.pathname || o?.prefix && url.pathname.startsWith(p)));
     if (!route) { res.writeHead(404).end(); return; }
-    await route[2](req, res, url);
+    if (route[3]?.raw) { await route[2](req, res, url); return; }
+    // a plain route, as the host runs it: JSON body in, { ok: true, ...result } out, any throw is a 400
+    try {
+      let text = '';
+      for await (const chunk of req) text += chunk;
+      const result = await route[2](req.method === 'POST' && text ? JSON.parse(text) : {}, { req, url });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, ...result }));
+    } catch (e) { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, error: e.message })); }
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -325,7 +332,75 @@ test('the snow route is registered as a PIN route and calls setSnow', async (t) 
   const snow = routes.find(([method, p]) => method === 'POST' && p === '/api/xylem/decor/snow');
   assert.ok(snow, 'POST /api/xylem/decor/snow exists');
   assert.ok(!snow[3]?.pinFree, 'it needs the PIN');
-  assert.deepEqual(snow[2]({ density: 77, size: 140 }), { snow: { density: 77, size: 140 } });
+  const base = await serveDecor(t, decor);
+  const r = await send(base + '/snow', { density: 77, size: 140 });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.snow, { density: 77, size: 140 });
+});
+
+const send = async (url, body) => {
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, json: await res.json() };
+};
+
+test('rev: every successful write bumps it, every response and the view carry it', async (t) => {
+  const { decor, obs } = fixture(t, initial);
+  obs.connected = true;
+  const base = await serveDecor(t, decor);
+  let rev = (await (await fetch(base)).json()).rev;
+  assert.equal(typeof rev, 'number');
+  const writes = [
+    ['/enabled', { on: false }],
+    ['/snow', { density: 10 }],
+    ['/set', { setId: 'main', set: { name: 'Main', items: [] } }],
+    ['/item', { setId: 'backup', id: 'one', patch: { x: 5 } }],
+    ['/map', { sceneMap: { Main: 'main' }, fallback: null }],
+    ['/set-delete', { setId: 'backup' }],
+  ];
+  for (const [route, body] of writes) {
+    const r = await send(base + route, body);
+    assert.equal(r.status, 200, route);
+    assert.ok(r.json.rev > rev, route + ' bumped rev');
+    rev = r.json.rev;
+    assert.equal((await (await fetch(base)).json()).rev, rev, route + ' view agrees');
+  }
+  const up = await fetch(base + '/image?name=a', { method: 'POST', body: png });
+  const upJson = await up.json();
+  assert.ok(upJson.rev > rev, 'image upload bumps rev');
+  rev = upJson.rev;
+  const imp = await fetch(base + '/import', { method: 'POST', body: JSON.stringify(preset) });
+  assert.ok((await imp.json()).rev > rev, 'import bumps rev');
+});
+
+test('ifRev: a matching revision applies, a stale one is a 409 that changes nothing, none keeps the old behaviour', async (t) => {
+  const { decor } = fixture(t, initial);
+  const base = await serveDecor(t, decor);
+  const rev0 = (await (await fetch(base)).json()).rev;
+  const ok = await send(base + '/snow', { density: 30, ifRev: rev0 });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.snow.density, 30);
+  const rev1 = ok.json.rev;
+  assert.ok(rev1 > rev0);
+  const view = async () => (await fetch(base)).json();
+  for (const [route, body] of [
+    ['/snow', { density: 99 }],
+    ['/set', { setId: 'main', set: { name: 'Changed', items: [] } }],
+    ['/set-delete', { setId: 'main' }],
+    ['/map', { sceneMap: {}, fallback: null }],
+  ]) {
+    const before = await view();
+    const r = await send(base + route, { ...body, ifRev: rev0 });
+    assert.equal(r.status, 409, route);
+    assert.equal(r.json.ok, false);
+    assert.equal(r.json.stale, true);
+    assert.equal(r.json.rev, before.rev, route + ' reports the current rev');
+    assert.deepEqual(await view(), before, route + ' left the state alone');
+  }
+  assert.equal((await send(base + '/snow', { density: 55 })).status, 200, 'no ifRev: unconditional as before');
+  assert.equal((await send(base + '/set', { setId: 'main', set: { name: 'Plain', items: [] } })).status, 200);
+  const cur = (await view()).rev;
+  assert.equal((await send(base + '/map', { sceneMap: { Main: 'main' }, fallback: 'backup', ifRev: cur })).status, 200);
+  assert.equal((await send(base + '/set-delete', { setId: 'main', ifRev: (await view()).rev })).status, 200);
 });
 
 test('snow settings travel with a preset (export → import) and an older preset leaves them alone', async (t) => {

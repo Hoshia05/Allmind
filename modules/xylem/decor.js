@@ -107,6 +107,7 @@ export function resolveSet(s, scene) {
 }
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
+const STALE = '다른 곳에서 바뀌어서 되돌리지 않았어요. 최신 상태를 불러왔어요.';
 const presetTooBig = () => requestError(413, '프리셋은 30MB까지 옮길 수 있어요');
 
 function checkImage(bytes) {
@@ -132,6 +133,7 @@ export class Decor {
     this.scene = null;
     this.sceneEpoch = 0;
     this.version = 0;
+    this.rev = Date.now(); // bumped by every successful write; conditional (undo) writes must present the one they last saw
     this.ch = channel(() => [['state', this.snapshot()]]);
 
     if (!deferObsProgram) {
@@ -198,12 +200,13 @@ export class Decor {
 
   async view() {
     const scenes = await this.scenes();
-    return { ...this.s, scene: this.scene, scenes, obs: !!this.obs?.connected };
+    return { ...this.s, scene: this.scene, scenes, obs: !!this.obs?.connected, rev: this.rev };
   }
 
   broadcast() { this.ch.send('state', this.snapshot()); }
 
   changed(debounce = false) {
+    this.rev++;
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (debounce && this.saveDelay > 0) {
@@ -224,7 +227,14 @@ export class Decor {
     return this.status();
   }
 
-  setSnow(input) {
+  // undo/redo writes carry ifRev: any write since the caller last saw the state makes them a 409 that changes nothing
+  checkRev(ifRev) {
+    if (ifRev === undefined || ifRev === null) return;
+    if (Number(ifRev) !== this.rev) throw requestError(409, STALE);
+  }
+
+  setSnow(input, ifRev) {
+    this.checkRev(ifRev);
     if (!object(input)) throw new Error('눈 설정이 올바르지 않아요');
     const { density, size } = this.s.snow;
     this.s = { ...this.s, snow: { density: int(input.density, 0, 300, density), size: int(input.size, 50, 300, size) } };
@@ -232,7 +242,8 @@ export class Decor {
     return { snow: this.s.snow };
   }
 
-  setSet(id, input) {
+  setSet(id, input, ifRev) {
+    this.checkRev(ifRev);
     if (!idOf(id) || !object(input)) throw new Error('장식 세트 정보가 올바르지 않아요');
     if (!own(this.s.sets, id) && Object.keys(this.s.sets).length >= MAX_SETS) throw new Error('세트는 12개까지 만들 수 있어요');
     const set = cleanSet(input, id);
@@ -241,7 +252,8 @@ export class Decor {
     return { setId: id, set };
   }
 
-  deleteSet(id) {
+  deleteSet(id, ifRev) {
+    this.checkRev(ifRev);
     if (!idOf(id) || !own(this.s.sets, id)) return;
     const sets = { ...this.s.sets };
     delete sets[id];
@@ -249,7 +261,8 @@ export class Decor {
     this.changed();
   }
 
-  setMap(sceneMap, fallback) {
+  setMap(sceneMap, fallback, ifRev) {
+    this.checkRev(ifRev);
     this.s = cleanDecor({ ...this.s, sceneMap, fallback });
     this.changed();
     return { sceneMap: this.s.sceneMap, fallback: this.s.fallback };
@@ -441,17 +454,30 @@ export function registerDecorRoutes(ctx, decor) {
       json(res, e.status || 400, { ok: false, error: e.code ? '장식 파일을 처리할 수 없어요' : e.message });
     }
   }, { raw: true });
+  const reply = (r) => ({ ok: true, ...(r && typeof r === 'object' ? r : {}), rev: decor.rev });
+  const plain = (rel, fn) => route('POST', rel, async (b) => reply(await fn(b)));
+  // The undo-capable writes are raw so a stale ifRev can answer 409 (the host maps every thrown error of a plain route to 400).
+  const conditional = (rel, fn) => raw('POST', rel, async (req, res) => {
+    const bytes = await readBytes(req, 1 << 20, () => requestError(413, '요청이 너무 커요'));
+    let b;
+    try { b = bytes.length ? JSON.parse(bytes.toString('utf8')) : {}; } catch { throw requestError(400, '요청을 읽을 수 없어요'); }
+    if (!object(b)) b = {};
+    try { json(res, 200, reply(fn(b))); } catch (e) {
+      if (e.status === 409) { json(res, 409, { ok: false, stale: true, error: e.message, rev: decor.rev }); return; }
+      throw e;
+    }
+  });
   route('GET', '', () => decor.view());
-  route('POST', '/enabled', (b) => decor.setEnabled(b.on));
-  route('POST', '/set', (b) => decor.setSet(b.setId, b.set));
-  route('POST', '/snow', (b) => decor.setSnow(b));
-  route('POST', '/set-delete', (b) => decor.deleteSet(b.setId));
-  route('POST', '/map', (b) => decor.setMap(b.sceneMap, b.fallback));
-  route('POST', '/item', (b) => decor.patchItem(b.setId, b.id, b.patch));
-  route('POST', '/image-delete', (b) => decor.deleteImage(b.id));
+  plain('/enabled', (b) => decor.setEnabled(b.on));
+  conditional('/set', (b) => decor.setSet(b.setId, b.set, b.ifRev));
+  conditional('/snow', (b) => decor.setSnow(b, b.ifRev));
+  conditional('/set-delete', (b) => decor.deleteSet(b.setId, b.ifRev));
+  conditional('/map', (b) => decor.setMap(b.sceneMap, b.fallback, b.ifRev));
+  plain('/item', (b) => decor.patchItem(b.setId, b.id, b.patch));
+  plain('/image-delete', (b) => decor.deleteImage(b.id));
   raw('POST', '/image', async (req, res, url) => {
     const bytes = await readBytes(req, IMAGE_LIMIT, () => requestError(413, '이미지는 5MB까지 올릴 수 있어요'));
-    json(res, 200, { ok: true, ...decor.addImage(url.searchParams.get('name'), bytes) });
+    json(res, 200, { ok: true, ...decor.addImage(url.searchParams.get('name'), bytes), rev: decor.rev });
   });
   route('GET', '/img/', (req, res, url) => {
     const image = decor.imageFile(url.pathname.slice((BASE + '/img/').length));
@@ -467,7 +493,7 @@ export function registerDecorRoutes(ctx, decor) {
     let preset;
     try { preset = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')); }
     catch { throw requestError(400, '프리셋 파일을 읽을 수 없어요'); }
-    json(res, 200, { ok: true, ...await decor.importPreset(preset) });
+    json(res, 200, { ok: true, ...await decor.importPreset(preset), rev: decor.rev });
   });
   raw('GET', '/export', (req, res) => {
     const preset = decor.exportPreset();
