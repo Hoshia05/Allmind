@@ -72,7 +72,7 @@ export class ObsLogWatch extends EventEmitter {
 
   _set({ ms, source, max }) {
     const warn = ms >= WARN_MS;
-    if (ms > this.state.ms && ms > 0) console.log(`[obs] audio buffering is now ${ms} ms (source: ${source || '?'}): stream audio is that late until OBS restarts`);
+    if (ms > this.state.ms && ms > 0) console.log(`[obs] audio buffering is now ${ms} ms (source: ${source || '?'})${warn ? ': stream audio is that late until OBS restarts' : ''}`);
     this.state = { ms, source, max, warn };
     this.emit('change', this.state);
   }
