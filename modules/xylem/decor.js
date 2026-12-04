@@ -133,7 +133,10 @@ export class Decor {
     this.scene = null;
     this.sceneEpoch = 0;
     this.version = 0;
-    this.rev = Date.now(); // bumped by every successful write; conditional (undo) writes must present the one they last saw
+    // Opaque '<epoch>.<n>': the epoch is random per process, so a revision from another run can never match; compared by equality only.
+    this.epoch = crypto.randomUUID();
+    this.n = 0;
+    this.stamp = { rev: this.epoch + '.0', prevRev: null };
     this.ch = channel(() => [['state', this.snapshot()]]);
 
     if (!deferObsProgram) {
@@ -205,8 +208,11 @@ export class Decor {
 
   broadcast() { this.ch.send('state', this.snapshot()); }
 
+  get rev() { return this.stamp.rev; }
+
+  // Every successful write moves rev on; prevRev (the rev just before this write) lets a writer see whether anyone else wrote in between.
   changed(debounce = false) {
-    this.rev++;
+    this.stamp = { rev: this.epoch + '.' + ++this.n, prevRev: this.stamp.rev };
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (debounce && this.saveDelay > 0) {
@@ -230,7 +236,7 @@ export class Decor {
   // undo/redo writes carry ifRev: any write since the caller last saw the state makes them a 409 that changes nothing
   checkRev(ifRev) {
     if (ifRev === undefined || ifRev === null) return;
-    if (Number(ifRev) !== this.rev) throw requestError(409, STALE);
+    if (ifRev !== this.rev) throw requestError(409, STALE);
   }
 
   setSnow(input, ifRev) {
@@ -312,7 +318,7 @@ export class Decor {
     this.s = { ...this.s, images: { ...this.s.images, [id]: image } };
     this.version++;
     this.changed();
-    return { id, image };
+    return { id, image, ...this.stamp };
   }
 
   deleteImage(id) {
@@ -396,7 +402,7 @@ export class Decor {
     this.s = { ...this.s, images, sets, sceneMap, snow: object(preset.snow) ? cleanSnow(preset.snow, {}) : this.s.snow };
     if (plan.length) this.version++;
     this.changed();
-    return { images: plan.length, added, replaced, mapped };
+    return { images: plan.length, added, replaced, mapped, ...this.stamp };
   }
 
   exportPreset() {
@@ -454,8 +460,9 @@ export function registerDecorRoutes(ctx, decor) {
       json(res, e.status || 400, { ok: false, error: e.code ? '장식 파일을 처리할 수 없어요' : e.message });
     }
   }, { raw: true });
-  const reply = (r) => ({ ok: true, ...(r && typeof r === 'object' ? r : {}), rev: decor.rev });
-  const plain = (rel, fn) => route('POST', rel, async (b) => reply(await fn(b)));
+  // the stamp is read in the same synchronous step as the mutation (no await between fn and reply)
+  const reply = (r) => ({ ok: true, ...(r && typeof r === 'object' ? r : {}), ...(r?.rev ? {} : decor.stamp) });
+  const plain = (rel, fn) => route('POST', rel, (b) => reply(fn(b)));
   // The undo-capable writes are raw so a stale ifRev can answer 409 (the host maps every thrown error of a plain route to 400).
   const conditional = (rel, fn) => raw('POST', rel, async (req, res) => {
     const bytes = await readBytes(req, 1 << 20, () => requestError(413, '요청이 너무 커요'));
@@ -477,7 +484,7 @@ export function registerDecorRoutes(ctx, decor) {
   plain('/image-delete', (b) => decor.deleteImage(b.id));
   raw('POST', '/image', async (req, res, url) => {
     const bytes = await readBytes(req, IMAGE_LIMIT, () => requestError(413, '이미지는 5MB까지 올릴 수 있어요'));
-    json(res, 200, { ok: true, ...decor.addImage(url.searchParams.get('name'), bytes), rev: decor.rev });
+    json(res, 200, { ok: true, ...decor.addImage(url.searchParams.get('name'), bytes) });
   });
   route('GET', '/img/', (req, res, url) => {
     const image = decor.imageFile(url.pathname.slice((BASE + '/img/').length));
@@ -493,7 +500,7 @@ export function registerDecorRoutes(ctx, decor) {
     let preset;
     try { preset = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')); }
     catch { throw requestError(400, '프리셋 파일을 읽을 수 없어요'); }
-    json(res, 200, { ok: true, ...await decor.importPreset(preset), rev: decor.rev });
+    json(res, 200, { ok: true, ...await decor.importPreset(preset) });
   });
   raw('GET', '/export', (req, res) => {
     const preset = decor.exportPreset();

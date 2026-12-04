@@ -69,7 +69,7 @@ before(async () => {
       if (['set', 'set-delete', 'map', 'snow'].includes(route) && b.ifRev !== undefined && b.ifRev !== M.rev) {
         return json(res, { ok: false, stale: true, rev: M.rev, error: '다른 곳에서 바뀌어서 되돌리지 않았어요. 최신 상태를 불러왔어요.' }, 409);
       }
-      const ok = (o) => { M.rev++; return json(res, { ok: true, rev: M.rev, ...o }); };
+      const ok = (o) => { const prevRev = M.rev; M.rev++; return json(res, { ok: true, rev: M.rev, prevRev, ...o }); };
       if (route === 'item') {
         if (M.itemDelay) await new Promise((r) => setTimeout(r, M.itemDelay));
         const set = M.doc.sets[b.setId], i = set?.items.find((o) => o.id === b.id);
@@ -419,4 +419,28 @@ test('the history survives a remount while the server copy is unchanged and is d
   await page.evaluate(() => { document.getElementById('root').innerHTML = ''; window.__unmount = window.__mount(document.getElementById('root'), window.__x); });
   await page.waitForSelector('.dec-piece'); await settle(100);
   assert.deepEqual(await hist(), [false, false]);
+});
+
+test('review sequence (snow): A edits, B edits, A makes an unconditional write, A undoes - nothing is overwritten', async () => {
+  await setRange('snow-density', 200); await settle();
+  foreign((d) => { d.snow = { density: 250, size: 100 }; });
+  await page.locator('[data-field="enabled"]').uncheck(); await settle();   // A's own unconditional write: its prevRev shows the gap
+  assert.deepEqual(await hist(), [false, false], 'the gap cleared the history');
+  const n = posts('snow').length;
+  await ctrl('Control+z');
+  assert.equal(posts('snow').length, n, 'no undo write');
+  assert.equal(M.doc.snow.density, 250);
+  assert.equal(M.doc.enabled, false, 'the write itself stayed applied');
+  assert.equal(await page.locator('[data-field="snow-density"]').inputValue(), '250', 'reloaded');
+});
+
+test('review sequence (set): a foreign edit followed by our own live item patch drops the history', async () => {
+  await select('one'); await setRange('rot', 20); await settle();
+  foreign((d) => { d.sets.small.items.find((i) => i.id === 'two').x = 1500; });
+  await setRange('opacity', 0.5); await settle(400);                       // our /item patch lands after the foreign write
+  assert.deepEqual(await hist(), [false, false]);
+  const n = posts('set').length;
+  await ctrl('Control+z');
+  assert.equal(posts('set').length, n);
+  assert.equal(itemOf('two').x, 1500);
 });

@@ -348,7 +348,7 @@ test('rev: every successful write bumps it, every response and the view carry it
   obs.connected = true;
   const base = await serveDecor(t, decor);
   let rev = (await (await fetch(base)).json()).rev;
-  assert.equal(typeof rev, 'number');
+  assert.match(rev, /^[0-9a-f-]{36}\.\d+$/, 'opaque <epoch>.<counter>');
   const writes = [
     ['/enabled', { on: false }],
     ['/snow', { density: 10 }],
@@ -360,16 +360,20 @@ test('rev: every successful write bumps it, every response and the view carry it
   for (const [route, body] of writes) {
     const r = await send(base + route, body);
     assert.equal(r.status, 200, route);
-    assert.ok(r.json.rev > rev, route + ' bumped rev');
+    assert.notEqual(r.json.rev, rev, route + ' bumped rev');
+    assert.equal(r.json.prevRev, rev, route + ' reports the rev just before its own write');
     rev = r.json.rev;
     assert.equal((await (await fetch(base)).json()).rev, rev, route + ' view agrees');
   }
   const up = await fetch(base + '/image?name=a', { method: 'POST', body: png });
   const upJson = await up.json();
-  assert.ok(upJson.rev > rev, 'image upload bumps rev');
+  assert.notEqual(upJson.rev, rev, 'image upload bumps rev');
+  assert.equal(upJson.prevRev, rev);
   rev = upJson.rev;
   const imp = await fetch(base + '/import', { method: 'POST', body: JSON.stringify(preset) });
-  assert.ok((await imp.json()).rev > rev, 'import bumps rev');
+  const impJson = await imp.json();
+  assert.notEqual(impJson.rev, upJson.rev, 'import bumps rev');
+  assert.equal(impJson.prevRev, upJson.rev);
 });
 
 test('ifRev: a matching revision applies, a stale one is a 409 that changes nothing, none keeps the old behaviour', async (t) => {
@@ -380,7 +384,7 @@ test('ifRev: a matching revision applies, a stale one is a 409 that changes noth
   assert.equal(ok.status, 200);
   assert.equal(ok.json.snow.density, 30);
   const rev1 = ok.json.rev;
-  assert.ok(rev1 > rev0);
+  assert.notEqual(rev1, rev0);
   const view = async () => (await fetch(base)).json();
   for (const [route, body] of [
     ['/snow', { density: 99 }],
@@ -417,4 +421,40 @@ test('snow settings travel with a preset (export → import) and an older preset
   assert.deepEqual((await other.view()).snow, { density: 33, size: 77 }, 'a preset without snow settings changes nothing');
   await other.importPreset({ ...preset, snow: { density: 5000, size: 1 } });
   assert.deepEqual((await other.view()).snow, { density: 300, size: 50 }, 'imported values are clamped');
+});
+
+test('prevRev exposes a write by someone else in between: a gap between our last rev and prevRev', async (t) => {
+  const { decor } = fixture(t, initial);
+  const base = await serveDecor(t, decor);
+  const mine = await send(base + '/snow', { density: 20 });
+  await send(base + '/snow', { density: 250 });           // another device
+  const next = await send(base + '/enabled', { on: true }); // our unconditional write
+  assert.notEqual(next.json.prevRev, mine.json.rev, 'the gap is visible');
+});
+
+test('review repro: after a foreign edit and our own unconditional write, undo can still only succeed with a rev we never skipped to', async (t) => {
+  const { decor } = fixture(t, initial);
+  decor.setSnow({ density: 10 });
+  const snapshot = { ...decor.s.snow };
+  decor.setSnow({ density: 20 });
+  const aRev = decor.rev;
+  decor.setSnow({ density: 250 });
+  decor.setEnabled(true);
+  assert.notEqual(decor.stamp.prevRev, aRev, 'client A sees the gap in prevRev and drops its history');
+  assert.equal(decor.s.snow.density, 250);
+  assert.throws(() => decor.setSnow(snapshot, aRev), /다른 곳에서/);
+});
+
+test('a revision from a previous process never matches, even right after a restart', async (t) => {
+  const a = fixture(t, initial).decor;
+  a.setSnow({ density: 20 });
+  const stale = a.rev;
+  const b = fixture(t, initial).decor;
+  b.setSnow({ density: 250 });
+  assert.notEqual(a.epoch, b.epoch);
+  const base = await serveDecor(t, b);
+  const r = await send(base + '/snow', { density: 1, ifRev: stale });
+  assert.equal(r.status, 409);
+  assert.equal(b.s.snow.density, 250);
+  assert.equal(b.rev.split('.')[0], b.epoch);
 });

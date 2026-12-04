@@ -81,10 +81,15 @@ export function mount(el, x) {
     status.textContent = s ? (s.scene || 'OBS 장면 없음') + ' · ' + (s.set || '표시 중인 장식 없음') : '';
   }
 
+  // Our own write answers with prevRev, the revision just before it was applied. If that is not what we last knew, someone else wrote
+  // in between: the steps we hold are no longer ours, so drop them and reload (the write itself stays applied); histRev never crosses a gap.
   function track(data, own) {
     if (data?.rev == null) return;
+    const gap = own && rev != null && data.prevRev !== rev;
     rev = data.rev;
-    if (own) histRev = rev;
+    if (!own) return;
+    if (gap) fail();
+    else histRev = rev;
   }
   // a write that did not land: the steps we hold no longer describe the server, so drop them and load what it has
   function fail() {
