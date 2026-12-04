@@ -54,15 +54,25 @@ export class ObsLogWatch extends EventEmitter {
       text = buf.toString('utf8');
     } catch { return; }
     this.pos = size;
-    let ms = this.state.ms, source = this.state.source, max = this.state.max;
-    for (const m of text.matchAll(/total audio buffering is now (\d+) milliseconds(?: \(source: ([^)\r\n]*)\))?/g)) { ms = Number(m[1]); source = m[2] || source; }
-    if (/Max audio buffering reached/.test(text)) max = true;
-    if (ms !== this.state.ms || max !== this.state.max) this._set({ ms, source, max });
+    for (const line of text.split(/\r?\n/)) {
+      if (/Max audio buffering reached/.test(line)) {
+        if (!this.state.max) {
+          console.log('[obs] OBS maximum reached');
+          this._set({ ...this.state, max: true });
+        }
+        continue;
+      }
+      const m = line.match(/total audio buffering is now (\d+) milliseconds(?: \(source: ([^)\r\n]*)\))?/);
+      if (m) {
+        const ms = Number(m[1]);
+        if (ms !== this.state.ms) this._set({ ms, source: m[2] || this.state.source, max: this.state.max });
+      }
+    }
   }
 
   _set({ ms, source, max }) {
     const warn = ms >= WARN_MS;
-    if (warn && !this.state.warn) console.log(`[obs] audio buffering is now ${ms} ms (source: ${source || '?'})${max ? ' — OBS maximum reached' : ''}: stream audio is that late until OBS restarts`);
+    if (ms > this.state.ms && ms > 0) console.log(`[obs] audio buffering is now ${ms} ms (source: ${source || '?'}): stream audio is that late until OBS restarts`);
     this.state = { ms, source, max, warn };
     this.emit('change', this.state);
   }

@@ -184,6 +184,18 @@ export class BGM extends EventEmitter {
     this.loopInfo = lp;
     if (lp) { this._mapLoopFiles(id, lp); this.loops.touch(id); }
     const file = lp ? lp.a : await this._fileFor(id);
+    const stat = await fs.promises.stat(file).catch(() => null);
+    let tag = 'unavailable';
+    try {
+      const fh = await fs.promises.open(file, 'r');
+      try {
+        const head = Buffer.alloc(10);
+        const { bytesRead } = await fh.read(head, 0, 10, 0);
+        tag = bytesRead === 10 && head.toString('ascii', 0, 3) === 'ID3'
+          ? `ID3v2.${head[3]} bytes=${10 + ((head[6] & 127) * 2097152 + (head[7] & 127) * 16384 + (head[8] & 127) * 128 + (head[9] & 127))}` : 'no ID3v2 header';
+      } finally { await fh.close(); }
+    } catch {}
+    console.log(`[bgm] select seq=${this.cmdSeq} fileBytes=${stat?.size ?? '?'} ${tag}; SetInputSettings`);
     await this.obs.call('SetInputSettings', {
       inputName: this.sourceName,
       inputSettings: {
@@ -462,6 +474,7 @@ export class BGM extends EventEmitter {
   }
 
   _action(a) {
+    console.log(`[bgm] media action seq=${this.cmdSeq} ${a}`);
     return this.obs.call('TriggerMediaInputAction', { inputName: this.sourceName, mediaAction: ACTION(a) });
   }
 
