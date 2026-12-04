@@ -60,6 +60,14 @@ function cleanSet(input, id) {
   };
 }
 
+// Snow is one global setting (its own Xylem layer draws it). A file from before that keeps the densest snow any set had switched on.
+function cleanSnow(input, sets) {
+  const given = object(input);
+  const on = Object.values(sets).filter((set) => set.snow.on).map((set) => set.snow.density);
+  const density = given ? input.density : on.length ? Math.max(...on) : undefined;
+  return { density: int(density, 0, 300, 120), size: int(given ? input.size : undefined, 50, 300, 100) };
+}
+
 function cleanMap(map, sets) {
   // OBS scene names are exact, including spaces, case and names like "__proto__".
   return Object.fromEntries(entries(map).filter(([scene, id]) => scene && idOf(id) && Object.hasOwn(sets, id)));
@@ -76,6 +84,7 @@ export function cleanDecor(input) {
     enabled: input?.enabled === true, images, sets,
     sceneMap: cleanMap(input?.sceneMap, sets),
     fallback: idOf(input?.fallback) && Object.hasOwn(sets, input.fallback) ? input.fallback : null,
+    snow: cleanSnow(input?.snow, sets),
   };
 }
 
@@ -171,7 +180,7 @@ export class Decor {
   }
 
   snapshot() {
-    return { enabled: this.s.enabled, scene: this.scene, set: resolveSet(this.s, this.scene), v: this.version };
+    return { enabled: this.s.enabled, scene: this.scene, set: resolveSet(this.s, this.scene), snow: this.s.snow, v: this.version };
   }
 
   status() {
@@ -213,6 +222,14 @@ export class Decor {
     this.s = { ...this.s, enabled: on === true };
     this.changed();
     return this.status();
+  }
+
+  setSnow(input) {
+    if (!object(input)) throw new Error('눈 설정이 올바르지 않아요');
+    const { density, size } = this.s.snow;
+    this.s = { ...this.s, snow: { density: int(input.density, 0, 300, density), size: int(input.size, 50, 300, size) } };
+    this.changed(true);
+    return { snow: this.s.snow };
   }
 
   setSet(id, input) {
@@ -363,7 +380,7 @@ export class Decor {
       }
     }
     this.putImages(plan);
-    this.s = { ...this.s, images, sets, sceneMap };
+    this.s = { ...this.s, images, sets, sceneMap, snow: object(preset.snow) ? cleanSnow(preset.snow, {}) : this.s.snow };
     if (plan.length) this.version++;
     this.changed();
     return { images: plan.length, added, replaced, mapped };
@@ -371,7 +388,7 @@ export class Decor {
 
   exportPreset() {
     const images = {};
-    const preset = { format: FORMAT, version: 1, images, sets: this.s.sets };
+    const preset = { format: FORMAT, version: 1, images, sets: this.s.sets, snow: this.s.snow };
     let size = Buffer.byteLength(JSON.stringify(preset));
     for (const [id, image] of Object.entries(this.s.images)) {
       let bytes;
@@ -427,6 +444,7 @@ export function registerDecorRoutes(ctx, decor) {
   route('GET', '', () => decor.view());
   route('POST', '/enabled', (b) => decor.setEnabled(b.on));
   route('POST', '/set', (b) => decor.setSet(b.setId, b.set));
+  route('POST', '/snow', (b) => decor.setSnow(b));
   route('POST', '/set-delete', (b) => decor.deleteSet(b.setId));
   route('POST', '/map', (b) => decor.setMap(b.sceneMap, b.fallback));
   route('POST', '/item', (b) => decor.patchItem(b.setId, b.id, b.patch));

@@ -3,6 +3,8 @@
 // (기본 배치 or one scene's own copy), never to "whatever is on air": the profile id is captured when a gesture or edit starts.
 // Nothing here opens an EventSource: layout revision and connection state come from the Xylem page's polling (x.onState); the opt-in
 // preview is ONE muted <iframe> of the overlay pinned to the selected profile (/xylem/overlay.html?preview=1&profile=<id>).
+import { createHistory } from './undo.js';
+
 const W = 1920, H = 1080;
 const SNAP = 8;          // canvas px
 const SAFE = 40;         // title-safe margin
@@ -12,6 +14,11 @@ const ANCH = [['tl', '↖'], ['tc', '↑'], ['tr', '↗'], ['ml', '←'], ['mc',
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
 const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k); // scene names are user data: "__proto__" must stay a plain key
+// Module scope: switching Xylem tabs keeps the undo steps. histRev = the revision our own last write produced; a history is only
+// valid while the saved layout is still at it, so an edit from another device (a different revision) drops it.
+const hist = createHistory();
+let histRev = null;
+const sameVal = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const rad = (d) => d * Math.PI / 180;
 const wrapDeg = (d) => { let r = ((d + 180) % 360 + 360) % 360 - 180; if (r === -180 && d > 0) r = 180; return Math.round(r); };
 
@@ -38,6 +45,9 @@ export function mount(el, x) {
   let flushTimer = 0;
   let tail = Promise.resolve(); // writes go out strictly one after another
   let inflightN = 0;
+  let stepping = false; // an undo / redo is on its way to the server
+  let opGesture = null; // the opacity slider: snapshot taken at its first input, pushed on change
+  let msgTimer = 0;
 
   el.innerHTML = `
     <h1>🖼 오버레이 배치 <span class="pill" id="lyState"></span></h1>
@@ -71,6 +81,9 @@ export function mount(el, x) {
         <label class="check"><input type="checkbox" id="lyHid"> 숨긴 레이어 표시</label>
         <label class="check"><input type="checkbox" id="lyGuides"> 격자·안내선</label>
         <label class="check"><input type="checkbox" id="lyKeep"> 비율 유지</label>
+        <button class="btn ghost sm" id="lyUndo" title="Ctrl+Z" disabled>되돌리기</button>
+        <button class="btn ghost sm" id="lyRedo" title="Ctrl+Shift+Z" disabled>다시 하기</button>
+        <span class="muted small" id="lyHistMsg" role="status"></span>
         <button class="btn ghost sm danger" id="lyResetAll" style="margin-left:auto">이 배치 전체 초기화</button>
       </div>
       <div class="hint" id="lyPrevNote" hidden></div>
@@ -148,7 +161,7 @@ export function mount(el, x) {
     const p = tail.then(async () => {
       if (broken) return { ok: false, skipped: true };
       const r = await x.post(`/api/xylem/overlay/${route}`, { ...body, revision: rev });
-      if (r.ok) { if (r.revision) rev = r.revision; clearErr(); } else fail(r.error);
+      if (r.ok) { if (r.revision) { rev = r.revision; histRev = rev; } clearErr(); } else fail(r.error);
       return r;
     }).finally(() => { inflightN--; });
     tail = p.catch(() => {});
@@ -156,6 +169,7 @@ export function mount(el, x) {
   }
   function fail(msg) {
     broken = true;
+    hist.clear();
     pending.clear();
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
     showErr(`저장하지 못했어요. ${msg || '연결을 확인해 주세요.'} 최신 배치를 다시 불러왔어요 — 한 번 더 시도해 주세요.`);
@@ -169,6 +183,7 @@ export function mount(el, x) {
     if (force) { await tail; if (seq !== loadSeq) return; broken = false; }
     if (!r?.ok || (!force && busy())) { if (force) broken = false; return; }
     view = r;
+    if (r.revision !== histRev) hist.clear();
     rev = r.revision;
     lastPollRev = r.revision;
     obs = r.obs || obs;
@@ -197,9 +212,14 @@ export function mount(el, x) {
     if (pending.size) flush();
     await tail;
   }
-  function edit(id, patch, { render = true, pid = effId() } = {}) {
+  function record(pid, key = null) {
+    const p = prof(pid);
+    if (p) hist.push({ pid, layers: clone(p.layers) }, key);
+  }
+  function edit(id, patch, { render = true, pid = effId(), rec = true, key = null } = {}) {
     const l = layerIn(pid, id);
-    if (!l || (pid === effId() && readonly())) return;
+    if (!l || stepping || (pid === effId() && readonly())) return;
+    if (rec && Object.keys(patch).some((k) => !sameVal(l[k], patch[k]))) record(pid, key);
     Object.assign(l, patch);
     push(pid, id, patch);
     if (render) { syncBoxes(); buildInspector(); }
@@ -324,9 +344,9 @@ export function mount(el, x) {
     const l = byId(id);
     if (!l) return;
     if (id !== sel) { sel = id; syncBoxes(); buildList(); buildInspector(); }
-    if (l.locked || readonly()) return;
+    if (l.locked || readonly() || stepping) return;
     try { canvas.setPointerCapture(ev.pointerId); } catch {}
-    drag = { pid: effId(), id, mode: rot ? 'rotate' : hnd ? hnd.dataset.h : 'move', pointerId: ev.pointerId, px: ev.clientX, py: ev.clientY, o: { x: l.x, y: l.y, w: l.w, h: l.h, rotation: l.rotation || 0 }, ratio: l.w / l.h };
+    drag = { pid: effId(), id, mode: rot ? 'rotate' : hnd ? hnd.dataset.h : 'move', pointerId: ev.pointerId, px: ev.clientX, py: ev.clientY, o: { x: l.x, y: l.y, w: l.w, h: l.h, rotation: l.rotation || 0 }, ratio: l.w / l.h, snap: { pid: effId(), layers: clone(layers()) } };
     ev.preventDefault();
   });
   canvas.addEventListener('pointermove', (ev) => {
@@ -341,7 +361,7 @@ export function mount(el, x) {
       const cx = r.left + (o.x + o.w / 2) * k, cy = r.top + (o.y + o.h / 2) * k;
       let a = Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180 / Math.PI + 90;
       if (ev.shiftKey) a = Math.round(a / 15) * 15;
-      edit(l.id, { rotation: clamp(wrapDeg(a), -180, 180) }, { render: false, pid: drag.pid });
+      edit(l.id, { rotation: clamp(wrapDeg(a), -180, 180) }, { render: false, pid: drag.pid, rec: false });
       syncBoxes(); fillNumbers();
       return;
     }
@@ -391,30 +411,49 @@ export function mount(el, x) {
     }
     nx = Math.round(clamp(nx, -W, W)); ny = Math.round(clamp(ny, -H, H));
     drawSnap(sx, sy);
-    edit(l.id, { x: nx, y: ny, w: nw, h: nh }, { render: false, pid: drag.pid });
+    edit(l.id, { x: nx, y: ny, w: nw, h: nh }, { render: false, pid: drag.pid, rec: false });
     syncBoxes();
     fillNumbers();
   });
-  const endDrag = () => { if (!drag) return; drag = null; drawSnap(null, null); };
+  // a gesture that changed something is one history step (the snapshot was taken at pointerdown)
+  const endDrag = (commit = true) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    drawSnap(null, null);
+    const l = layerIn(d.pid, d.id);
+    if (commit && l && ['x', 'y', 'w', 'h', 'rotation'].some((k) => (l[k] || 0) !== (d.o[k] || 0))) hist.push(d.snap);
+  };
   // a cancelled gesture (palm rejection, a system gesture) goes back to where it started
   const cancelDrag = (ev) => {
     if (!drag || (ev.pointerId != null && ev.pointerId !== drag.pointerId)) return;
     const { pid, id, o } = drag;
-    endDrag();
-    edit(id, { x: o.x, y: o.y, w: o.w, h: o.h, rotation: o.rotation }, { pid });
+    endDrag(false);
+    edit(id, { x: o.x, y: o.y, w: o.w, h: o.h, rotation: o.rotation }, { pid, rec: false });
   };
   canvas.addEventListener('pointerup', (ev) => { if (drag && ev.pointerId === drag.pointerId) endDrag(); });
   canvas.addEventListener('pointercancel', cancelDrag);
   canvas.addEventListener('lostpointercapture', (ev) => { if (drag && ev.pointerId === drag.pointerId) endDrag(); }); // a lost capture ends it where it is
 
+  // Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo; text fields, selects and number boxes keep the browser's own undo
+  const histKey = (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return false;
+    const k = ev.key.toLowerCase();
+    const dir = k === 'z' ? (ev.shiftKey ? 'redo' : 'undo') : k === 'y' && ev.ctrlKey ? 'redo' : null;
+    if (!dir) return false;
+    if (ev.target?.closest?.('input:not([type=checkbox]):not([type=range]), textarea, select, [contenteditable]')) return true;
+    if (hist.peek(dir)) { ev.preventDefault(); step(dir); }
+    return true;
+  };
   const onKey = (ev) => {
+    if (histKey(ev)) return;
     const t = ev.target;
     if (t?.closest?.('input, textarea, select, button, a, [contenteditable]') || ev.ctrlKey || ev.metaKey || !sel || readonly()) return;
     const l = byId(sel);
     if (!l) return;
     const step = ev.shiftKey ? 10 : 1;
     const arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
-    if (arrows[ev.key] && !l.locked) { const [dx, dy] = arrows[ev.key]; edit(l.id, { x: clamp(l.x + dx, -W, W), y: clamp(l.y + dy, -H, H) }); ev.preventDefault(); }
+    if (arrows[ev.key] && !l.locked) { const [dx, dy] = arrows[ev.key]; edit(l.id, { x: clamp(l.x + dx, -W, W), y: clamp(l.y + dy, -H, H) }, { key: `nudge\0${effId()}\0${l.id}` }); ev.preventDefault(); }
     else if (ev.key === ' ' || ev.key.toLowerCase() === 'v') { edit(l.id, { visible: !l.visible }); buildList(); ev.preventDefault(); }
   };
   document.addEventListener('keydown', onKey);
@@ -466,7 +505,7 @@ export function mount(el, x) {
   async function sceneAction(body, msg) {
     await settle();
     const r = await write('scene-layout', body);
-    if (r.ok) { loadSeq++; await load({ force: true }); if (msg) x.toast(msg); }
+    if (r.ok) { hist.clear(); loadSeq++; await load({ force: true }); if (msg) x.toast(msg); }
     return r;
   }
   $('lyMake').onclick = () => sceneAction({ scene: target.scene, action: 'copy', sourceProfile: $('lyCopySrc').value || 'default' }, `${target.scene} 장면 배치를 만들었어요`);
@@ -510,7 +549,8 @@ export function mount(el, x) {
     else if (act === 'up' || act === 'down') {
       const pid = effId();
       const upd = planMove(l, act === 'up' ? 1 : -1);
-      if (!upd) return;
+      if (!upd || stepping) return;
+      record(pid);
       for (const u of upd) byId(u.id).z = u.z;
       syncBoxes(); buildList(); buildInspector();
       await settle();
@@ -587,10 +627,19 @@ export function mount(el, x) {
       if (!Number.isFinite(n)) { t.value = tp[t.dataset.po]; return; }
       edit(l.id, { textPlacement: { ...tp, [t.dataset.po]: clamp(n, -W, W) } });
     } else if (t.id === 'lyFit') edit(l.id, { fit: t.value });
+    else if (t.id === 'lyOp' && opGesture) {
+      const g = opGesture;
+      opGesture = null;
+      if (layerIn(g.pid, g.id)?.opacity !== g.from) hist.push(g.snap);
+    }
   });
   $('lyInsp').addEventListener('input', (ev) => {
     const l = byId(sel);
-    if (l && !readonly() && ev.target.id === 'lyOp') { $('lyOpV').textContent = `${ev.target.value}%`; edit(l.id, { opacity: Number(ev.target.value) / 100 }, { render: false }); }
+    if (l && !readonly() && !stepping && ev.target.id === 'lyOp') {
+      $('lyOpV').textContent = `${ev.target.value}%`;
+      opGesture ||= { pid: effId(), id: l.id, snap: { pid: effId(), layers: clone(layers()) }, from: l.opacity };
+      edit(l.id, { opacity: Number(ev.target.value) / 100 }, { render: false, rec: false });
+    }
   });
   async function setGlobal(l) {
     const hide = !globalHidden(l);
@@ -620,6 +669,7 @@ export function mount(el, x) {
     else if (k === 'reset') {
       const pid = effId();
       await settle();
+      record(pid);
       const r = await write('reset', { profile: pid, id: l.id });
       if (r.ok) { applyLayers(pid, r.layers); buildAll(); x.toast('기본값으로 되돌렸어요'); }
     }
@@ -638,8 +688,40 @@ export function mount(el, x) {
     const pid = effId();
     await settle();
     const r = await write('reset', { profile: pid });
-    if (r.ok) { applyLayers(pid, r.layers); buildAll(); x.toast('처음 배치로 되돌렸어요'); }
+    if (r.ok) { hist.clear(); applyLayers(pid, r.layers); buildAll(); x.toast('처음 배치로 되돌렸어요'); }
   };
+
+  // ---------- undo / redo ----------
+  const syncHist = () => { $('lyUndo').disabled = !hist.canUndo || stepping; $('lyRedo').disabled = !hist.canRedo || stepping; };
+  const offHist = hist.on(syncHist);
+  const say = (t) => {
+    $('lyHistMsg').textContent = t;
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { $('lyHistMsg').textContent = ''; }, 2500);
+  };
+  // Snapshot-based: the profile's layers as they were are written back through the bulk `layout` route (with the latest revision,
+  // so a layout another device changed in the meantime is refused, never overwritten).
+  async function step(dir) {
+    if (drag || stepping || broken || !hist.peek(dir)) return;
+    stepping = true; syncHist();
+    try {
+      await settle();
+      const e = hist.peek(dir);
+      if (broken || !e) return;
+      const p = prof(e.pid);
+      if (!p) { hist.clear(); return; }
+      hist[dir]({ pid: e.pid, layers: clone(p.layers) });
+      if (e.pid !== effId()) { // show Stan what changed: the scene that owns that layout
+        const scene = e.pid === 'default' ? null : Object.keys(sceneMap()).find((n) => sceneMap()[n] === e.pid);
+        if (scene !== undefined) target = { scene };
+      }
+      const r = await write('layout', { profile: e.pid, layers: e.layers });
+      if (r.ok) { applyLayers(e.pid, r.layers || e.layers); buildAll(); say(dir === 'undo' ? '되돌렸어요' : '다시 했어요'); }
+    } finally { stepping = false; syncHist(); }
+  }
+  $('lyUndo').onclick = () => step('undo');
+  $('lyRedo').onclick = () => step('redo');
+  syncHist();
 
   function buildAll() { buildTarget(); buildCanvas(); buildList(); buildInspector(); }
 
@@ -669,6 +751,8 @@ export function mount(el, x) {
   return () => {
     ro.disconnect();
     off();
+    offHist();
+    clearTimeout(msgTimer);
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('message', onMessage);
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }

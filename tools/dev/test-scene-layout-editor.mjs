@@ -611,3 +611,208 @@ test('clicking global hide on text-box refreshes inspector button label even whi
   await settle();
   assert.match(await page.locator('#lyInsp [data-q=gvis]').innerText(), /모든 장면에서 보이기/);
 });
+
+// ---------- undo / redo (public/xylem/undo.js) ----------
+const undoBtn = () => page.locator('#lyUndo'), redoBtn = () => page.locator('#lyRedo');
+const hist = async () => [!(await undoBtn().isDisabled()), !(await redoBtn().isDisabled())]; // [canUndo, canRedo]
+const ctrl = async (combo) => { await page.keyboard.press(combo); await settle(); };
+const geom = (profile, id) => { const l = layerOf(profile, id); return { x: l.x, y: l.y, w: l.w, h: l.h, rotation: l.rotation }; };
+
+test('undo buttons start disabled and follow the history', async () => {
+  assert.deepEqual(await hist(), [false, false]);
+  assert.equal(await undoBtn().getAttribute('title'), 'Ctrl+Z');
+  assert.equal(await redoBtn().getAttribute('title'), 'Ctrl+Shift+Z');
+  await pick(T1); await setNum('x', 500); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+  await undoBtn().click(); await settle();
+  assert.deepEqual(await hist(), [false, true]);
+  assert.match(await page.locator('#lyHistMsg').innerText(), /되돌렸어요/);
+  await redoBtn().click(); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+  assert.match(await page.locator('#lyHistMsg').innerText(), /다시 했어요/);
+});
+
+test('a whole drag is one undo step; undo and redo go through the layout route to the captured profile', async () => {
+  await placeLayer(CHAT, T1, { x: 100, y: 100, w: 400, h: 200, rotation: 0 });
+  await pick(T1);
+  const before = geom(CHAT, T1);
+  await dragFrame(160, 90, { steps: 8 }); await settle();
+  const moved = geom(CHAT, T1);
+  assert.notDeepEqual(moved, before);
+  await ctrl('Control+z');
+  assert.deepEqual(geom(CHAT, T1), before, 'one Ctrl+Z undoes the entire drag');
+  const u = posts('layout').at(-1);
+  assert.equal(u.body.profile, CHAT);
+  assert.equal(u.body.layers.find((l) => l.id === T1).x, 100);
+  assert.equal(u.body.revision, `rev-${M.rev - 1}`, 'sent with the latest revision, never unversioned');
+  assert.deepEqual(await hist(), [false, true]);
+  await ctrl('Control+Shift+z');
+  assert.deepEqual(geom(CHAT, T1), moved);
+  await ctrl('Control+z');
+  await ctrl('Control+y');
+  assert.deepEqual(geom(CHAT, T1), moved, 'Ctrl+Y redoes too');
+  assert.deepEqual(page.errors, []);
+});
+
+test('a click without movement and a cancelled gesture push no history entry', async () => {
+  await placeLayer(CHAT, T1, { x: 100, y: 100, w: 400, h: 200 });
+  await pick(T1);
+  const [sx, sy] = await center('#lyFrame');
+  await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.up(); await settle();
+  assert.deepEqual(await hist(), [false, false]);
+  await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx + 60, sy + 40, { steps: 3 });
+  await page.evaluate(() => document.querySelector('#lyCanvas').dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, bubbles: true })));
+  await page.mouse.up(); await settle();
+  assert.deepEqual(geom(CHAT, T1), { x: 100, y: 100, w: 400, h: 200, rotation: 0 }, 'the cancelled drag went back');
+  assert.deepEqual(await hist(), [false, false]);
+});
+
+test('a resize gesture is a single step', async () => {
+  await placeLayer(CHAT, T1, { x: 300, y: 200, w: 400, h: 200, rotation: 0 });
+  await pick(T1);
+  const [hx, hy] = await center('#lyFrame .lay-h[data-h=se]'); const s = await k();
+  await page.mouse.move(hx, hy); await page.mouse.down(); await page.mouse.move(hx + 80 * s, hy + 50 * s, { steps: 5 }); await page.mouse.up(); await settle();
+  assert.ok(layerOf(CHAT, T1).w > 400);
+  await ctrl('Control+z');
+  assert.deepEqual(geom(CHAT, T1), { x: 300, y: 200, w: 400, h: 200, rotation: 0 });
+  assert.deepEqual(await hist(), [false, true]);
+});
+
+test('arrow-key nudges within 600 ms are one step; a pause starts a new one', async () => {
+  await placeLayer(CHAT, T1, { x: 100, y: 100, w: 400, h: 200 });
+  await pick(T1);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+  await settle(50);
+  assert.equal(layerOf(CHAT, T1).x, 104);
+  await page.waitForTimeout(700);
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
+  await settle();
+  assert.equal(layerOf(CHAT, T1).y, 102);
+  await ctrl('Control+z');
+  assert.deepEqual([layerOf(CHAT, T1).x, layerOf(CHAT, T1).y], [104, 100]);
+  await ctrl('Control+z');
+  assert.deepEqual([layerOf(CHAT, T1).x, layerOf(CHAT, T1).y], [100, 100]);
+  assert.deepEqual(await hist(), [false, true]);
+});
+
+test('every committed inspector change, eye toggle and lock is its own step', async () => {
+  await pick(T1);
+  const x0 = layerOf(CHAT, T1).x;
+  await setNum('x', x0 + 10); await setNum('x', x0 + 20); await settle();
+  await page.click(`${row(T1)} [data-act=vis]`); await settle();
+  await page.click(`${row(T1)} [data-act=lock]`); await settle();
+  assert.deepEqual([layerOf(CHAT, T1).visible, layerOf(CHAT, T1).locked], [false, true]);
+  await ctrl('Control+z'); assert.equal(layerOf(CHAT, T1).locked, false);
+  await ctrl('Control+z'); assert.equal(layerOf(CHAT, T1).visible, true);
+  await ctrl('Control+z'); assert.equal(layerOf(CHAT, T1).x, x0 + 10);
+  await ctrl('Control+z'); assert.equal(layerOf(CHAT, T1).x, x0);
+  assert.deepEqual(await hist(), [false, true]);
+});
+
+test('an opacity slider drag is one step', async () => {
+  await pick(T1);
+  const o0 = layerOf(CHAT, T1).opacity;
+  await page.locator('#lyOp').evaluate((el) => {
+    for (const v of ['70', '50', '30']) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await settle();
+  assert.equal(layerOf(CHAT, T1).opacity, 0.3);
+  await ctrl('Control+z');
+  assert.equal(layerOf(CHAT, T1).opacity, o0);
+  assert.deepEqual(await hist(), [false, true]);
+});
+
+test('moving a layer in the stack is undoable', async () => {
+  const zs = () => Object.fromEntries(M.layout.profiles[CHAT].layers.map((l) => [l.id, l.z]));
+  const z0 = zs();
+  await pick(ROUL);
+  await page.click(`${row(ROUL)} [data-act=up]`); await settle();
+  assert.notDeepEqual(zs(), z0);
+  await ctrl('Control+z');
+  assert.deepEqual(zs(), z0);
+  assert.equal(posts('layout').at(-1).body.profile, CHAT);
+});
+
+test('a new change after an undo drops the redo steps', async () => {
+  await pick(T1);
+  await setNum('x', 600); await settle();
+  await ctrl('Control+z');
+  assert.deepEqual(await hist(), [false, true]);
+  await setNum('y', 321); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+});
+
+test('undo sends the queued patches first, then the snapshot', async () => {
+  await pick(T1);
+  await setNum('x', 640);
+  await page.keyboard.press('Control+z');   // inside the 50 ms throttle: the patch is still queued
+  await settle();
+  const routes = M.log.map((l) => l.route).filter((r) => r === 'layer' || r === 'layout');
+  assert.deepEqual(routes.slice(-2), ['layer', 'layout']);
+  assert.equal(layerOf(CHAT, T1).x, 80);
+});
+
+test('undo of a change made in another scene’s layout switches the view there and writes that profile', async () => {
+  await pick(T1);
+  await setNum('x', 555); await settle();
+  await page.selectOption('#lyTarget', `scene:${ID.INACTIVE_SCENE}`); await settle();
+  const gameX = layerOf(GAME, T1).x;
+  await ctrl('Control+z');
+  assert.equal(await targetVal(), `scene:${ID.PROGRAM_SCENE}`);
+  assert.equal(layerOf(CHAT, T1).x, 80);
+  assert.equal(layerOf(GAME, T1).x, gameX, 'the layout that was showing is untouched');
+  assert.equal(posts('layout').at(-1).body.profile, CHAT);
+});
+
+test('the history is dropped when another device changed the layout, so undo can never overwrite it', async () => {
+  await pick(T1);
+  await setNum('x', 450); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+  layerOf(CHAT, T1).y = 777; M.rev++;      // someone else moved the layer
+  await push(); await settle(300);
+  assert.deepEqual(await hist(), [false, false]);
+  const n = posts('layout').length;
+  await ctrl('Control+z');
+  assert.equal(posts('layout').length, n);
+  assert.equal(layerOf(CHAT, T1).y, 777);
+});
+
+test('the history is dropped after a refused save and after the revision goes stale mid-undo', async () => {
+  await pick(T1);
+  await setNum('x', 450); await settle();
+  M.failNext = '저장 실패'; await setNum('y', 12); await settle(400);
+  assert.deepEqual(await hist(), [false, false]);
+  await setNum('x', 460); await settle();
+  assert.deepEqual(await hist(), [true, false]);
+  M.rev++;                                  // another device wrote between our last response and the undo
+  await ctrl('Control+z'); await settle(300);
+  assert.match(await page.locator('#lyErr').innerText(), /다른 곳에서 배치가 바뀌었어요/);
+  assert.deepEqual(await hist(), [false, false]);
+  assert.equal(layerOf(CHAT, T1).x, 460, 'the stale undo changed nothing');
+});
+
+test('Ctrl+Z in a text field stays the browser’s own undo; a focused button still reaches the layout history', async () => {
+  await pick(T1);
+  await setNum('x', 480); await settle();
+  const n = posts('layout').length;
+  await num('x').focus();
+  await page.keyboard.press('Control+z'); await settle();
+  assert.equal(posts('layout').length, n);
+  assert.equal(layerOf(CHAT, T1).x, 480);
+  await page.locator('#lyTarget').focus();
+  await page.keyboard.press('Control+z'); await settle();
+  assert.equal(posts('layout').length, n, 'a select keeps its own keys too');
+  await page.locator('#lyUndo').focus();
+  await page.keyboard.press('Control+z'); await settle();
+  assert.equal(layerOf(CHAT, T1).x, 80, 'a focused button does not block the shortcut');
+});
+
+test('after the panel is unmounted the key listener is gone', async () => {
+  await pick(T1);
+  await setNum('x', 490); await settle();
+  await page.evaluate(() => window.__unmount());
+  const n = posts('layout').length;
+  await ctrl('Control+z');
+  assert.equal(posts('layout').length, n);
+});

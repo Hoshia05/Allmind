@@ -1,6 +1,6 @@
 {
-  "version": "2.0.1",
-  "minAllmind": "0.57.1",
+  "version": "2.1.0",
+  "minAllmind": "0.58.0",
   "overlayLayoutVersion": 2,
   "notes": "OBS 장면별 오버레이 배치, 레이어 회전, 글상자 개별 배치와 모든 장면에서 숨기기를 추가했어요",
   "modules": [
@@ -272,6 +272,25 @@
           "hasAudio": false,
           "interactive": false,
           "multi": false
+        },
+        {
+          "type": "snow",
+          "name": "눈 내리기",
+          "icon": "❄️",
+          "script": "snow.layer.js",
+          "topic": "decor",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 70
+          },
+          "defaultVisible": true,
+          "fit": "stretch",
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false
         }
       ]
     }
@@ -280,8 +299,8 @@
     "christmas-tree.layer.js": "000d0812d52294b7ca4292339f7b527ac2f153bd4b097efb485fd42cd7d8797c",
     "christmas-tree.panel.js": "f054324c31967a63997dbd5d1f5a79f62805a1e231e5f93ddfc476d13279cfba",
     "christmas-tree.view.js": "98316ac7e878f407e39513fb91f5abe506a3e13606cfae6497f43f3cb0518f05",
-    "decor.layer.js": "09ba9a70525ea09f922b24c7e63c481fd938a36d6bbdc438ed262245e3c69730",
-    "decor.panel.js": "1103532a989aaca95fb934941a977ba1e671feb69f9012b9488bb572bf9706c1",
+    "decor.layer.js": "49d24a3d156e966e211548dba9af46faa2992c9ace1d9282d9eb95ee8495c832",
+    "decor.panel.js": "08cec8866d913662ba2cd06527bee2091e3f1098f6e8c5b3af175de3341305ab",
     "dogfight.html": "d4e25bc44d3deffd0a0650f995cdfa7e8f6332683f6221754c3472bf574a2185",
     "dogfight.layer.js": "e5a63b4382632c85a07d18dfe7c274c5988fb24d97056804c1e9c66dba28f4ff",
     "dogfight.panel.js": "85ccfe888bd7d652e7d98f30b2576a9876bf5b4b5d5d92f712f44ef64dee8db2",
@@ -290,7 +309,7 @@
     "draw.panel.js": "5be4e7470ccb40f878f97c54abc85c1c13ab1ddd09a8f496a45a7c542f9a0228",
     "index.html": "4d25a0d686b47dee0cf5996a3c7c9677ba5d6b6d925c731ef71a1efaf6aaa0d5",
     "layer-kit.js": "00378f960fd7245c10167a9039daa9106f90a726f49a2d764247d28362edde90",
-    "layout.panel.js": "cd73227071a54e28cbfdc3d94f9ffd4e3bc32d5a67b543babab6512125fdbfb4",
+    "layout.panel.js": "871df5348bba8a31170aec8a4254b03d45e2f3d2737afff986351aeff31bd0a9",
     "legacy-host.js": "32cd54af829cbfdbe1767f5f3e27817efb67b4d78d07cb9a321ab4e8eaedc613",
     "overlay-bus.js": "426d5842ca2d18885fb33cf2e85116ec316fb31573f465a445f4d23eaa0014d8",
     "overlay.html": "5622eee4cc0aa650fea150518370b36b5ffb072b52528eaf15b51014c7e8077f",
@@ -304,9 +323,11 @@
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",
     "roulette.layer.js": "62539664bec0b377a2e7a52f0493797d33f3835328c0dd81c78e972fd40f5345",
     "roulette.panel.js": "60de2bb3107cfcabf331e543a137956f942765526155981c86e47c2ae5293211",
+    "snow.layer.js": "b9679e85dc34c06ac420b86db4720261dc6d795ce42de39c6b1516e35f2f0920",
     "text.html": "6e7340796e23cebb3878a2b5c6358024a7cdcbc6148a4bdf4afe3579e5d3fb72",
     "text.layer.js": "76a1ef683a22425309598687d122f52623cfc08313d4bc2f08c1e444e911484c",
     "text.panel.js": "ecadc2b821251092919ef99c2be2ffb44eba2ca57bc6e879265ec8a690eff918",
+    "undo.js": "705788b809c0b4b08aacefdbbda7782ca80b67ae2e7e01dcfc7cf1ccde961e6f",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
     "xylem.css": "f5fce505f60b6b00bd59f1f603d5083a7f255371577af22febfc20e4df65808d",
     "xylem.js": "30eb951082268c83423b1f27950fe683edc5f852908257e4c25b08eacce1e294"

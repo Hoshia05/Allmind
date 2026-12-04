@@ -273,3 +273,73 @@ test('invalid preset images leave files and state untouched', async (t) => {
   assert.deepEqual((await decor.view()).images, {});
   assert.equal(saves.length, 0);
 });
+
+test('global snow settings clamp to density 0..300 and size 50..300 %, with defaults for anything unusable', () => {
+  const clean = (snow) => cleanDecor({ snow }).snow;
+  assert.deepEqual(clean({ density: 999, size: 5 }), { density: 300, size: 50 });
+  assert.deepEqual(clean({ density: -4, size: 9999 }), { density: 0, size: 300 });
+  assert.deepEqual(clean({ density: '80', size: 150.4 }), { density: 80, size: 150 });
+  assert.deepEqual(clean({ density: 'lots', size: null }), { density: 120, size: 100 });
+  assert.deepEqual(clean('snowy'), { density: 120, size: 100 });
+  assert.deepEqual(clean({ density: 0 }), { density: 0, size: 100 }, 'zero density is a real choice, not a missing value');
+});
+
+test('missing global snow migrates from the densest per-set snow that was on, else the default, and then sticks', () => {
+  const set = (on, density) => ({ name: 'S' + density, items: [], snow: { on, density, region: { x: 0, y: 0, w: 1920, h: 1080 } } });
+  const old = { enabled: true, sets: { a: set(true, 40), b: set(true, 90), c: set(false, 150) } };
+  assert.deepEqual(cleanDecor(old).snow, { density: 90, size: 100 });
+  assert.deepEqual(cleanDecor({ enabled: true, sets: { c: set(false, 150) } }).snow, { density: 120, size: 100 });
+  assert.deepEqual(cleanDecor({}).snow, { density: 120, size: 100 });
+  const migrated = cleanDecor(old);
+  assert.deepEqual(cleanDecor({ ...migrated, sets: { c: set(true, 10) } }).snow, { density: 90, size: 100 }, 'once saved it is no longer derived');
+});
+
+test('per-set snow is still accepted and preserved, but the render state carries only the global settings', async (t) => {
+  const state = cleanDecor({ ...initial, sets: { main: { name: 'Main', items: [], snow: { on: true, density: 100, region: { x: 5, y: 6, w: 700, h: 300 } } } },
+    sceneMap: {}, fallback: 'main', snow: { density: 200, size: 130 } });
+  assert.deepEqual(state.sets.main.snow, { on: true, density: 100, region: { x: 5, y: 6, w: 700, h: 300 } });
+  const { decor } = fixture(t, state);
+  const snapshot = decor.snapshot();
+  assert.deepEqual(snapshot.snow, { density: 200, size: 130 });
+  assert.equal(snapshot.enabled, true);
+  assert.equal(snapshot.set.snow.on, true, 'kept for compatibility, not drawn');
+});
+
+test('setSnow validates, merges with the current values, saves, broadcasts and shows in the view', async (t) => {
+  const { decor, saves } = fixture(t, initial);
+  const events = [];
+  decor.ch.subscribe((ev, data) => events.push([ev, data]), { count: false });
+  assert.deepEqual(decor.setSnow({ density: 999, size: 20 }), { snow: { density: 300, size: 50 } });
+  assert.deepEqual(decor.setSnow({ density: 40 }), { snow: { density: 40, size: 50 } }, 'a missing field keeps its value');
+  assert.deepEqual(decor.setSnow({ size: 'x' }), { snow: { density: 40, size: 50 } }, 'an unusable field keeps its value');
+  assert.deepEqual(saves.at(-1).snow, { density: 40, size: 50 });
+  assert.deepEqual(events.at(-1)[1].snow, { density: 40, size: 50 });
+  assert.deepEqual((await decor.view()).snow, { density: 40, size: 50 });
+  assert.throws(() => decor.setSnow(null));
+});
+
+test('the snow route is registered as a PIN route and calls setSnow', async (t) => {
+  const { decor } = fixture(t, initial);
+  const routes = [];
+  registerDecorRoutes({ route: (...args) => routes.push(args) }, decor);
+  const snow = routes.find(([method, p]) => method === 'POST' && p === '/api/xylem/decor/snow');
+  assert.ok(snow, 'POST /api/xylem/decor/snow exists');
+  assert.ok(!snow[3]?.pinFree, 'it needs the PIN');
+  assert.deepEqual(snow[2]({ density: 77, size: 140 }), { snow: { density: 77, size: 140 } });
+});
+
+test('snow settings travel with a preset (export → import) and an older preset leaves them alone', async (t) => {
+  const { decor, obs } = fixture(t, initial);
+  obs.connected = true;
+  decor.setSnow({ density: 210, size: 160 });
+  const exported = decor.exportPreset();
+  assert.deepEqual(exported.snow, { density: 210, size: 160 });
+  const fresh = fixture(t).decor;
+  await fresh.importPreset(exported);
+  assert.deepEqual((await fresh.view()).snow, { density: 210, size: 160 });
+  const other = fixture(t, { ...initial, snow: { density: 33, size: 77 } }).decor;
+  await other.importPreset(preset);
+  assert.deepEqual((await other.view()).snow, { density: 33, size: 77 }, 'a preset without snow settings changes nothing');
+  await other.importPreset({ ...preset, snow: { density: 5000, size: 1 } });
+  assert.deepEqual((await other.view()).snow, { density: 300, size: 50 }, 'imported values are clamped');
+});

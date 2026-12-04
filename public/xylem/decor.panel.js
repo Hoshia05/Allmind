@@ -1,8 +1,21 @@
 // The editor uses OBS canvas coordinates even when the preview is scaled to an iPad or phone.
+import { createHistory } from './undo.js';
+
 const BASE = '/api/xylem/decor';
 const W = 1920, H = 1080;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, Math.round(v)));
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, '0')).join('');
+// Module scope: switching Xylem tabs keeps the undo steps. histSig = what the saved decor looked like when the panel was last closed;
+// a history is only valid while it still matches (another device edited otherwise).
+const hist = createHistory();
+let histSig = '';
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const canon = (v) => JSON.stringify(v ?? null, (k, val) => (val && typeof val === 'object' && !Array.isArray(val)
+  ? Object.fromEntries(Object.entries(val).filter(([key, n]) => !(key === 'frames' && Array.isArray(n) && !n.length)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  : val));
+const SNOW_FIELDS = { 'snow-density': 'density', 'snow-size': 'size' };
+const imagesOf = (s) => (s ? [s.ref, ...s.items.flatMap((i) => [i.img, ...(i.frames || [])])].filter(Boolean) : []);
+const mapsOf = (d, id) => ({ scenes: Object.keys(d.sceneMap).filter((k) => d.sceneMap[k] === id), fallback: d.fallback === id });
 const src = (image) => BASE + '/img/' + image.file;
 const rectStyle = ({ x, y, w, h }) => 'left:' + x / W * 100 + '%;top:' + y / H * 100 +
   '%;width:' + w / W * 100 + '%;height:' + h / H * 100 + '%';
@@ -15,7 +28,7 @@ const CSS = [
   '.dec-scenes,.dec-controls{display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:8px}',
   '.dec-preview{position:relative;aspect-ratio:16/9;overflow:hidden;isolation:isolate;background:#151b24;border-radius:8px;margin:10px 0}',
   '.dec-reference{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;opacity:.6;pointer-events:none}',
-  '.dec-piece,.dec-snow{position:absolute;box-sizing:border-box;touch-action:none;user-select:none;cursor:move}',
+  '.dec-piece{position:absolute;box-sizing:border-box;touch-action:none;user-select:none;cursor:move}',
   '.dec-piece{border:1px solid transparent;background:transparent;padding:0;color:inherit;min-width:0}',
   '.dec-piece.selected{border-color:#8ed9ff}',
   '.dec-art,.dec-art img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}',
@@ -23,10 +36,9 @@ const CSS = [
   '.dec-art.blink img:first-child{--first:1;--second:0}',
   '.dec-art.blink img:last-child{--first:0;--second:1}',
   '@keyframes dec-preview-blink{0%,100%{opacity:var(--first)}50%{opacity:var(--second)}}',
-  '.dec-snow{background:#8ed9ff24;border:1px dashed #8ed9ff;z-index:1001}',
   '.dec-handle{display:none;position:absolute;right:0;bottom:0;width:34px;height:34px;box-sizing:border-box;z-index:1;cursor:nwse-resize;background:#8ed9ff;border:3px solid #1b2432;border-radius:5px}',
   '.dec-piece>.dec-handle{right:auto;bottom:auto;left:max(75%,calc(100% - 12px));top:max(75%,calc(100% - 12px))}',
-  '.dec-piece.selected>.dec-handle,.dec-snow>.dec-handle{display:block}',
+  '.dec-piece.selected>.dec-handle{display:block}',
   '.dec-library{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-top:8px}',
   '.dec-thumb{min-width:0;padding:6px;border:1px solid #66718555;border-radius:8px}',
   '.dec-thumb button{width:100%;overflow-wrap:anywhere}',
@@ -39,12 +51,17 @@ export function mount(el, x) {
   const css = document.createElement('style');
   css.textContent = CSS;
   const esc = x.esc;
-  view.innerHTML = '<section class="card"><div class="row"><b>시즌 장식</b><span class="muted dec-status"></span></div></section>' +
+  view.innerHTML = '<section class="card"><div class="row"><b>시즌 장식</b>' +
+    '<button class="btn ghost sm" type="button" data-hist="undo" title="Ctrl+Z" disabled>되돌리기</button>' +
+    '<button class="btn ghost sm" type="button" data-hist="redo" title="Ctrl+Shift+Z" disabled>다시 하기</button>' +
+    '<span class="muted small dec-histmsg" role="status"></span><span class="muted dec-status"></span></div></section>' +
     '<div class="dec-content"><p class="muted">불러오는 중…</p></div>';
   el.append(css, view);
   const content = view.querySelector('.dec-content');
   const status = view.querySelector('.dec-status');
-  let doc, selected = '', selectedItem = '', showRef = true, editSnow = false;
+  let doc, selected = '', selectedItem = '', showRef = true;
+  let snowTimer = null, snowDirty = false, snowGesture = null, msgTimer = 0;
+  const msg = view.querySelector('.dec-histmsg');
   let savedStatus = x.state?.decor;
   let closed = false, busy = false, drag = null, timer = null, pending = null;
   let wire = Promise.resolve();
@@ -85,7 +102,6 @@ export function mount(el, x) {
     if (!s) return '';
     const i = item();
     const ref = currentImage(s.ref);
-    const snow = s.snow;
     const pieces = s.items.map((piece) => {
       const image = currentImage(piece.img);
       const frame = currentImage(piece.frames?.[0]);
@@ -104,8 +120,6 @@ export function mount(el, x) {
       '<label>참고 이미지 <select class="in" data-field="ref">' + options(doc.images, s.ref) + '</select></label></div>' +
       '<div class="dec-preview" aria-label="장식 미리보기">' +
       (showRef && ref ? '<img class="dec-reference" alt="" src="' + esc(src(ref)) + '">' : '') + pieces +
-      (snow.on && editSnow ? '<div class="dec-snow" data-snow style="' + rectStyle(snow.region) +
-        '"><span class="dec-handle" data-resize></span></div>' : '') +
       '</div><div class="dec-controls"><label>선택한 장식 <select class="in" data-field="selection">' +
       options(pieceOptions, selectedItem) + '</select></label>' +
       (i ? slider('rot', '회전', i.rot, -180, 180) + slider('opacity', '불투명도', i.opacity, 0, 1, 0.01) +
@@ -114,8 +128,6 @@ export function mount(el, x) {
           Object.fromEntries(Object.entries(doc.images).filter(([id]) => id !== i.img)), i.frames?.[0]) + '</select></label>' +
         slider('blinkMs', '깜빡임 간격 (ms)', i.blinkMs, 200, 5000, 10) +
         btn('raise', '앞으로') + btn('lower', '뒤로') + btn('item-delete', '장식 삭제') : '') +
-      '</div><div class="dec-controls">' + check('snow', '눈 내리기', snow.on) +
-      (snow.on ? slider('density', '눈 밀도', snow.density, 0, 150) + check('edit-snow', '눈 영역 편집', editSnow) : '') +
       '</div></section>';
   }
 
@@ -130,10 +142,14 @@ export function mount(el, x) {
       btn('image-add', '<img loading="lazy" alt="" src="' + esc(src(image)) + '">' + esc(image.name),
         'data-id="' + esc(id) + '" ' + (selected ? '' : 'disabled')) +
       btn('image-delete', '이미지 삭제', 'data-id="' + esc(id) + '" aria-label="' + esc(image.name + ' 삭제') + '"') + '</div>').join('');
+    const snow = doc.snow || { density: 120, size: 100 };
     content.innerHTML = '<fieldset class="dec-fields"' + (busy ? ' disabled' : '') + '>' +
       '<section class="card"><div class="row">' + check('enabled', '장식 켜기', doc.enabled) +
       btn('import', '프리셋 가져오기') + btn('export', '프리셋 내보내기') +
       '<input hidden type="file" data-file="import" accept=".json,application/json"></div></section>' +
+      '<section class="card dec-snowcard"><div class="row"><b>눈 내리기</b></div><div class="dec-controls">' +
+      slider('snow-density', '양', snow.density, 0, 300) + slider('snow-size', '크기 (%)', snow.size, 50, 300) +
+      '</div><div class="hint">위치·크기·장면별 표시는 배치에서</div></section>' +
       '<section class="card"><div class="row"><b>장면 연결</b>' + btn('refresh', 'OBS 장면 새로고침') +
       (doc.obs ? '' : '<span class="muted">OBS 연결을 기다리고 있어요</span>') + '</div><div class="dec-scenes">' +
       sceneMenu + '<label>연결되지 않은 장면 <select class="in" data-field="fallback">' + options(doc.sets, doc.fallback) +
@@ -156,6 +172,21 @@ export function mount(el, x) {
     wire = wire.then(() => x.post(BASE + '/item', patch));
   }
 
+  // the snow sliders are live: one POST shortly after the last input
+  function queueSnow() {
+    snowDirty = true;
+    clearTimeout(snowTimer);
+    snowTimer = setTimeout(flushSnow, 120);
+  }
+  function flushSnow() {
+    clearTimeout(snowTimer);
+    snowTimer = null;
+    if (!snowDirty) return;
+    snowDirty = false;
+    const body = { ...doc.snow };
+    wire = wire.then(() => x.post(BASE + '/snow', body));
+  }
+
   function patchItem(id, fields) {
     const i = set().items.find((record) => record.id === id);
     Object.assign(i, fields);
@@ -169,6 +200,7 @@ export function mount(el, x) {
   function mutate(fn) {
     if (busy || closed) return;
     flushPatch();
+    flushSnow();
     busy = true;
     const fields = view.querySelector('.dec-fields');
     if (fields) fields.disabled = true;
@@ -192,13 +224,20 @@ export function mount(el, x) {
     return true;
   }
 
+  // an edit that is one undo step: the set as it was is kept, and pushed once the save has succeeded
+  const snap = () => ({ kind: 'set', setId: selected, set: clone(set()), used: imagesOf(set()).filter((id) => currentImage(id)) });
+  function recorded(save) {
+    const before = snap();
+    mutate(async () => { if (await save()) hist.push(before); });
+  }
+
   function reorder(direction) {
     const items = [...set().items].sort((a, b) => a.z - b.z);
     const i = items.findIndex((piece) => piece.id === selectedItem);
     const j = i + direction;
     if (i < 0 || j < 0 || j >= items.length) return;
     [items[i], items[j]] = [items[j], items[i]];
-    mutate(() => storeSet(selected, { ...set(), items: items.map((piece, z) => ({ ...piece, z })) }));
+    recorded(() => storeSet(selected, { ...set(), items: items.map((piece, z) => ({ ...piece, z })) }));
   }
 
   const actions = {
@@ -223,8 +262,9 @@ export function mount(el, x) {
     'set-copy': () => editName('copy'),
     'set-delete': () => {
       if (!confirm('이 장식 세트를 삭제할까요?')) return;
+      const before = { ...snap(), maps: mapsOf(doc, selected) };
       mutate(async () => {
-        if ((await x.post(BASE + '/set-delete', { setId: selected })).ok) await reload();
+        if ((await x.post(BASE + '/set-delete', { setId: selected })).ok) { hist.push(before); await reload(); }
       });
     },
     'image-add': (id) => {
@@ -235,15 +275,17 @@ export function mount(el, x) {
       const w = clamp(image.w * scale, 8, W), h = clamp(image.h * scale, 8, H);
       const piece = { id: newId(), img: id, x: (W - w) / 2, y: (H - h) / 2, w, h,
         z: Math.min(999, 1 + Math.max(9, ...set().items.map((i) => i.z))) };
-      mutate(async () => {
-        if (await storeSet(selected, { ...set(), items: [...set().items, piece] })) selectedItem = piece.id;
+      recorded(async () => {
+        if (!(await storeSet(selected, { ...set(), items: [...set().items, piece] }))) return false;
+        selectedItem = piece.id;
+        return true;
       });
     },
     'image-delete': (id) => {
       if (!confirm('이미지와 이 이미지를 사용하는 장식을 삭제할까요?')) return;
-      mutate(async () => { if ((await x.post(BASE + '/image-delete', { id })).ok) await reload(); });
+      mutate(async () => { if ((await x.post(BASE + '/image-delete', { id })).ok) { hist.clear(); await reload(); } });
     },
-    'item-delete': () => mutate(() => storeSet(selected, { ...set(), items: set().items.filter((i) => i.id !== selectedItem) })),
+    'item-delete': () => recorded(() => storeSet(selected, { ...set(), items: set().items.filter((i) => i.id !== selectedItem) })),
     raise: () => reorder(1),
     lower: () => reorder(-1),
   };
@@ -254,15 +296,18 @@ export function mount(el, x) {
     const name = prompt('장식 세트 이름을 적어 주세요', initial)?.trim().slice(0, 32);
     if (!name) return;
     const id = mode === 'rename' ? selected : newId();
+    const before = mode === 'rename' ? snap() : null;
     mutate(async () => {
       if (await storeSet(id, { ...(mode === 'add' ? {} : old), name })) {
-        selected = id;
-        selectedItem = '';
+        if (before) hist.push(before);
+        else { selected = id; selectedItem = ''; }
       }
     });
   }
 
   view.addEventListener('click', (event) => {
+    const h = event.target.closest('[data-hist]');
+    if (h) { step(h.dataset.hist); return; }
     const button = event.target.closest('[data-action]');
     if (button && !busy && !drag) actions[button.dataset.action]?.(button.dataset.id);
     const piece = event.target.closest('[data-piece]');
@@ -275,6 +320,12 @@ export function mount(el, x) {
 
   view.addEventListener('input', ({ target }) => {
     if (target.type === 'range') target.nextElementSibling.value = target.value;
+    const k = SNOW_FIELDS[target.dataset.field];
+    if (k && doc && !busy) {
+      snowGesture ||= { ...doc.snow };
+      doc.snow = { ...doc.snow, [k]: Number(target.value) };
+      queueSnow();
+    }
   });
 
   const itemFields = { rot: Number, opacity: Number, blinkMs: Number, flip: (_, input) => input.checked };
@@ -282,6 +333,13 @@ export function mount(el, x) {
     if (busy || drag) return;
     const field = target.dataset.field;
     const value = target.value;
+    if (SNOW_FIELDS[field]) {
+      const g = snowGesture;
+      snowGesture = null;
+      flushSnow();
+      if (g && (g.density !== doc.snow.density || g.size !== doc.snow.size)) hist.push({ kind: 'snow', snow: g });
+      return;
+    }
     if (target.dataset.file) {
       const files = Array.from(target.files);
       target.value = '';
@@ -308,7 +366,7 @@ export function mount(el, x) {
       });
     } else if (field === 'set' || field === 'selection') {
       flushPatch();
-      if (field === 'set') { selected = value; selectedItem = ''; editSnow = false; }
+      if (field === 'set') { selected = value; selectedItem = ''; }
       else selectedItem = value;
       render();
     } else if (field === 'map' || field === 'fallback') {
@@ -322,16 +380,14 @@ export function mount(el, x) {
         const r = await x.post(BASE + '/map', { sceneMap, fallback });
         if (r.ok) Object.assign(doc, { sceneMap: r.sceneMap, fallback: r.fallback });
       });
-    } else if (field === 'show-ref' || field === 'edit-snow') {
-      if (field === 'show-ref') showRef = target.checked;
-      else editSnow = target.checked;
+    } else if (field === 'show-ref') {
+      showRef = target.checked;
       render();
-    } else if (field === 'ref' || field === 'snow' || field === 'density') {
+    } else if (field === 'ref') {
       const s = set();
-      const next = field === 'ref' ? { ref: value || null } :
-        { snow: { ...s.snow, ...(field === 'snow' ? { on: target.checked } : { density: Number(value) }) } };
-      mutate(() => storeSet(selected, { ...s, ...next }));
+      recorded(() => storeSet(selected, { ...s, ref: value || null }));
     } else if (item() && (Object.hasOwn(itemFields, field) || field === 'frame')) {
+      hist.push(snap());
       patchItem(selectedItem, field === 'frame' ? { frames: value ? [value] : [] } : { [field]: itemFields[field](value, target) });
       if (field === 'frame') { render(); return; }
       const art = view.querySelector('.dec-piece.selected .dec-art');
@@ -344,63 +400,56 @@ export function mount(el, x) {
   });
 
   view.addEventListener('pointerdown', (event) => {
-    const node = event.target.closest('[data-piece],[data-snow]');
+    const node = event.target.closest('[data-piece]');
     if (!node || busy || drag || !event.isPrimary || event.button !== 0) return;
     // Safari can invalidate the pointer before capture. Only start a drag once capture succeeds.
     try { node.setPointerCapture(event.pointerId); } catch { return; }
     const frame = node.parentElement;
     const rect = frame.getBoundingClientRect();
-    const snow = node.hasAttribute('data-snow');
-    if (!snow) {
-      selectedItem = node.dataset.piece;
-      frame.querySelector('.selected')?.classList.remove('selected');
-      node.classList.add('selected');
-    }
-    const box = snow ? set().snow.region : item();
-    drag = { node, snow, pointer: event.pointerId, initial: { x: box.x, y: box.y, w: box.w, h: box.h },
+    selectedItem = node.dataset.piece;
+    frame.querySelector('.selected')?.classList.remove('selected');
+    node.classList.add('selected');
+    const box = item();
+    drag = { node, pointer: event.pointerId, initial: { x: box.x, y: box.y, w: box.w, h: box.h },
       startX: event.clientX, startY: event.clientY, scaleX: W / rect.width, scaleY: H / rect.height,
-      resize: event.target.hasAttribute('data-resize'), next: null };
+      resize: event.target.hasAttribute('data-resize'), next: null, snap: snap() };
     event.preventDefault();
   });
 
   view.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.pointer) return;
-    const { initial, resize, snow } = drag;
+    const { initial, resize } = drag;
     const dx = (event.clientX - drag.startX) * drag.scaleX;
     const dy = (event.clientY - drag.startY) * drag.scaleY;
     if (!drag.next && !dx && !dy) return;
     const { x, y, w, h } = initial;
     let next;
     if (resize) {
-      const maxW = snow ? W - x : W, maxH = snow ? H - y : H;
       if (event.shiftKey) {
         const ratio = Math.abs(dx / w) >= Math.abs(dy / h) ? 1 + dx / w : 1 + dy / h;
-        const fit = Math.max(Math.max(8 / w, 8 / h), Math.min(ratio, maxW / w, maxH / h));
+        const fit = Math.max(Math.max(8 / w, 8 / h), Math.min(ratio, W / w, H / h));
         next = { x, y, w: Math.round(w * fit), h: Math.round(h * fit) };
       } else {
-        next = { x, y, w: clamp(w + dx, 8, maxW), h: clamp(h + dy, 8, maxH) };
+        next = { x, y, w: clamp(w + dx, 8, W), h: clamp(h + dy, 8, H) };
       }
     } else {
-      next = { x: clamp(x + dx, snow ? 0 : -W, snow ? W - w : W), y: clamp(y + dy, snow ? 0 : -H, snow ? H - h : H), w, h };
+      next = { x: clamp(x + dx, -W, W), y: clamp(y + dy, -H, H), w, h };
     }
     drag.next = next;
     for (const [prop, size] of [['left', next.x / W], ['top', next.y / H], ['width', next.w / W], ['height', next.h / H]]) {
       drag.node.style[prop] = size * 100 + '%';
     }
-    if (!snow) patchItem(selectedItem, next);
+    patchItem(selectedItem, next);
   });
 
   function finish(event) {
     if (!drag || event.pointerId !== drag.pointer) return;
-    const { snow, next } = drag;
+    const { next, snap: before } = drag;
     drag = null;
-    if (snow && next) {
-      mutate(() => storeSet(selected, { ...set(), snow: { ...set().snow, region: next } }));
-    } else {
-      flushPatch();
-      render();
-      refreshObs();
-    }
+    if (next) hist.push(before);
+    flushPatch();
+    render();
+    refreshObs();
   }
   view.addEventListener('pointerup', finish);
   view.addEventListener('pointercancel', finish);
@@ -412,15 +461,109 @@ export function mount(el, x) {
     if (doc.obs !== obs || (scene && !doc.scenes.includes(scene) && doc.scene !== scene)) mutate(reload);
   }
 
+  // ---------- undo / redo ----------
+  const syncHist = () => {
+    view.querySelector('[data-hist="undo"]').disabled = !hist.canUndo;
+    view.querySelector('[data-hist="redo"]').disabled = !hist.canRedo;
+  };
+  const offHist = hist.on(syncHist);
+  const say = (t) => {
+    msg.textContent = t;
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { msg.textContent = ''; }, 2500);
+  };
+
+  // Brings one entry back and returns the entry for the opposite stack, 'skip' (its images are gone), 'stale' (the server copy is
+  // not what we last saw: nothing is written) or null (the save was refused).
+  async function restore(e) {
+    if (e.kind === 'snow') {
+      const cur = { kind: 'snow', snow: { ...doc.snow } };
+      const r = await x.post(BASE + '/snow', e.snow);
+      if (!r.ok) return null;
+      doc.snow = r.snow;
+      return cur;
+    }
+    const fresh = await request('');
+    if (!fresh) return null;
+    const now = Object.hasOwn(fresh.sets, e.setId) ? fresh.sets[e.setId] : null;
+    const mine = Object.hasOwn(doc.sets, e.setId) ? doc.sets[e.setId] : null;
+    if (canon(now) !== canon(mine)) {
+      doc = fresh;
+      hist.clear();
+      x.toast('다른 곳에서 장식이 바뀌어서 되돌릴 수 없어요', true);
+      return 'stale';
+    }
+    if ((e.used || []).some((id) => !Object.hasOwn(fresh.images, id))) {
+      x.toast('이미지가 없어서 되돌릴 수 없어요', true);
+      return 'skip';
+    }
+    const cur = { kind: 'set', setId: e.setId, set: now && clone(now), used: imagesOf(now).filter((id) => Object.hasOwn(fresh.images, id)),
+      ...(e.set === null ? { maps: mapsOf(fresh, e.setId) } : {}) };
+    if (e.set) {
+      if (!(await storeSet(e.setId, e.set))) return null;
+      selected = e.setId;
+      if (e.maps) { // a deleted set comes back with the scene connections it had, unless those scenes were connected elsewhere since
+        const sceneMap = { ...fresh.sceneMap };
+        let touched = false;
+        for (const scene of e.maps.scenes) {
+          if (Object.hasOwn(sceneMap, scene)) continue;
+          Object.defineProperty(sceneMap, scene, { value: e.setId, enumerable: true, configurable: true, writable: true });
+          touched = true;
+        }
+        const fallback = e.maps.fallback && !fresh.fallback ? e.setId : fresh.fallback;
+        if (touched || fallback !== fresh.fallback) {
+          const r = await x.post(BASE + '/map', { sceneMap, fallback });
+          if (r.ok) Object.assign(doc, { sceneMap: r.sceneMap, fallback: r.fallback });
+        }
+      }
+    } else {
+      if (!(await x.post(BASE + '/set-delete', { setId: e.setId })).ok) return null;
+      await reload();
+    }
+    return cur;
+  }
+
+  // mutate() first sends the queued item patch, so the snapshot always lands after it
+  function step(dir) {
+    if (busy || drag || closed || !hist.peek(dir)) return;
+    mutate(async () => {
+      const e = hist.peek(dir);
+      let out = null;
+      try { out = e && await restore(e); } catch (error) { hist.clear(); throw error; }
+      if (out === 'skip') hist.drop(dir);
+      else if (out === 'stale') return;
+      else if (out) { hist[dir](out); say(dir === 'undo' ? '되돌렸어요' : '다시 했어요'); }
+      else hist.clear();
+    });
+  }
+  // Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo; selects and text fields keep the browser's own undo
+  const onKey = (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    const k = ev.key.toLowerCase();
+    const dir = k === 'z' ? (ev.shiftKey ? 'redo' : 'undo') : k === 'y' && ev.ctrlKey ? 'redo' : null;
+    if (!dir || ev.target?.closest?.('input:not([type=checkbox]):not([type=range]), textarea, select, [contenteditable]')) return;
+    if (hist.peek(dir)) { ev.preventDefault(); step(dir); }
+  };
+  document.addEventListener('keydown', onKey);
+  syncHist();
+
   const stop = x.onState((s) => {
     savedStatus = s.decor;
     updateStatus();
     refreshObs();
   });
-  mutate(reload);
+  mutate(async () => {
+    await reload();
+    if (doc && canon({ sets: doc.sets, snow: doc.snow }) !== histSig) hist.clear();
+  });
   return () => {
     closed = true;
     flushPatch();
+    flushSnow();
+    if (doc) histSig = canon({ sets: doc.sets, snow: doc.snow });
+    clearTimeout(msgTimer);
+    document.removeEventListener('keydown', onKey);
+    offHist();
     stop();
   };
 }

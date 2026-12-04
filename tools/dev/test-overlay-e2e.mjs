@@ -699,24 +699,22 @@ test('seasonal decor switches on mock OBS events, replays, and stops all work wh
     assert.equal(await img.count(), 1, 'editor reference is absent');
     assert.equal(await page.evaluate(() => window.decorPending()), 0, 'static art costs no timers');
     scene('BRB');
-    await layer.locator('canvas').waitFor();
     await page.waitForFunction(() => document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelectorAll('img').length === 2);
     const replay = await readSseOnce('/api/xylem/overlay/events?only=decor', (e) => e.data?.topic === 'decor');
     assert.equal(replay.data.data.scene, 'BRB');
     assert.equal(replay.data.data.set.items.length, 2);
-    assert.ok(await page.evaluate(() => window.decorPending()) > 0, 'snow is animating');
+    assert.equal(await layer.locator('canvas').count(), 0, 'a set whose old per-set snow is on draws no snow: the snow layer owns it');
+    assert.equal(await page.evaluate(() => window.decorPending()), 0, 'the decor layer starts no loop or timer for it');
     scene('Main');
-    await layer.locator('canvas').waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(() => window.decorPending()), 0, 'switching to a dry set stops the snow loop');
+    await page.waitForFunction(() => document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelectorAll('img').length === 1);
     scene('BRB');
-    await layer.locator('canvas').waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelectorAll('img').length === 2);
     assert.ok((await post(base + '/enabled', { on: false })).ok);
-    await layer.locator('canvas').waitFor({ state: 'detached' });
-    assert.equal(await img.count(), 0);
+    await page.waitForFunction(() => !document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelector('img'));
     assert.equal(await layer.evaluate((el) => el.shadowRoot.childElementCount), 0);
     assert.equal(await page.evaluate(() => window.decorPending()), 0);
     assert.ok((await post(base + '/enabled', { on: true })).ok);
-    await layer.locator('canvas').waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-layer-id="decor"]').shadowRoot.querySelectorAll('img').length === 2);
     await post('/api/xylem/overlay/layer', { id: 'decor', patch: { visible: false } });
     await layer.waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => window.decorPending()), 0);
@@ -734,11 +732,80 @@ test('seasonal decor switches on mock OBS events, replays, and stops all work wh
   }
 });
 
+test('snow layer: canvas sized to its rect, live settings, and no timers once decor is off, the layer hidden or density 0', async () => {
+  const base = '/api/xylem/decor';
+  const panel = (await api('GET', base)).json;
+  assert.ok(panel?.ok && panel.snow, 'the decor API carries the global snow settings');
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const errors = [];
+  attachErrorListeners(page, errors);
+  await page.addInitScript(() => {
+    const pending = new Set();
+    for (const [start, stop, once] of [['requestAnimationFrame', 'cancelAnimationFrame', true],
+      ['setTimeout', 'clearTimeout', true], ['setInterval', 'clearInterval', false]]) {
+      const begin = window[start].bind(window), end = window[stop].bind(window);
+      window[start] = (fn, ...args) => {
+        const id = begin((...values) => { if (once) pending.delete(start + id); fn(...values); }, ...args);
+        pending.add(start + id);
+        return id;
+      };
+      window[stop] = (id) => { pending.delete(start + id); end(id); };
+    }
+    window.snowPending = () => pending.size;
+  });
+  const idle = async (msg) => assert.equal(await page.evaluate(() => window.snowPending()), 0, msg);
+  try {
+    assert.ok((await post(base + '/enabled', { on: false })).ok);
+    assert.ok((await post(base + '/snow', { density: 40, size: 100 })).ok);
+    await post('/api/xylem/overlay/reset', {});
+    await page.goto(BASE + '/overlay?only=snow');
+    const layer = page.locator('[data-layer-id="snow"]');
+    await layer.waitFor({ state: 'attached' });
+    assert.equal(await layer.locator('canvas').count(), 0, 'nothing while 장식 켜기 is off');
+    await idle('no loop while decor is off');
+    assert.ok((await post(base + '/enabled', { on: true })).ok);
+    const canvas = layer.locator('canvas');
+    await canvas.waitFor();
+    assert.deepEqual(await canvas.evaluate((c) => [c.width, c.height]), [1920, 1080], 'filled the default full-canvas rect');
+    assert.ok(await page.evaluate(() => window.snowPending()) > 0, 'snow is animating');
+    // the layer's rectangle is placed in 배치 like any layer
+    assert.ok((await post('/api/xylem/overlay/layer', { id: 'snow', patch: { x: 100, y: 50, w: 960, h: 540 } })).ok);
+    await page.waitForFunction(() => { const c = document.querySelector('[data-layer-id="snow"]').shadowRoot.querySelector('canvas'); return c && c.width === 960 && c.height === 540; });
+    // live settings: the new density replaces the old flakes without a second loop
+    assert.ok((await post(base + '/snow', { density: 250, size: 200 })).ok);
+    await sleep(300);
+    assert.equal(await layer.locator('canvas').count(), 1);
+    assert.ok((await page.evaluate(() => window.snowPending())) <= 2, 'one loop, not one per update');
+    assert.ok((await post(base + '/snow', { density: 0 })).ok);
+    await canvas.waitFor({ state: 'detached' });
+    await idle('density 0 stops the loop');
+    assert.ok((await post(base + '/snow', { density: 40 })).ok);
+    await canvas.waitFor();
+    assert.ok((await post(base + '/enabled', { on: false })).ok);
+    await canvas.waitFor({ state: 'detached' });
+    await idle('decor off stops the loop');
+    assert.ok((await post(base + '/enabled', { on: true })).ok);
+    await canvas.waitFor();
+    assert.ok((await post('/api/xylem/overlay/layer', { id: 'snow', patch: { visible: false } })).ok);
+    await layer.waitFor({ state: 'detached' });
+    await idle('a hidden layer runs nothing');
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    await post(base + '/snow', panel.snow);
+    await post(base + '/enabled', { on: panel.enabled });
+    await post('/api/xylem/overlay/reset', {});
+    await sleep(300);
+  }
+});
+
 test('seasonal decor editor uploads from the browser, saves touch drags, and exchanges presets', async () => {
   const base = '/api/xylem/decor';
   const getDecor = async () => (await api('GET', base)).json;
   const before = await getDecor();
   const token = Date.now().toString(36);
+  const priorSnow = before.snow;
   const setName = 'Editor ' + token, first = token + '-tree.png', second = token + '-lights.png';
   const ctx = await browser.newContext({ viewport: { width: 834, height: 1024 }, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
@@ -792,18 +859,15 @@ test('seasonal decor editor uploads from the browser, saves touch drags, and exc
     assert.equal(set.ref, set.items[0].img);
     assert.equal(set.items[0].frames.length, 1);
 
-    await page.locator('[data-field="snow"]').check();
-    await page.locator('[data-field="edit-snow"]').check();
-    const handle = page.locator('.dec-snow [data-resize]');
-    await handle.scrollIntoViewIfNeeded();
-    const box = await handle.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x - 45, box.y - 35, { steps: 3 });
-    const snowSaved = page.waitForResponse((r) => r.url() === BASE + base + '/set' && r.ok());
-    await page.mouse.up();
+    assert.equal(await page.locator('[data-field="snow"], [data-field="edit-snow"], .dec-snow').count(), 0, 'no per-set snow controls');
+    const snowSaved = page.waitForResponse((r) => r.url() === BASE + base + '/snow' && r.ok());
+    await page.locator('[data-field="snow-density"]').evaluate((el) => {
+      el.value = '77'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     await snowSaved;
-    assert.ok((await getDecor()).sets[setId].snow.region.w < 1920);
+    assert.equal((await getDecor()).snow.density, 77);
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(async () => (await (await fetch('/api/xylem/decor')).json()).snow.density !== 77);
 
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: '프리셋 내보내기' }).tap();
@@ -826,6 +890,7 @@ test('seasonal decor editor uploads from the browser, saves touch drags, and exc
     const current = await getDecor();
     for (const id of Object.keys(current.sets)) if (!Object.hasOwn(before.sets, id)) await post(base + '/set-delete', { setId: id });
     for (const id of Object.keys(current.images)) if (!Object.hasOwn(before.images, id)) await post(base + '/image-delete', { id });
+    await post(base + '/snow', priorSnow);
     await sleep(300); // leave a clean fixture for the next run
   }
 });
@@ -843,6 +908,7 @@ async function decorEditorFixture(t) {
     sets: { small: { name: 'Small', ref: null, items: [
       { id: 'one', img: 'picture', x: 650, y: 300, w: 64, h: 64, z: 1, rot: 0, flip: false, opacity: 1, blinkMs: 700 },
     ], snow: { on: false, density: 60, region: { x: 0, y: 0, w: 1920, h: 1080 } } } },
+    snow: { density: 120, size: 100 },
   };
   const fixturePath = BASE + '/__decor-panel-test';
   await page.route(fixturePath, (route) => route.fulfill({
@@ -876,8 +942,8 @@ test('decor review: stale pointer capture leaves the editor usable', async (t) =
   // Synthetic pointer ids aren't active, matching a pointer that Safari invalidated before capture.
   await piece.dispatchEvent('pointerdown', { pointerId: 42, pointerType: 'touch', isPrimary: true, button: 0 });
   assert.deepEqual(errors, []);
-  await page.locator('[data-field="snow"]').check();
-  await page.locator('[data-field="edit-snow"]').waitFor({ timeout: 3000 });
+  await page.locator('[data-field="selection"]').selectOption('one');
+  await page.locator('[data-field="rot"]').waitFor({ timeout: 3000 });
   assert.deepEqual(errors, []);
 });
 

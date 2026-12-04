@@ -1,0 +1,42 @@
+// Undo / redo history shared by the 배치 and 시즌 장식 editors. Entries are opaque snapshots of the state BEFORE a change;
+// undo(current) / redo(current) hand back the entry to restore and keep `current` (the state being left) on the opposite stack.
+// Pushes with the same key within `coalesceMs` of the previous push are one entry (arrow-key nudges), keeping the oldest snapshot.
+export function createHistory({ limit = 50, coalesceMs = 600, now = () => Date.now() } = {}) {
+  let past = [], future = [], lastKey = null, lastAt = 0;
+  const listeners = new Set();
+  const changed = () => { for (const fn of [...listeners]) fn(); };
+  return {
+    get canUndo() { return past.length > 0; },
+    get canRedo() { return future.length > 0; },
+    peek: (dir) => (dir === 'redo' ? future : past).at(-1) ?? null,
+    push(entry, key = null) {
+      const t = now();
+      const merge = key != null && key === lastKey && t - lastAt < coalesceMs && past.length > 0;
+      lastKey = key; lastAt = t;
+      if (merge) return;
+      past.push(entry);
+      if (past.length > limit) past = past.slice(-limit);
+      future = [];
+      changed();
+    },
+    undo(current) {
+      const e = past.pop();
+      if (e === undefined) return null;
+      future.push(current);
+      lastKey = null;
+      changed();
+      return e;
+    },
+    redo(current) {
+      const e = future.pop();
+      if (e === undefined) return null;
+      past.push(current);
+      lastKey = null;
+      changed();
+      return e;
+    },
+    drop(dir) { (dir === 'redo' ? future : past).pop(); lastKey = null; changed(); },
+    clear() { past = []; future = []; lastKey = null; changed(); },
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+}

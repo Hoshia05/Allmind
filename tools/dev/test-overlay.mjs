@@ -345,19 +345,38 @@ test('dogfight cleanMode clamps the overlay options and keeps the old fields', (
 test('the real pack manifest declares valid layers for every overlay feature', () => {
   const m = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));
   const layers = defaultLayoutFromManifest(m).profiles.default.layers;
-  assert.deepEqual(layers.map((l) => l.id).sort(), ['christmas-tree', 'decor', 'dogfight', 'draw', 'pets', 'roulette', 'roulette-board']);
+  assert.deepEqual(layers.map((l) => l.id).sort(), ['christmas-tree', 'decor', 'dogfight', 'draw', 'pets', 'roulette', 'roulette-board', 'snow']);
   const vis = Object.fromEntries(layers.map((l) => [l.id, l.visible]));
-  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, decor: true, 'christmas-tree': false });
+  assert.deepEqual(vis, { dogfight: false, pets: false, roulette: true, 'roulette-board': true, draw: true, decor: true, 'christmas-tree': false, snow: true });
   const decor = layers.find((l) => l.id === 'decor');
   assert.deepEqual([decor.x, decor.y, decor.w, decor.h, decor.z, decor.fit], [0, 0, 1920, 1080, 5, 'stretch']);
   const tree = layers.find((l) => l.id === 'christmas-tree');
   assert.deepEqual([tree.w, tree.h, tree.z, tree.fit], [420, 600, 8, 'contain']);
   assert.ok(tree.z > decor.z && tree.z < layers.find((l) => l.id === 'dogfight').z);
+  const snow = layers.find((l) => l.id === 'snow');
+  assert.deepEqual([snow.type, snow.label, snow.x, snow.y, snow.w, snow.h, snow.fit], ['snow', '눈 내리기', 0, 0, 1920, 1080, 'stretch']);
+  assert.ok(layers.filter((l) => l.id !== 'snow').every((l) => l.z < snow.z), 'snow is in front of every other default layer');
   for (const mod of m.modules) for (const def of mod.layers || []) {
     assert.ok(m.files[def.script], `${def.script} is listed in files`);
     assert.ok(fs.existsSync(new URL(`../../public/xylem/${def.script}`, import.meta.url)), `${def.script} exists`);
   }
   assert.ok(m.files['overlay.html'] && m.files['overlay.js']);
+});
+
+test('a layout saved before the snow layer existed gets it in every profile, with the user’s coordinates untouched', () => {
+  const m = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));
+  const old = { ...m, modules: m.modules.map((mod) => ({ ...mod, layers: (mod.layers || []).filter((l) => l.type !== 'snow') })) };
+  const saved = defaultLayoutFromManifest(old);
+  assert.ok(!saved.profiles.default.layers.some((l) => l.id === 'snow'));
+  saved.profiles.default.layers.find((l) => l.id === 'decor').x = 33;
+  saved.profiles['scene-chat'] = { name: '채팅화면', layers: JSON.parse(JSON.stringify(saved.profiles.default.layers)) };
+  saved.sceneMap = { 채팅화면: 'scene-chat' };
+  const r = cleanLayout(JSON.parse(JSON.stringify(saved)), m);
+  for (const id of ['default', 'scene-chat']) {
+    const snow = r.profiles[id].layers.find((l) => l.id === 'snow');
+    assert.deepEqual([snow.visible, snow.x, snow.y, snow.w, snow.h, snow.z], [true, 0, 0, 1920, 1080, 70], id);
+    assert.equal(r.profiles[id].layers.find((l) => l.id === 'decor').x, 33, id);
+  }
 });
 
 // ---------- roulette sound settings (shared by /roulette and the unified layer) ----------
