@@ -816,3 +816,29 @@ test('after the panel is unmounted the key listener is gone', async () => {
   await ctrl('Control+z');
   assert.equal(posts('layout').length, n);
 });
+
+test('a drag that spans a refused save does not push its pre-clear snapshot at pointerup', async () => {
+  await placeLayer(CHAT, T1, { x: 100, y: 100, w: 400, h: 200, rotation: 0 });
+  await pick(T1);
+  const [sx, sy] = await center('#lyFrame');
+  await dragFrame(160, 90, { steps: 8, hold: async () => { M.failNext = '저장 실패'; await page.mouse.move(sx + 40, sy + 40); await settle(500); } });
+  await settle(400);
+  assert.deepEqual(await hist(), [false, false]);
+  const n = posts('layout').length;
+  await ctrl('Control+z');
+  assert.equal(posts('layout').length, n, 'nothing to undo');
+});
+
+test('an arrow-nudge window that spans a clear starts a fresh entry', async () => {
+  await placeLayer(CHAT, T1, { x: 100, y: 100, w: 400, h: 200 });
+  await pick(T1);
+  await page.keyboard.press('ArrowRight');
+  M.failNext = '저장 실패'; await page.keyboard.press('ArrowRight'); await settle(400);   // refused: history cleared, state reloaded
+  assert.deepEqual(await hist(), [false, false]);
+  const x = layerOf(CHAT, T1).x;
+  await page.keyboard.press('ArrowDown'); await settle(50);
+  assert.deepEqual(await hist(), [true, false]);
+  await ctrl('Control+z');
+  assert.equal(layerOf(CHAT, T1).x, x, 'undo goes back to the state after the clear, not to the one before it');
+  assert.deepEqual(await hist(), [false, true]);
+});

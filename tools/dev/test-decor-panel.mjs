@@ -444,3 +444,44 @@ test('review sequence (set): a foreign edit followed by our own live item patch 
   assert.equal(posts('set').length, n);
   assert.equal(itemOf('two').x, 1500);
 });
+
+test('review: a foreign edit during a drag clears the history and the drag does not bring its pre-gap snapshot back', async () => {
+  const b = await page.locator('[data-piece="one"]').boundingBox();
+  await page.mouse.move(b.x + 4, b.y + 4);
+  await page.mouse.down();
+  foreign((d) => { d.sets.small.items.find((i) => i.id === 'two').x = 1500; });
+  await page.mouse.move(b.x + 55, b.y + 20);
+  await settle(300);                                   // our /item patch lands with a gap: history cleared, state reloaded
+  await page.mouse.up();
+  await settle(300);
+  assert.deepEqual(await hist(), [false, false]);
+  const n = posts('set').length;
+  await ctrl('Control+z');
+  assert.equal(posts('set').length, n, 'no undo write');
+  assert.equal(itemOf('two').x, 1500, 'the foreign edit is intact');
+});
+
+test('a snow slider gesture that spans a gap does not push its old value at change', async () => {
+  await page.locator('[data-field="snow-density"]').evaluate((el) => { el.value = '200'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  foreign((d) => { d.snow = { density: 5, size: 100 }; });   // before our debounced POST goes out
+  await settle(400);                                          // the POST lands with a gap
+  await page.locator('[data-field="snow-density"]').evaluate((el) => { el.dispatchEvent(new Event('change', { bubbles: true })); });
+  await settle(100);
+  assert.deepEqual(await hist(), [false, false]);
+  const n = posts('snow').length;
+  await ctrl('Control+z');
+  assert.equal(posts('snow').length, n);
+});
+
+test('a refused write during a drag also keeps the drag out of the history', async () => {
+  const b = await page.locator('[data-piece="one"]').boundingBox();
+  await page.mouse.move(b.x + 4, b.y + 4);
+  await page.mouse.down();
+  M.failItem = true;
+  await page.mouse.move(b.x + 55, b.y + 20);
+  await settle(300);
+  M.failItem = false;
+  await page.mouse.up();
+  await settle(300);
+  assert.deepEqual(await hist(), [false, false]);
+});

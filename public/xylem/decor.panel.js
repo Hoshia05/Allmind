@@ -265,8 +265,8 @@ export function mount(el, x) {
   // an edit that is one undo step: the set as it was is kept, and pushed once the save has succeeded
   const snap = () => ({ kind: 'set', setId: selected, set: clone(set()) });
   function recorded(save) {
-    const before = snap();
-    mutate(async () => { if (await save()) hist.push(before); });
+    const before = snap(), gen = hist.generation;
+    mutate(async () => { if (await save()) hist.push(before, null, gen); });
   }
 
   function reorder(direction) {
@@ -300,9 +300,9 @@ export function mount(el, x) {
     'set-copy': () => editName('copy'),
     'set-delete': () => {
       if (!confirm('이 장식 세트를 삭제할까요?')) return;
-      const before = { ...snap(), maps: mapsOf(doc, selected) };
+      const before = { ...snap(), maps: mapsOf(doc, selected) }, gen = hist.generation;
       mutate(async () => {
-        if ((await post(BASE + '/set-delete', { setId: selected })).ok) { hist.push(before); await reload(); }
+        if ((await post(BASE + '/set-delete', { setId: selected })).ok) { hist.push(before, null, gen); await reload(); }
       });
     },
     'image-add': (id) => {
@@ -334,10 +334,10 @@ export function mount(el, x) {
     const name = prompt('장식 세트 이름을 적어 주세요', initial)?.trim().slice(0, 32);
     if (!name) return;
     const id = mode === 'rename' ? selected : newId();
-    const before = mode === 'rename' ? snap() : null;
+    const before = mode === 'rename' ? snap() : null, gen = hist.generation;
     mutate(async () => {
       if (await storeSet(id, { ...(mode === 'add' ? {} : old), name })) {
-        if (before) hist.push(before);
+        if (before) hist.push(before, null, gen);
         else { selected = id; selectedItem = ''; }
       }
     });
@@ -360,7 +360,7 @@ export function mount(el, x) {
     if (target.type === 'range') target.nextElementSibling.value = target.value;
     const k = SNOW_FIELDS[target.dataset.field];
     if (k && doc && !busy) {
-      snowGesture ||= { ...doc.snow };
+      snowGesture ||= { snow: { ...doc.snow }, gen: hist.generation };
       doc.snow = { ...doc.snow, [k]: Number(target.value) };
       queueSnow();
     }
@@ -375,7 +375,7 @@ export function mount(el, x) {
       const g = snowGesture;
       snowGesture = null;
       flushSnow();
-      if (g && (g.density !== doc.snow.density || g.size !== doc.snow.size)) hist.push({ kind: 'snow', snow: g });
+      if (g && (g.snow.density !== doc.snow.density || g.snow.size !== doc.snow.size)) hist.push({ kind: 'snow', snow: g.snow }, null, g.gen);
       return;
     }
     if (target.dataset.file) {
@@ -450,7 +450,7 @@ export function mount(el, x) {
     const box = item();
     drag = { node, pointer: event.pointerId, initial: { x: box.x, y: box.y, w: box.w, h: box.h },
       startX: event.clientX, startY: event.clientY, scaleX: W / rect.width, scaleY: H / rect.height,
-      resize: event.target.hasAttribute('data-resize'), next: null, snap: snap() };
+      resize: event.target.hasAttribute('data-resize'), next: null, snap: snap(), gen: hist.generation };
     event.preventDefault();
   });
 
@@ -484,11 +484,11 @@ export function mount(el, x) {
   // on their way cannot leave it elsewhere. No undo step.
   function finish(event) {
     if (!drag || event.pointerId !== drag.pointer) return;
-    const { next, snap: before, initial } = drag;
+    const { next, snap: before, initial, gen } = drag;
     const cancelled = event.type === 'pointercancel';
     drag = null;
     if (cancelled) { if (next) patchItem(selectedItem, initial); }
-    else if (next) hist.push(before);
+    else if (next) hist.push(before, null, gen);
     flushPatch();
     render();
     refreshObs();

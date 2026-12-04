@@ -346,7 +346,7 @@ export function mount(el, x) {
     if (id !== sel) { sel = id; syncBoxes(); buildList(); buildInspector(); }
     if (l.locked || readonly() || stepping) return;
     try { canvas.setPointerCapture(ev.pointerId); } catch {}
-    drag = { pid: effId(), id, mode: rot ? 'rotate' : hnd ? hnd.dataset.h : 'move', pointerId: ev.pointerId, px: ev.clientX, py: ev.clientY, o: { x: l.x, y: l.y, w: l.w, h: l.h, rotation: l.rotation || 0 }, ratio: l.w / l.h, snap: { pid: effId(), layers: clone(layers()) } };
+    drag = { pid: effId(), id, mode: rot ? 'rotate' : hnd ? hnd.dataset.h : 'move', pointerId: ev.pointerId, px: ev.clientX, py: ev.clientY, o: { x: l.x, y: l.y, w: l.w, h: l.h, rotation: l.rotation || 0 }, ratio: l.w / l.h, snap: { pid: effId(), layers: clone(layers()) }, gen: hist.generation };
     ev.preventDefault();
   });
   canvas.addEventListener('pointermove', (ev) => {
@@ -422,7 +422,7 @@ export function mount(el, x) {
     drag = null;
     drawSnap(null, null);
     const l = layerIn(d.pid, d.id);
-    if (commit && l && ['x', 'y', 'w', 'h', 'rotation'].some((k) => (l[k] || 0) !== (d.o[k] || 0))) hist.push(d.snap);
+    if (commit && l && ['x', 'y', 'w', 'h', 'rotation'].some((k) => (l[k] || 0) !== (d.o[k] || 0))) hist.push(d.snap, null, d.gen);
   };
   // a cancelled gesture (palm rejection, a system gesture) goes back to where it started
   const cancelDrag = (ev) => {
@@ -630,14 +630,14 @@ export function mount(el, x) {
     else if (t.id === 'lyOp' && opGesture) {
       const g = opGesture;
       opGesture = null;
-      if (layerIn(g.pid, g.id)?.opacity !== g.from) hist.push(g.snap);
+      if (layerIn(g.pid, g.id)?.opacity !== g.from) hist.push(g.snap, null, g.gen);
     }
   });
   $('lyInsp').addEventListener('input', (ev) => {
     const l = byId(sel);
     if (l && !readonly() && !stepping && ev.target.id === 'lyOp') {
       $('lyOpV').textContent = `${ev.target.value}%`;
-      opGesture ||= { pid: effId(), id: l.id, snap: { pid: effId(), layers: clone(layers()) }, from: l.opacity };
+      opGesture ||= { pid: effId(), id: l.id, snap: { pid: effId(), layers: clone(layers()) }, from: l.opacity, gen: hist.generation };
       edit(l.id, { opacity: Number(ev.target.value) / 100 }, { render: false, rec: false });
     }
   });

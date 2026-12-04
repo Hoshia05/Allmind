@@ -101,3 +101,21 @@ test('drop removes the next entry without moving it to the other stack', () => {
   assert.equal(h.canRedo, false);
   assert.equal(h.canUndo, false);
 });
+
+test('clear() starts a new generation: a snapshot captured earlier is refused, later ones are taken, and the open coalescing entry ends', () => {
+  const c = clock();
+  const h = createHistory({ now: c.now });
+  const g0 = h.generation;
+  h.push('a', 'nudge');
+  h.clear();
+  assert.notEqual(h.generation, g0);
+  assert.equal(h.push('stale', null, g0), false, 'a pre-clear snapshot cannot re-enter');
+  assert.equal(h.canUndo, false);
+  assert.equal(h.push('fresh', null, h.generation), true);
+  assert.equal(h.push('plain'), true, 'no generation given = current');
+  h.clear();
+  c.t = 10;
+  h.push('n1', 'nudge'); h.clear(); c.t = 20;
+  h.push('n2', 'nudge');
+  assert.equal(h.undo('x'), 'n2', 'the nudge after a clear is its own entry, never merged into the old one');
+});
