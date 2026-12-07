@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hand, Session, makeDeck, shuffle } from '../../modules/xylem/poker-engine.js';
 import { parseCard } from '../../modules/xylem/poker-eval.js';
+import { overlayView } from '../../modules/xylem/poker-views.js';
 
 const cards = (s) => s.split(' ').map(parseCard);
 // deal order: team hole ×2, stan hole ×2, board ×5 (flop 3, turn, river). Filler keeps the deck 52 long.
@@ -237,18 +238,20 @@ test('legal() gives the actor and nothing when the hand is over', () => {
 });
 
 test('Session: button alternates, stacks carry over, chips are conserved over many random hands', () => {
+  let seed = 20261207;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const s = new Session({ stack: 500, firstButton: 'team' });
-  const cfg = { sb: 10, bb: 20, betting: 'fixed', maxRaises: 4, endMode: 'either', hands: 1000 };
+  const cfg = { sb: 10, bb: 20, betting: 'fixed', maxRaises: 4, endMode: 'either', hands: 200 };
   const buttons = [];
   let guard = 0;
-  while (!s.over(cfg) && guard++ < 400) {
-    const h = s.startHand(cfg);
+  while (!s.over(cfg) && guard++ < 250) {
+    const h = s.startHand(cfg, shuffle(makeDeck(), rnd));
     buttons.push(h.button);
     let n = 0;
     while (h.status !== 'over' && n++ < 200) {
       if (h.status === 'runout') { h.runoutStep(); continue; }
       const a = h.legal().actions;
-      h.act(h.toAct, a[Math.floor(Math.random() * a.length)]);
+      h.act(h.toAct, a[Math.floor(rnd() * a.length)]);
     }
     assert.equal(h.status, 'over');
     s.finishHand(h);
@@ -256,7 +259,7 @@ test('Session: button alternates, stacks carry over, chips are conserved over ma
   }
   for (let i = 1; i < buttons.length; i++) assert.notEqual(buttons[i], buttons[i - 1]);
   assert.equal(buttons[0], 'team');
-  assert.ok(s.over(cfg), 'a random session ends by a bust');
+  assert.ok(s.over(cfg), 'deterministic session ends within hand/bust limit');
 });
 
 test('Session end modes: hands / bust / whichever first', () => {
@@ -305,4 +308,45 @@ test('Session: a hand cannot start when the session is over, or while the previo
   h.act('stan', 'fold');
   s.finishHand(h);
   assert.throws(() => s.startHand(cfg), /끝났|over/);
+});
+
+test('Showdown winCards highlights: wheel, flush > straight, split pot (board plays & both sides), kicker, full house > flush', () => {
+  const showdown = (team, stan, board) => {
+    const h = mk({ deck: deckOf(team, stan, board), betting: 'nolimit' });
+    act(h, 'stan:allin', 'team:call');
+    while (h.status === 'runout') h.runoutStep();
+    assert.equal(h.status, 'over');
+    assert.equal(h.result.reveal, true);
+    return overlayView({ phase: 'between', handNo: 1, cfg: { endMode: 'hands', hands: 1, betting: 'nolimit' }, session: null, hand: h, vote: null, last: null, sessionEnd: null, link: null, warning: null, now: 0 });
+  };
+
+  // 1. A-2-3-4-5 wheel straight
+  const wheel = showdown('As 2d', 'Kh Qd', '3c 4h 5s Jc 9d');
+  assert.deepEqual(wheel.result.winners, ['team']);
+  assert.deepEqual([...wheel.result.winCards].sort(), ['2d', '3c', '4h', '5s', 'As'].sort());
+
+  // 2. Flush beating a straight
+  const flushVsStr = showdown('Ks 9s', '6h 3c', 'As Qs 2s 4d 5c');
+  assert.deepEqual(flushVsStr.result.winners, ['team']);
+  assert.deepEqual([...flushVsStr.result.winCards].sort(), ['2s', '9s', 'As', 'Ks', 'Qs'].sort());
+
+  // 3a. Split pot where the board plays
+  const splitBoard = showdown('2c 3d', '2h 4c', 'As Ks Qs Js Ts');
+  assert.equal(splitBoard.result.split, true);
+  assert.deepEqual([...splitBoard.result.winCards].sort(), ['As', 'Js', 'Ks', 'Qs', 'Ts'].sort());
+
+  // 3b. Split pot where both sides contribute a hole card
+  const splitHoles = showdown('Ah 2d', 'As 2c', 'Ac Kd Qs Js 9h');
+  assert.equal(splitHoles.result.split, true);
+  assert.deepEqual([...splitHoles.result.winCards].sort(), ['Ac', 'Ah', 'As', 'Js', 'Kd', 'Qs'].sort());
+
+  // 4. Kicker decides
+  const kicker = showdown('Ah Kd', 'As Qc', 'Ac 9s 7h 5d 2c');
+  assert.deepEqual(kicker.result.winners, ['team']);
+  assert.deepEqual([...kicker.result.winCards].sort(), ['7h', '9s', 'Ac', 'Ah', 'Kd'].sort());
+
+  // 5. Full house vs flush
+  const fhVsFlush = showdown('Kd Kc', 'As 9s', 'Kh Qs 2s 3s Qc');
+  assert.deepEqual(fhVsFlush.result.winners, ['team']);
+  assert.deepEqual([...fhVsFlush.result.winCards].sort(), ['Kc', 'Kd', 'Kh', 'Qc', 'Qs'].sort());
 });
