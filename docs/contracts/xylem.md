@@ -14,11 +14,13 @@ Module version: `modules[].version` (now `1.0.0`). Changes inside apiLevel 1 are
   "draw": { "phase": "idle", "count": 0 },
   "wheels": [ { "id": "w1", "title": "벌칙 룰렛" } ],
   "textBoxes": [ { "id": "1", "name": "텍스트 1", "visible": true } ],
-  "vts": { "ready": true } }
+  "vts": { "ready": true },
+  "poker": { "phase": "idle", "hasHand": false, "board": [], "pot": 0, "holes": { "team": null, "stan": null }, "vote": null, "…": "…" } }
 ```
 - `draw.phase`: `idle` | `entry` (참여 받는 중) | `ready` (마감, 아직 안 뽑음) | `drawing` (overlay 연출 중) | `winners`. `count` = entrants.
 - `wheels`: the free wheels (무료 룰렛) the owner saved on the Xylem page — the only ones `wheel` accepts. `textBoxes`: overlay text boxes.
 - Lets the assistant build its tool lists from what exists instead of hard-coding ids.
+- `poker` (0.59.0, additive): the **public** poker view, the same thing the stream overlay shows. Phase, board, pot, stacks, bets, the chat vote, the last action and the result. `holes` stays `{ team: null, stan: null }` until a showdown reveals both hands. No player's own cards, no legal actions, no link token ever appear here. There is no poker command: Stan plays from his Allmind panel.
 
 ## Commands
 | Command | Body | Success | Errors |
@@ -39,6 +41,13 @@ Details:
 - **`vts-throw`** throws one item at the model on the main PC. It bypasses the viewers' per-user cooldown (like the panel's test throw),
   so **the client rate-limits itself** (suggestion: at most one per few seconds; the platform does not enforce it in apiLevel 1).
 - The commands have no confirmation step: all four are reversible stream fun the streamer asks for by voice.
+
+## Poker (Xylem 0.59.0, Phase 1)
+Heads-up hold'em, chat (one team, deciding by vote) against Stan. Three audiences, three serializers on the server:
+- **overlay** (OBS, and `poker` above): public info only.
+- **team page** (public listener, [public-page.md](public-page.md)): public info + chat's own two cards.
+- **Stan's panel** (PIN-protected `/api/poker/*`): public info + Stan's own two cards and his legal actions.
+Each feed is built for its audience on the server; nothing is filtered in the browser.
 
 ## Not offered (stays on the Xylem page / dashboard)
 Donation-roulette test spins, any settings (roulette, draw, text styles, 공중전 mode, VTS throw settings), clearing logs or past winners,

@@ -12,6 +12,7 @@ clients use, and the files SkyEye reads. Anything not written here is internal a
 | [commands.md](commands.md) | `GET /api/v1/info`, the five platform commands, module commands, **the excluded-actions rule** | assistant |
 | [markers.md](markers.md) | `<video>.markers.json` (format `vodscout-markers` v2: ⭐ marks + chat log, parts) | SkyEye |
 | [xylem.md](xylem.md) | Xylem module commands `/api/v1/m/xylem/*` (state, overlay text, 시청자 추첨, free wheel, VTS throw) — signed off at Gate 3 (2026-11-24) | assistant |
+| [public-page.md](public-page.md) | `ctx.publicPage`: the platform's separate, off-by-default public listener a module may use (0.59.0) | module authors |
 
 ## Versioning
 - `GET /api/v1/info` → `apiLevel` (integer, now **1**). Within one level, changes are **additive only**: new events, new fields,

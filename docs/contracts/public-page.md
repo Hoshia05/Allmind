@@ -1,0 +1,40 @@
+# Public page — `ctx.publicPage` (module contract addition, Allmind 0.59.0)
+
+> Additive to module API level 1. Not part of `/api/v1`: no assistant or API client uses it. It is the one thing a module may ask the platform for
+> to show a page to people **outside the LAN**.
+
+A module that sets `"publicPage": true` in its `module.json` gets `ctx.publicPage`; every other module gets `undefined`. The platform
+(`src/public-page.js`) owns the listener. It knows nothing about the module that uses it.
+
+## What the listener is
+- A second HTTP server, separate from the dashboard. Default port **8788** (`config.json` → `publicPage.port`), bound to **127.0.0.1** only.
+  A tunnel (Tailscale Funnel, Cloudflare Tunnel) points at this port and nothing else. The dashboard port is never to be tunneled.
+- **Off by default.** It listens only between `start()` and `stop()`. Each `start()` makes a new unguessable token; every URL lives under
+  `/<token>/`, so a link from an earlier run is dead.
+- GET only. No cookies, no PIN, no session, no CORS, no `/api`. Every other path, method or malformed URL gets the same empty `404 Not found`.
+- Responses carry `Content-Security-Policy` (own origin only), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+- Live (SSE) connections are capped (200). Beyond that: `503` with `Retry-After`, and one log line a minute.
+- If the port is taken, `start()` rejects with a Korean error message and nothing is left listening.
+
+## API
+```js
+const info = await ctx.publicPage.start(routesOrFn);   // → { token, base: '/<token>/', port }
+ctx.publicPage.broadcast(event, data);                  // push to every live connection
+await ctx.publicPage.stop();                            // closes the listener and every live connection
+ctx.publicPage.running; .token; .live; .address
+```
+`routesOrFn` is a map or `(info) => map` (use the function form when the page needs its own base path). Keys are paths under the token:
+
+| Entry | Meaning |
+|---|---|
+| `'' \| 'app.js' \| …: { body, type }` | a static response |
+| `state: { json: () => value }` | a small JSON read (a throwing handler answers 404) |
+| `events: { live: () => [[event, data], …] }` | the SSE feed; the pairs are sent on connect, later `broadcast()` calls follow |
+
+Only what the module registers is served. The module decides the content; it must hand out **only what that audience may see** (Xylem poker:
+chat's own cards, never Stan's — see [xylem.md](xylem.md), "Poker").
+
+## Rules for modules
+- Start it only while there is something to show, stop it when it ends.
+- Never register anything that reveals dashboard data, settings, or another audience's private data.
+- Build page DOM with `textContent`; the CSP forbids inline script and style.

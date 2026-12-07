@@ -299,6 +299,7 @@ export function register(ctx) {
     wheels: roulette.s.wheels.map((w) => ({ id: w.id, title: w.title })),
     textBoxes: textBoxes.boxes.map((b) => ({ id: b.id, name: b.name, visible: b.visible })),
     vts: { ready: !!vts.ready },
+    poker: poker.status(), // the public view only (what the stream shows); never a player's cards
   }));
   ctx.route('POST', '/api/v1/m/xylem/text', (b) => {
     if (typeof b.text !== 'string') throw v1Error(400, 'bad-request', 'text가 없어요');
