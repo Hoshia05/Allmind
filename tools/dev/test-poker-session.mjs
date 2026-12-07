@@ -296,10 +296,23 @@ test('chat notices: link, hand start, chat decision, result; paced; off by the t
   off.p.stanAct('call');
   off.clock.advance(10_001);
   for (let i = 0; i < 6; i++) off.clock.advance(DELAYS.notice);
-  assert.equal(off.said.length, 2, 'only the announcement and the team-page link');
-  assert.match(off.said[1], /TESTTOKEN/);
-  assert.ok(!off.said.some((t) => /번째 판/.test(t)));
+  assert.equal(off.said.length, 1, 'only the team-page link when notices are off');
+  assert.match(off.said[0], /TESTTOKEN/);
+  assert.ok(!off.said.some((t) => /포커 시작|번째 판/.test(t)));
   await off.p.stopSession();
+});
+
+test('turning teamPage off hides the retired link at once and drops queued announcements for that token', async () => {
+  const env = setup();
+  await env.p.startSession();
+  // start greeting was sent immediately; the link notice is queued for DELAYS.notice
+  assert.equal(env.said.length, 1);
+  env.p.updateSettings({ teamPage: false });
+  assert.equal(env.p.stanView().teamLink, null, 'Off settings immediately hides the retired team link');
+  await env.p.pageIdle();
+  env.clock.advance(DELAYS.notice * 3);
+  assert.ok(!env.said.some((t) => /TESTTOKEN/.test(t)), 'queued link notice for the retired token is dropped');
+  await env.p.stopSession();
 });
 
 test('winner reward: none / tts / sound / both, at the end of the session', async () => {

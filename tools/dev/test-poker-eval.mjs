@@ -2,7 +2,7 @@
 // against an independent brute-force reference.   node --test tools/dev/test-poker-eval.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluate, categoryOf, parseCard, cardStr, CATEGORIES } from '../../modules/xylem/poker-eval.js';
+import { evaluate, bestFive, categoryOf, parseCard, cardStr, CATEGORIES } from '../../modules/xylem/poker-eval.js';
 
 const hand = (s) => s.split(' ').map(parseCard);
 const score = (s) => evaluate(hand(s));
@@ -114,4 +114,13 @@ test('seeded hands rich in made hands (paired ranks) agree with the reference', 
     assert.equal(categoryOf(evaluate(pick)), ref[0]);
   }
   assert.ok(seen.has(6) || seen.has(7), 'full houses / quads were generated');
+});
+
+test('bestFive returns the exact 5 cards forming the winning hand', () => {
+  const flush = bestFive(hand('Ks 9s Qs As 5h 2s 7s')).map(cardStr).sort();
+  assert.deepEqual(flush, ['7s', '9s', 'As', 'Ks', 'Qs'].sort(), '6-card flush drops the lowest suited card');
+  const fh = bestFive(hand('Ac Ad Ah Kc Kd 2s 3h')).map(cardStr).sort();
+  assert.deepEqual(fh, ['Ac', 'Ad', 'Ah', 'Kc', 'Kd'].sort(), 'full house keeps trips + pair');
+  const wheel = bestFive(hand('As 2d 3c 4h 5s Kd Qs')).map(cardStr).sort();
+  assert.deepEqual(wheel, ['2d', '3c', '4h', '5s', 'As'].sort(), 'wheel keeps A-2-3-4-5');
 });

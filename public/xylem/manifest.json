@@ -1,8 +1,8 @@
 {
-  "version": "2.2.0",
+  "version": "2.2.1",
   "minAllmind": "0.59.0",
   "overlayLayoutVersion": 2,
-  "notes": "OBS 장면별 오버레이 배치, 레이어 회전, 글상자 개별 배치와 모든 장면에서 숨기기를 추가했어요",
+  "notes": "포커 오버레이·팀 카드 페이지·포커 패널에 클래식 베가스 카지노 테마를 적용하고, 보상 효과음 선택·알림·SSE 안정성을 개선했어요",
   "modules": [
     {
       "id": "layout",
@@ -307,16 +307,16 @@
           "script": "poker.layer.js",
           "topic": "poker",
           "defaultRect": {
-            "x": 1340,
-            "y": 300,
-            "w": 560,
-            "h": 420,
+            "x": 480,
+            "y": 576,
+            "w": 960,
+            "h": 480,
             "z": 12
           },
           "defaultVisible": false,
           "minSize": {
-            "w": 280,
-            "h": 210
+            "w": 480,
+            "h": 240
           },
           "fit": "contain",
           "aspect": null,
@@ -351,10 +351,10 @@
     "pets.html": "1dcb36fa8caff91af36f7e45524e1092ffea61cda6b4028ec32be96545b8f50c",
     "pets.layer.js": "fe449cac96293f9b99a3e486bfad72a11b1ea7e9417da9dad5ec4f9ab4cab9ba",
     "pets.panel.js": "d3580a22f01a742bbd8e98f0249354ca5d7537517b6430f65600cdb143663840",
-    "poker-team.css": "34b2db5fe49f895ed49bbab6d9693e098857cea56f82dd0de8bb9acaf36d54bc",
-    "poker-team.js": "08b90203f070d76ec0268bdf8c297cc08a8f3d977046847a399050a9623c3958",
-    "poker.layer.js": "03a66008b87d4ad69070d36447bb75c4f1881f8b0ae5d835d1d71b3bcf5086bf",
-    "poker.panel.js": "29729ea47dd6d027a25d19948686ee0783ea968968c96e80ff8bb43585294856",
+    "poker-team.css": "190d98bf4cb95b2494d9163aceddd0e59e8ec2d7055a4e484ee96e4b500c82a6",
+    "poker-team.js": "7640e0dc4729a1e9e2a34c96c8d7071d057807e91611946e8dadddfe66e6a519",
+    "poker.layer.js": "a81324e902fd60c9d735c50895c48c70e877a3e9a0be3c79224816342a61b1ba",
+    "poker.panel.js": "4faa586e7114a172204f6671edb96e55eb9a0cf1c82bc486c2139722f76b145a",
     "roulette-board.html": "f1e1da85a17e866efc6be5994ae05f96031fb89e10e777de54ff7c41007a82db",
     "roulette-board.layer.js": "f1f294a06ae0733eb085fd25ffddc23d0d8548cd9a3e835c7d33e35f02dbd599",
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",

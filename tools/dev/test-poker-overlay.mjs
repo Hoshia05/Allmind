@@ -136,6 +136,8 @@ test('layer: renders the public state (board, pot, stacks, face-down hands, link
   const after = L.html();
   for (const c of ['A', 'K']) assert.ok(after.includes(c));
   assert.match(after, /원 페어|하이카드/, 'result text');
+  assert.match(after, /win-glow/, 'winning 5 cards highlighted from server data');
+  assert.match(after, /dimmed/, 'unused cards dimmed at showdown');
   L.inst.unmount();
   await p.stopSession();
 });

@@ -79,3 +79,22 @@ export function evaluate(cards) {
 export function describe(score) {
   return CATEGORIES[categoryOf(score)];
 }
+
+// Exact 5 cards from 5..7 cards that achieve evaluate(cards)
+export function bestFive(cards) {
+  if (cards.length <= 5) return cards.slice(0, 5);
+  const target = evaluate(cards);
+  if (cards.length === 6) {
+    for (let a = 0; a < 6; a++) {
+      const five = cards.filter((_, i) => i !== a);
+      if (evaluate(five) === target) return five;
+    }
+  }
+  for (let a = 0; a < cards.length; a++) {
+    for (let b = a + 1; b < cards.length; b++) {
+      const five = cards.filter((_, i) => i !== a && i !== b);
+      if (evaluate(five) === target) return five;
+    }
+  }
+  return cards.slice(0, 5);
+}

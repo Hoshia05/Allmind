@@ -1,53 +1,259 @@
-// 포커 — chat vs Stan heads-up hold'em, the public table: board, pot, stacks, face-down hands, the vote bar with its timer, the last action
-// and the team-page link. Layer of the unified overlay. It only draws what the server sends (the public view: hole cards appear only
-// after a showdown). The countdown timer exists only while chat has a vote open; unmount() stops everything.
+// 포커 — chat vs Stan heads-up hold'em, Classic Vegas Felt OBS overlay layer.
+// Renders only what the server sends (public view: hole cards appear only at showdown; winning 5 cards from result.winCards).
+// Pure CSS / inline text only (no external fonts or images). Timers run only while a vote is open; unmount() stops everything.
 import { createKit } from './layer-kit.js';
 
-const W = 560, H = 420;
+const W = 960, H = 480;
 const CSS = `
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  .t { position: absolute; inset: 0; font-family: 'Noto Sans KR', 'Pretendard', 'Malgun Gothic', sans-serif; color: #f4f6fb; user-select: none;
-    background: rgba(14, 20, 32, .82); border: 2px solid rgba(120, 220, 190, .45); border-radius: 22px; padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; }
-  .head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; font-size: 20px; }
-  .head small { font-size: 14px; opacity: .75; font-weight: 600; }
-  .seat { display: flex; align-items: center; gap: 12px; padding: 6px 10px; border-radius: 14px; background: rgba(255,255,255,.07); }
-  .seat.turn { outline: 2px solid #ffd76a; background: rgba(255, 215, 106, .12); }
-  .seat .who { width: 118px; font-weight: 800; font-size: 17px; }
-  .seat .who i { font-style: normal; display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: #ffd76a; color: #222; font-size: 12px; }
-  .seat .chips { flex: 1; font-size: 16px; font-variant-numeric: tabular-nums; }
-  .seat .chips b { font-size: 12px; opacity: .7; font-weight: 600; margin-left: 6px; }
-  .cards { display: flex; gap: 6px; }
-  .card { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 54px; border-radius: 7px; background: #fff; color: #1b1f2a;
-    font-weight: 800; font-size: 19px; box-shadow: 0 2px 5px rgba(0,0,0,.45); }
-  .card.red { color: #d23a3a; }
-  .card.back { background: repeating-linear-gradient(45deg, #2b5fa8, #2b5fa8 5px, #234f8f 5px, #234f8f 10px); border: 2px solid #fff; }
-  .card.empty { background: rgba(255,255,255,.08); box-shadow: none; border: 2px dashed rgba(255,255,255,.25); }
-  .mid { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px; }
-  .pot { font-size: 18px; font-weight: 800; color: #ffd76a; font-variant-numeric: tabular-nums; }
-  .vote { display: flex; flex-direction: column; gap: 4px; }
-  .vote .row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-  .vote .row span:first-child { width: 78px; }
-  .vote .bar { flex: 1; height: 12px; border-radius: 6px; background: rgba(255,255,255,.12); overflow: hidden; }
-  .vote .bar i { display: block; height: 100%; background: #6be3c0; }
-  .vote .n { width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
-  .timer { font-weight: 800; color: #6be3c0; }
-  .foot { font-size: 14px; opacity: .9; min-height: 20px; }
-  .result { font-weight: 800; color: #ffd76a; font-size: 16px; }
-  .link { font-size: 13px; opacity: .8; word-break: break-all; }
+  :host, * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root, .poker-layer {
+    --felt-light: #1f8a52;
+    --felt-mid: #126138;
+    --felt-dark: #0a4528;
+    --wood-light: #4f2812;
+    --wood-mid: #33180a;
+    --wood-dark: #1d0d05;
+    --gold: #e8c46a;
+    --gold-bright: #f7df96;
+    --gold-dark: #9c7426;
+    --leather-bg: linear-gradient(180deg, #251b15 0%, #16100c 100%);
+    --leather-solid: #1a130e;
+    --text-main: #f8f5ec;
+    --text-sub: #d7cfb8;
+    --text-muted: #a69c82;
+    --suit-red: #c8323a;
+    --suit-black: #171a21;
+    --font-ui: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-num: 'Georgia', 'Times New Roman', serif;
+  }
+  .poker-layer {
+    position: absolute; inset: 0; width: 960px; height: 480px;
+    font-family: var(--font-ui); color: var(--text-main); user-select: none; word-break: keep-all;
+    display: grid; grid-template-columns: 620px 312px; gap: 12px; align-items: center; padding: 8px;
+    border-radius: 24px;
+    background: radial-gradient(ellipse at center, rgba(10, 14, 12, 0.72) 0%, rgba(8, 10, 9, 0.88) 100%);
+    border: 1.5px solid rgba(232, 196, 106, 0.34);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+  }
+  .poker-layer.showdown { border-color: rgba(232, 196, 106, 0.55); }
+
+  /* Left: Oval Vegas Table */
+  .table-stage { position: relative; width: 620px; height: 460px; display: flex; align-items: center; justify-content: center; }
+  .wood-rail {
+    position: relative; width: 604px; height: 356px; border-radius: 178px; padding: 15px;
+    background: linear-gradient(160deg, var(--wood-light) 0%, var(--wood-mid) 45%, var(--wood-dark) 100%);
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.85), inset 0 2px 3px rgba(255, 210, 165, 0.22), inset 0 -4px 8px rgba(0, 0, 0, 0.75);
+    border: 2px solid #2b1307;
+  }
+  .felt-surface {
+    position: relative; width: 100%; height: 100%; border-radius: 163px;
+    border: 2px solid rgba(232, 196, 106, 0.78);
+    box-shadow: inset 0 0 0 4px rgba(10, 42, 24, 0.55), inset 0 10px 28px rgba(0, 0, 0, 0.65);
+    background-color: var(--felt-dark);
+    background-image:
+      radial-gradient(ellipse at 50% 42%, rgba(36, 150, 90, 0.45) 0%, rgba(16, 87, 50, 0.35) 55%, rgba(6, 38, 22, 0.85) 100%),
+      repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px),
+      repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.04) 0px, rgba(0, 0, 0, 0.04) 1px, transparent 1px, transparent 3px),
+      radial-gradient(circle at 50% 45%, var(--felt-light) 0%, var(--felt-mid) 52%, var(--felt-dark) 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  }
+  .felt-surface::before {
+    content: ''; position: absolute; inset: 14px; border-radius: 149px;
+    border: 1px solid rgba(232, 196, 106, 0.2); pointer-events: none;
+  }
+  .hand-badge {
+    position: absolute; top: 4px; left: 6px; z-index: 5; padding: 4px 11px; border-radius: 999px;
+    background: var(--leather-solid); border: 1px solid var(--gold-dark); color: var(--gold-bright);
+    font-size: 12px; font-weight: 700; letter-spacing: 0.2px; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.6);
+  }
+
+  /* Seats */
+  .seat-wrap { position: absolute; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; }
+  .seat-wrap.top { top: 2px; }
+  .seat-wrap.bottom { bottom: 2px; }
+  .plate {
+    background: var(--leather-bg); border: 1.5px solid var(--gold-dark); border-radius: 12px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(232, 196, 106, 0.25); color: var(--text-main);
+  }
+  .plate.active-turn {
+    border-color: var(--gold-bright);
+    box-shadow: 0 0 0 1px var(--gold), 0 0 16px rgba(232, 196, 106, 0.42), 0 6px 14px rgba(0, 0, 0, 0.7);
+  }
+  .seat-plate { display: flex; align-items: center; gap: 12px; padding: 7px 13px; min-width: 280px; }
+  .seat-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+  .seat-name-row { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 800; white-space: nowrap; }
+  .seat-stack-row { display: flex; align-items: center; gap: 7px; font-size: 18px; font-weight: 700; color: var(--gold-bright); }
+  .seat-bet { font-size: 12px; font-weight: 600; color: var(--text-sub); }
+  .seat-cards { display: flex; gap: 6px; flex-shrink: 0; }
+
+  .dealer-btn {
+    display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #ffffff 0%, #e7e1d1 70%, #c8bfa8 100%);
+    color: #1c1610; font-family: var(--font-num); font-weight: 800; font-size: 12px;
+    border: 1.5px solid var(--gold-dark); box-shadow: 0 2px 5px rgba(0, 0, 0, 0.65), inset 0 1px 1px #fff; flex-shrink: 0;
+  }
+  .badge-gold {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 11px; font-weight: 700;
+  }
+  .badge-rebuy {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+    background: rgba(200, 50, 58, 0.25); border: 1px solid #d95b62; color: #ffd5d8; font-size: 11px; font-weight: 700;
+  }
+
+  /* Playing Cards — bigger corner indexes for compressed 1080p stream readability */
+  .card {
+    position: relative; display: inline-flex; flex-direction: column; justify-content: space-between;
+    width: 56px; height: 78px; border-radius: 7px;
+    background: linear-gradient(165deg, #ffffff 0%, #f5f1e6 100%); color: var(--suit-black);
+    border: 1px solid #d5ccb8; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    padding: 4px 5px; flex-shrink: 0;
+  }
+  .card.red { color: var(--suit-red); }
+  .card .corner {
+    display: flex; flex-direction: column; align-items: center; line-height: 0.9; align-self: flex-start;
+    font-family: var(--font-num); font-weight: 800;
+  }
+  .card .corner .rank { font-size: 20px; letter-spacing: -0.8px; }
+  .card .corner .suit-sm { font-size: 15px; margin-top: 1px; }
+  .card .pip-center {
+    position: absolute; top: 59%; left: 58%; transform: translate(-50%, -50%);
+    font-size: 26px; line-height: 1; font-family: var(--font-num); opacity: 0.95;
+  }
+  .card.back { background: #ffffff; padding: 4px; border: 1px solid #d9d2c2; }
+  .card.back::after {
+    content: ''; display: block; width: 100%; height: 100%; border-radius: 4px;
+    border: 1.5px solid rgba(232, 196, 106, 0.75); background-color: #961922;
+    background-image:
+      repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.18) 0px, rgba(255, 255, 255, 0.18) 1.5px, transparent 1.5px, transparent 7px),
+      repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.18) 0px, rgba(255, 255, 255, 0.18) 1.5px, transparent 1.5px, transparent 7px),
+      radial-gradient(circle at center, #b3222d 0%, #6f1017 100%);
+    box-shadow: inset 0 0 0 2px rgba(111, 16, 23, 0.8);
+  }
+  .card.empty {
+    background: rgba(5, 32, 18, 0.45); border: 1.5px dashed rgba(232, 196, 106, 0.35);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.45);
+  }
+  .card.win-glow {
+    border: 2px solid var(--gold-bright);
+    box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 18px 4px rgba(232, 196, 106, 0.75), 0 6px 14px rgba(0, 0, 0, 0.7);
+    transform: translateY(-3px);
+  }
+  .card.dimmed { opacity: 0.58; filter: saturate(0.7); }
+
+  /* Chips & Pot */
+  .chip-stack { display: inline-flex; flex-direction: column-reverse; align-items: center; vertical-align: middle; }
+  .chip-disc {
+    width: 22px; height: 6px; border-radius: 50%; border-bottom: 2px solid rgba(0, 0, 0, 0.45);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); margin-top: -2px;
+    background-image: repeating-linear-gradient(90deg, transparent 0px, transparent 4px, rgba(255, 255, 255, 0.82) 4px, rgba(255, 255, 255, 0.82) 7px);
+  }
+  .chip-disc.red { background-color: #c8323a; }
+  .chip-disc.gold { background-color: #d6a338; }
+  .chip-disc.blue { background-color: #225ca8; }
+  .chip-disc.green { background-color: #1d8a4e; }
+  .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+
+  .board-row { display: flex; align-items: center; gap: 8px; z-index: 2; }
+  .pot-pill {
+    display: inline-flex; align-items: center; gap: 10px; padding: 6px 16px; border-radius: 999px;
+    background: rgba(12, 10, 8, 0.8); border: 1.5px solid var(--gold); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55); z-index: 2;
+  }
+  .pot-label { font-size: 13px; font-weight: 700; color: var(--text-sub); }
+  .pot-amount { font-size: 22px; font-weight: 700; color: var(--gold-bright); letter-spacing: 0.3px; }
+
+  /* Right HUD Console */
+  .hud-console {
+    height: 454px; display: flex; flex-direction: column; justify-content: space-between; padding: 14px 15px;
+    border-radius: 16px; background: var(--leather-bg); border: 1.5px solid var(--gold-dark);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(232, 196, 106, 0.22);
+  }
+  .console-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid rgba(232, 196, 106, 0.2); }
+  .console-title { display: flex; flex-direction: column; gap: 2px; }
+  .console-title strong { font-size: 16px; font-weight: 800; color: var(--gold-bright); }
+  .console-title span { font-size: 12px; color: var(--text-muted); }
+
+  .timer-ring {
+    position: relative; width: 44px; height: 44px; border-radius: 50%;
+    background: conic-gradient(var(--gold-bright) calc(var(--pct, 100) * 1%), rgba(232, 196, 106, 0.16) 0);
+    display: inline-flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 10px rgba(232, 196, 106, 0.35), inset 0 0 4px rgba(0, 0, 0, 0.6); flex-shrink: 0;
+  }
+  .timer-ring::before { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: #14100c; border: 1px solid rgba(232, 196, 106, 0.3); }
+  .timer-ring span { position: relative; z-index: 1; font-family: var(--font-num); font-weight: 700; font-size: 14px; color: var(--gold-bright); font-variant-numeric: tabular-nums; }
+
+  .vote-list { display: flex; flex-direction: column; gap: 9px; margin: 6px 0; }
+  .vote-row { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+  .vote-row.leader { color: var(--gold-bright); background: rgba(232, 196, 106, 0.12); border: 1px solid rgba(232, 196, 106, 0.45); }
+  .vote-cmd { width: 78px; flex-shrink: 0; white-space: nowrap; font-weight: 800; }
+  .vote-track { flex: 1; height: 13px; border-radius: 999px; background: rgba(0, 0, 0, 0.48); border: 1px solid rgba(255, 255, 255, 0.12); overflow: hidden; padding: 1px; }
+  .vote-row.leader .vote-track { border-color: rgba(232, 196, 106, 0.65); box-shadow: 0 0 8px rgba(232, 196, 106, 0.28); }
+  .vote-fill { display: block; height: 100%; border-radius: 999px; transition: width 0.2s ease; }
+  .vote-fill.call { background: linear-gradient(90deg, #1b8c52, #38cf7d); }
+  .vote-fill.raise { background: linear-gradient(90deg, #b88322, #f2cf6c); }
+  .vote-fill.fold { background: linear-gradient(90deg, #991e26, #e04750); }
+  .vote-count { width: 26px; text-align: right; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; }
+
+  .last-action-box {
+    padding: 10px 12px; border-radius: 10px; background: rgba(11, 56, 33, 0.65);
+    border: 1px solid rgba(232, 196, 106, 0.35); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .last-action-label { font-size: 11px; font-weight: 700; color: var(--gold); }
+  .last-action-text { font-size: 14px; font-weight: 800; color: #ffffff; }
+
+  .showdown-banner {
+    padding: 15px 10px; border-radius: 12px;
+    background: linear-gradient(180deg, rgba(232, 196, 106, 0.24) 0%, rgba(156, 116, 38, 0.16) 100%);
+    border: 1.5px solid var(--gold-bright); box-shadow: 0 0 22px rgba(232, 196, 106, 0.25);
+    text-align: center; display: flex; flex-direction: column; gap: 5px;
+  }
+  .showdown-kicker { font-size: 11px; font-weight: 800; letter-spacing: 1.2px; color: var(--gold); }
+  .showdown-title { font-size: 17px; font-weight: 900; color: #fff8e1; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.65); }
+  .showdown-sub { font-size: 13px; font-weight: 700; color: var(--gold-bright); }
+  .hand-compare { display: flex; flex-direction: column; gap: 9px; }
+  .compare-row {
+    display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+    border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .compare-row.winner { background: rgba(31, 138, 82, 0.22); border-color: var(--gold); }
+  .compare-row .who { font-size: 13.5px; font-weight: 800; }
+  .compare-row .hand-rank { font-size: 13px; font-weight: 700; color: var(--text-sub); }
+  .compare-row.winner .hand-rank { color: var(--gold-bright); }
+
+  .team-link-box {
+    padding: 8px 11px; border-radius: 9px; background: rgba(0, 0, 0, 0.38); border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-sub);
+  }
+  .team-link-box strong { color: var(--gold); flex-shrink: 0; }
+  .team-link-box span { font-family: 'Consolas', monospace; font-size: 12px; color: #e4ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const face = (c) => `<span class="card${c[1] === 'd' || c[1] === 'h' ? ' red' : ''}">${esc((c[0] === 'T' ? '10' : c[0]) + (SUIT[c[1]] || ''))}</span>`;
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
+const STREET = { preflop: '프리플랍', flop: '플롭', turn: '턴', river: '리버' };
 const NAME = { team: '채팅 팀', stan: '호시아' };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => Number(n || 0).toLocaleString('en-US');
+const rankOf = (c) => (c[0] === 'T' ? '10' : c[0]);
+const isRed = (c) => c[1] === 'd' || c[1] === 'h';
+
+function face(c, extraCls = '') {
+  const r = esc(rankOf(c));
+  const u = SUIT[c[1]] || '';
+  return `<div class="card${isRed(c) ? ' red' : ''}${extraCls ? ` ${extraCls}` : ''}"><span class="corner"><span class="rank">${r}</span><span class="suit-sm">${u}</span></span><span class="pip-center">${u}</span></div>`;
+}
+function chipStack(n) {
+  const discs = n > 1500 ? ['gold', 'gold', 'red', 'green'] : n > 500 ? ['gold', 'red', 'blue'] : n > 0 ? ['red', 'blue'] : ['blue'];
+  return `<span class="chip-stack" aria-hidden="true">${discs.map((c) => `<span class="chip-disc ${c}"></span>`).join('')}</span>`;
+}
+const fillClass = (o) => (o === 'fold' ? 'fold' : (o === 'raise' || o === 'raise2x' || o === 'raisepot' || o === 'allin') ? 'raise' : 'call');
 
 const DEMO = {
-  phase: 'hand', hasHand: true, handNo: 3, hands: 10, button: 'stan', street: 'turn', board: ['Qh', '7d', '2c', 'Js'], pot: 180,
-  stacks: { team: 910, stan: 1090 }, bets: { team: 40, stan: 0 }, toAct: 'team', holes: { team: null, stan: null },
-  vote: { endsAt: 0, counts: { call: 7, raise: 3, fold: 1 }, total: 11, options: ['fold', 'call', 'raise'] },
-  last: { label: '호시아: 체크' }, result: null, session: { over: false }, link: 'https://example.com/…',
+  phase: 'hand', hasHand: true, handNo: 3, hands: 10, button: 'stan', street: 'flop', board: ['Qs', 'As', '5h'], pot: 2000,
+  rebuys: { team: 1, stan: 0 }, stacks: { team: 980, stan: 990 }, bets: { team: 0, stan: 40 }, toAct: 'team',
+  holes: { team: null, stan: null },
+  vote: { endsAt: 0, counts: { call: 12, raise: 7, fold: 3 }, total: 22, options: ['call', 'raise', 'fold'] },
+  last: { label: '호시아: 레이즈 40' }, result: null, session: { over: false }, link: 'https://poker.example.com/aNRwgy8yfYhe',
 };
 
 export function mount(root, api) {
@@ -57,52 +263,106 @@ export function mount(root, api) {
   let view = null;
   let skew = 0;
   let tick = null;
+  let voteEnd = 0;
+  let voteTotalMs = 20000;
 
+  function cardCls(c) {
+    const r = view?.result;
+    if (!r?.reveal || !r?.winCards) return '';
+    return r.winCards.includes(c) ? 'win-glow' : 'dimmed';
+  }
   function cardsHtml(side) {
     const v = view;
     if (!v.hasHand) return '';
     const cs = v.holes?.[side];
-    return `<span class="cards">${cs ? cs.map(face).join('') : '<span class="card back"></span><span class="card back"></span>'}</span>`;
+    if (!cs) return '<div class="seat-cards"><span class="card back" aria-label="뒷면 카드"></span><span class="card back" aria-label="뒷면 카드"></span></div>';
+    return `<div class="seat-cards">${cs.map((c) => face(c, cardCls(c))).join('')}</div>`;
   }
-  function seat(side) {
+  function seat(side, pos) {
     const v = view;
-    const bet = (v.bets?.[side] ? `<b>베팅 ${num(v.bets[side])}</b>` : '') + (v.rebuys?.[side] ? `<b>리바이 ${v.rebuys[side]}</b>` : '');
-    return `<div class="seat${v.toAct === side ? ' turn' : ''}"><span class="who">${NAME[side]}${v.button === side && v.hasHand ? '<i>D</i>' : ''}</span>`
-      + `<span class="chips">${num(v.stacks?.[side])}${bet}</span>${cardsHtml(side)}</div>`;
+    const isWin = v.result && !v.result.split && v.result.winners?.[0] === side;
+    const active = v.toAct === side || isWin;
+    const bet = v.bets?.[side] ? `<span class="seat-bet">· 베팅 <span class="num">${num(v.bets[side])}</span></span>` : '';
+    const badges = [
+      v.button === side && v.hasHand ? '<span class="dealer-btn" title="딜러">D</span>' : '',
+      v.rebuys?.[side] ? `<span class="badge-rebuy">리바이 ${v.rebuys[side]}</span>` : '',
+      isWin ? '<span class="badge-gold">승자</span>' : '',
+    ].join('');
+    return `<div class="seat-wrap ${pos}"><div class="plate seat-plate${active ? ' active-turn' : ''}"><div class="seat-info">`
+      + `<div class="seat-name-row"><span>${NAME[side]}</span>${badges}</div>`
+      + `<div class="seat-stack-row">${chipStack(v.stacks?.[side])}<span class="num">${num(v.stacks?.[side])}</span>${bet}</div>`
+      + `</div>${cardsHtml(side)}</div></div>`;
   }
   function boardHtml() {
     const b = view.board || [];
-    return `<div class="cards">${Array.from({ length: 5 }, (_, i) => (b[i] ? face(b[i]) : '<span class="card empty"></span>')).join('')}</div>`;
+    return `<div class="board-row">${Array.from({ length: 5 }, (_, i) => (b[i] ? face(b[i], cardCls(b[i])) : '<div class="card empty"></div>')).join('')}</div>`;
   }
-  function voteHtml() {
-    const vt = view.vote;
-    if (!vt) return '';
-    const left = Math.max(0, Math.ceil(((vt.endsAt || 0) - (Date.now() + skew)) / 1000));
-    const max = Math.max(1, ...Object.values(vt.counts || {}));
-    const rows = (vt.options || []).map((o) => {
-      const n = vt.counts?.[o] || 0;
-      return `<div class="row"><span>!${esc(LABEL[o] || o)}</span><span class="bar"><i style="width:${Math.round((n / max) * 100)}%"></i></span><span class="n">${n}</span></div>`;
-    }).join('');
-    return `<div class="vote"><div class="row"><span>채팅 투표 <span class="timer">${vt.endsAt ? left : ''}</span></span><span class="n" style="flex:1;text-align:right;width:auto">${vt.total || 0}명</span></div>${rows}</div>`;
-  }
-  function footHtml() {
+  function consoleHtml() {
     const v = view;
-    if (v.session?.over) return `<div class="result">${v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`}</div>`;
-    if (v.result) {
-      const d = v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : '';
-      return `<div class="result">${v.result.split ? '무승부' : `${NAME[v.result.winners[0]]} 승리`} · 팟 ${num(v.result.pot)}${d}</div>`;
+    const linkBox = v.link ? `<div class="team-link-box"><strong>팀 카드</strong><span>${esc(v.link.replace(/^https?:\/\//, ''))}</span></div>` : '';
+    if (v.session?.over) {
+      const msg = v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`;
+      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">GAME OVER</span><div class="showdown-title">${esc(msg)}</div></div>`
+        + `<div class="hand-compare">`
+        + `<div class="compare-row${v.session.winner === 'team' ? ' winner' : ''}"><span class="who">채팅 팀</span><span class="hand-rank num">${num(v.stacks?.team)}</span></div>`
+        + `<div class="compare-row${v.session.winner === 'stan' ? ' winner' : ''}"><span class="who">호시아</span><span class="hand-rank num">${num(v.stacks?.stan)}</span></div>`
+        + `</div>${linkBox}</aside>`;
     }
-    return `<div class="foot">${esc(v.last?.label || '')}</div>`;
+    if (v.result) {
+      const r = v.result;
+      const winTitle = r.split ? `무승부 · 팟 ${num(r.pot)}` : `${NAME[r.winners[0]]} 승리! 팟 ${num(r.pot)}`;
+      const sub = r.reveal && r.desc && !r.split ? `${r.desc[r.winners[0]]}로 팟 획득` : (r.reason === 'fold' ? '폴드로 팟 획득' : '쇼다운');
+      const fmtHole = (side) => (v.holes?.[side] ? ` (${v.holes[side].map((c) => esc(rankOf(c) + (SUIT[c[1]] || ''))).join(' ')})` : '');
+      const row = (side) => `<div class="compare-row${r.winners?.includes(side) ? ' winner' : ''}"><span class="who">${NAME[side]}${fmtHole(side)}</span><span class="hand-rank">${esc(r.desc?.[side] || (r.winners?.includes(side) ? '승리' : '폴드'))}</span></div>`;
+      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">${r.reveal ? 'SHOWDOWN' : 'RESULT'}</span>`
+        + `<div class="showdown-title">${esc(winTitle)}</div><div class="showdown-sub">${esc(sub)}</div></div>`
+        + `<div class="hand-compare">${row('team')}${row('stan')}</div>${linkBox}</aside>`;
+    }
+    const vt = v.vote;
+    let headHtml;
+    let bodyHtml;
+    if (vt) {
+      const leftMs = Math.max(0, (vt.endsAt || 0) - (Date.now() + skew));
+      const left = Math.ceil(leftMs / 1000);
+      const pct = vt.endsAt ? Math.max(0, Math.min(100, Math.round((leftMs / voteTotalMs) * 100))) : 0;
+      headHtml = `<div class="console-head"><div class="console-title"><strong>채팅 투표 중</strong><span>총 ${vt.total || 0}명 참여 · 채팅창에 입력</span></div>`
+        + `<div class="timer-ring" style="--pct: ${pct};"><span>${vt.endsAt ? `${left}s` : '—'}</span></div></div>`;
+      const counts = Object.values(vt.counts || {});
+      const top = Math.max(0, ...counts);
+      const scale = Math.max(1, top);
+      bodyHtml = `<div class="vote-list">${(vt.options || []).map((o) => {
+        const n = vt.counts?.[o] || 0;
+        const leader = top > 0 && n === top ? ' leader' : '';
+        return `<div class="vote-row${leader}"><span class="vote-cmd">!${esc(LABEL[o] || o)}</span>`
+          + `<span class="vote-track"><i class="vote-fill ${fillClass(o)}" style="width: ${Math.round((n / scale) * 100)}%;"></i></span>`
+          + `<span class="vote-count">${n}</span></div>`;
+      }).join('')}</div>`;
+    } else {
+      const title = v.toAct === 'stan' ? '호시아의 차례' : '진행 중';
+      const sub = v.toAct === 'stan' ? '액션 선택 중…' : '보드 카드 진행 중…';
+      headHtml = `<div class="console-head"><div class="console-title"><strong>${title}</strong><span>${sub}</span></div></div>`;
+      bodyHtml = '<div class="vote-list"></div>';
+    }
+    const lastHtml = `<div class="last-action-box"><span class="last-action-label">직전 액션</span><span class="last-action-text">${esc(v.last?.label || '대기 중')}</span></div>`;
+    return `<aside class="hud-console">${headHtml}${bodyHtml}${lastHtml}${linkBox}</aside>`;
   }
+
   function render() {
     if (!view || view.phase === 'idle') { st.el.innerHTML = ''; return; }
     const v = view;
-    st.el.innerHTML = `<div class="t"><div class="head"><span>🃏 포커</span><small>${v.handNo ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판` : ''}</small></div>`
-      + seat('team') + `<div class="mid">${boardHtml()}<span class="pot">팟 ${num(v.pot)}</span></div>` + seat('stan')
-      + voteHtml() + footHtml()
-      + (v.link ? `<div class="link">팀 카드: ${esc(v.link)}</div>` : '') + '</div>';
+    const badge = v.handNo
+      ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${v.result?.reveal ? '쇼다운' : (STREET[v.street] || '')}`
+      : '대기 중';
+    st.el.innerHTML = `<section class="poker-layer${v.result?.reveal ? ' showdown' : ''}" aria-label="포커 오버레이">`
+      + `<div class="table-stage"><div class="hand-badge">${esc(badge)}</div>`
+      + seat('stan', 'top')
+      + `<div class="wood-rail"><div class="felt-surface">${boardHtml()}`
+      + `<div class="pot-pill">${chipStack(v.pot)}<span class="pot-label">팟</span><span class="pot-amount num">${num(v.pot)}</span></div>`
+      + `</div></div>`
+      + seat('team', 'bottom')
+      + `</div>${consoleHtml()}</section>`;
   }
-  // the countdown runs only while a vote is open
+
   function syncTimer() {
     const need = !!view?.vote?.endsAt && !kit.dead;
     if (need && tick === null) tick = kit.setInterval(() => { if (view?.vote) render(); }, 250);
@@ -111,6 +371,12 @@ export function mount(root, api) {
   function onState(v) {
     if (kit.dead) return;
     if (v?.now) skew = v.now - Date.now();
+    if (v?.vote?.endsAt && v.vote.endsAt !== voteEnd) {
+      voteEnd = v.vote.endsAt;
+      voteTotalMs = Math.max(1000, voteEnd - (Date.now() + skew));
+    } else if (!v?.vote?.endsAt) {
+      voteEnd = 0;
+    }
     view = v;
     render();
     syncTimer();

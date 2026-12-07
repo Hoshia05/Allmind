@@ -114,7 +114,7 @@ export function register(ctx) {
   setInterval(() => { if (xylemPage.size) xylem.check().catch(() => {}); }, 3 * 60000).unref();
 
   // what Stan's poker panel shows: his view (hole cards, legal actions) + the settings; only served on the PIN-protected /api/poker/* routes
-  const pokerPanel = () => ({ view: poker.stanView(), settings: poker.settings, presets: poker.store.presets, defaultName: poker.store.defaultName, activeName: poker.store.activeName, publicUrl: poker.store.publicUrl });
+  const pokerPanel = () => ({ view: poker.stanView(), settings: poker.settings, presets: poker.store.presets, defaultName: poker.store.defaultName, activeName: poker.store.activeName, publicUrl: poker.store.publicUrl, sounds: ctx.services.soundboard?.list?.() || [] });
   const xylemState = () => ({
     allmind: ctx.version,
     pack: xylem.status(),
@@ -259,7 +259,7 @@ export function register(ctx) {
     'POST /api/poker/start': async (b) => { await poker.startSession({ preset: b.preset ? String(b.preset) : undefined }); return { poker: pokerPanel() }; },
     'POST /api/poker/stop': async () => { await poker.stopSession(); return { poker: pokerPanel() }; },
     'POST /api/poker/act': (b) => { poker.stanAct(String(b.action || '')); return { poker: pokerPanel() }; },
-    'POST /api/poker/settings': (b) => ({ settings: poker.updateSettings(b.settings || {}), poker: pokerPanel() }),
+    'POST /api/poker/settings': async (b) => { const settings = poker.updateSettings(b.settings || {}); await poker.pageIdle(); return { settings, poker: pokerPanel() }; },
     'POST /api/poker/preset-save': (b) => { poker.store.savePreset(String(b.name || '')); return { poker: pokerPanel() }; },
     'POST /api/poker/preset-load': (b) => { poker.loadPreset(String(b.name || '')); return { poker: pokerPanel() }; },
     'POST /api/poker/preset-delete': (b) => { poker.store.deletePreset(String(b.name || '')); return { poker: pokerPanel() }; },

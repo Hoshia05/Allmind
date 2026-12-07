@@ -68,7 +68,7 @@ export class Poker {
   pageIdle() { return this.pageOp; }
 
   // ---------- views ----------
-  get link() { return this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
+  get link() { return this.settings.teamPage && this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
   _snap() {
     return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, now: this.clock.now() };
   }
@@ -94,19 +94,23 @@ export class Poker {
   }
 
   // ---------- chat notices (paced; the team-page link is sent even with notices off) ----------
-  _notice(text, force = false) {
+  _notice(text, force = false, token = null) {
     if (!force && !this.cfg?.notices) return;
     if (!this.chatSender?.configured?.() || !this.chatSender?.loggedIn?.()) return;
-    this.noticeQueue.push(text);
+    this.noticeQueue.push({ text, token });
     while (this.noticeQueue.length > NOTICE_QUEUE) this.noticeQueue.shift();
     this._pumpNotices();
   }
   _pumpNotices() {
+    while (this.noticeQueue.length && this.noticeQueue[0].token && this.noticeQueue[0].token !== this.pageInfo?.token) {
+      this.noticeQueue.shift();
+    }
     if (this.timers.notice != null || !this.noticeQueue.length) return;
     const wait = this.lastNoticeAt + this.delays.notice - this.clock.now();
     if (wait > 0) { this._timer('notice', wait, () => this._pumpNotices()); return; }
+    const next = this.noticeQueue.shift();
     this.lastNoticeAt = this.clock.now();
-    Promise.resolve(this.chatSender.sendChat(this.noticeQueue.shift())).catch((e) => this.log(`채팅 알림을 못 보냈어요: ${e.message}`));
+    Promise.resolve(this.chatSender.sendChat(next.text)).catch((e) => this.log(`채팅 알림을 못 보냈어요: ${e.message}`));
     if (this.noticeQueue.length) this._timer('notice', this.delays.notice, () => this._pumpNotices());
   }
 
@@ -125,7 +129,7 @@ export class Poker {
       this.session = new Session({ stack: cfg.stack, firstButton: this.firstButton });
       this.cfg = cfg;
       this.phase = 'hand';
-      this._notice('🃏 채팅 팀 vs 호시아 포커 시작! 카드 얘기는 채팅 금지!', true);
+      this._notice('🃏 채팅 팀 vs 호시아 포커 시작! 카드 얘기는 채팅 금지!');
       await this._syncPage();
       this._beginHand();
     } catch (e) {
@@ -154,9 +158,9 @@ export class Poker {
 
   // the link goes out as a message of its own (chat's limit is 100 characters), never inside a longer sentence
   _announceLink() {
-    if (!this.link) return;
+    if (!this.link || !this.pageInfo) return;
     if ([...this.link].length > LINK_MAX) { this.warning = '링크가 너무 길어서 채팅으로 못 보내요. 위 링크를 복사해서 직접 채팅에 올려 주세요'; return; }
-    this._notice(this.link, true);
+    this._notice(this.link, true, this.pageInfo.token);
   }
 
   _assets() {
@@ -184,6 +188,7 @@ export class Poker {
   async _closePage(reason) {
     const page = this.pageInfo;
     if (!page) return;
+    this.noticeQueue = this.noticeQueue.filter((item) => item.token !== page.token);
     try { this.publicPage.broadcast('state', this.teamView()); this.publicPage.broadcast('end', { reason }); } catch {}
     this.pageInfo = null;
     this.warning = null;

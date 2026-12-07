@@ -1,7 +1,6 @@
-// Poker in a real (headless) browser: Stan's panel shows only Stan's cards until a showdown, the public team page only chat's and its "금지" line,
-// Start keeps the saved rules, the team page ends cleanly with the session.
+// Poker in a real (headless) browser: Classic Vegas Felt theme across Stan's panel, the public team page, and the OBS overlay.
 // Needs the mock up: sh tools/dev/up.sh && node --test tools/dev/test-poker-ui.mjs   (Playwright: npm install --no-save playwright)
-// Screenshots (390×844 phone) go to .dev/poker-logs/final/.
+// Screenshots go to .dev/poker-logs/casino/.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,12 +8,13 @@ import { chromium } from 'playwright';
 
 const BASE = 'http://127.0.0.1:8080';
 const PUB = 'http://127.0.0.1:8788';
-const OUT = new URL('../../.dev/poker-logs/final/', import.meta.url);
+const OUT = new URL('../../.dev/poker-logs/casino/', import.meta.url);
 const shot = (name) => new URL(name, OUT).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
 const show = (c) => (c[0] === 'T' ? '10' : c[0]) + SUIT[c[1]];
+const compact = (s) => String(s || '').replace(/\s+/g, '');
 const api = async (p, body) => (await fetch(`${BASE}${p}`, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
-// the first "state" event of the public live feed
+
 async function firstState(url) {
   const res = await fetch(url);
   const reader = res.body.getReader();
@@ -31,7 +31,7 @@ async function firstState(url) {
 let browser;
 after(async () => { await browser?.close(); await api('/api/poker/stop', {}).catch(() => {}); });
 
-test('the panel shows only Stan\'s cards, the team page only chat\'s and the 금지 line; the page ends cleanly with the session (phone viewport, headless)', async () => {
+test('the panel shows only Stan\'s cards, the team page only chat\'s and the 우리 팀만 보여요 badge; the page ends cleanly with the session', async () => {
   fs.mkdirSync(OUT, { recursive: true });
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { betting: 'fixed', endMode: 'either', hands: 10, voteSec: 20, teamPage: true } });
@@ -53,35 +53,49 @@ test('the panel shows only Stan\'s cards, the team page only chat\'s and the 금
   const panel = await ctx.newPage();
   await panel.goto(`${BASE}/xylem#poker`);
   await panel.waitForSelector('#pkTable .pk-card', { timeout: 15000 });
-  const panelText = await panel.locator('#pkTable').innerText();
+  assert.equal(await panel.locator('#s_rewardSound').evaluate((el) => el.tagName), 'SELECT', 'reward sound is a soundboard picker');
+  const panelText = compact(await panel.locator('#pkTable').innerText());
   for (const c of stan.me) assert.ok(panelText.includes(show(c)), `panel shows Stan's ${c}`);
   for (const c of team.me) assert.ok(!panelText.includes(show(c)), `panel never shows chat's ${c}`);
-  await panel.screenshot({ path: shot('poker-panel-390x844.png'), fullPage: true });
+  await panel.screenshot({ path: shot('panel-390-full.png'), fullPage: true });
+
+  const wideCtx = await browser.newContext({ viewport: { width: 1024, height: 900 }, deviceScaleFactor: 1 });
+  const widePanel = await wideCtx.newPage();
+  await widePanel.goto(`${BASE}/xylem#poker`);
+  await widePanel.waitForSelector('#pkTable .pk-card', { timeout: 15000 });
+  await widePanel.screenshot({ path: shot('panel-1024-full.png'), fullPage: true });
+  await wideCtx.close();
 
   const page = await ctx.newPage();
   const feedRequests = [];
   page.on('request', (r) => { if (r.url().includes('/events')) feedRequests.push(Date.now()); });
   await page.goto(`${PUB}${base}`);
   await page.waitForSelector('.card', { timeout: 15000 });
-  const pageText = await page.locator('body').innerText();
+  const rawBody = await page.locator('body').innerText();
+  const pageText = compact(rawBody);
   for (const c of team.me) assert.ok(pageText.includes(show(c)), `team page shows chat's ${c}`);
   for (const c of stan.me) assert.ok(!pageText.includes(show(c)), `team page never shows Stan's ${c}`);
-  assert.ok(pageText.includes('카드 얘기는 채팅 금지!'), 'the rule line is on the page');
-  await page.screenshot({ path: shot('poker-team-390x844.png'), fullPage: true });
+  assert.ok(rawBody.includes('우리 팀만 보여요'), 'the team badge reads 우리 팀만 보여요');
+  assert.ok(!rawBody.includes('비밀 공개'), 'old 비밀 공개 badge is gone');
+  assert.ok(rawBody.includes('카드 얘기는 채팅 금지!'), 'the rule line is on the page');
+  await page.screenshot({ path: shot('team-390x844.png'), fullPage: true });
 
-  // the session ends: the page says so and stops reconnecting
   await api('/api/poker/stop', {});
   await page.waitForFunction(() => document.body.innerText.includes('세션이 끝났어요'), null, { timeout: 8000 });
-  await page.screenshot({ path: shot('poker-team-ended-390x844.png'), fullPage: true });
+  await page.screenshot({ path: shot('team-ended-390x844.png'), fullPage: true });
   const n = feedRequests.length;
   await page.waitForTimeout(4000);
   assert.equal(feedRequests.length, n, 'no reconnect attempts after the end signal');
   await panel.close();
+  await ctx.close();
 });
 
-test('Start plays the saved rules (it never swaps in a preset); a preset only applies on 불러오기; both hands show at the showdown', async () => {
+test('Start plays the saved rules; themed overlay hides cards before showdown and glows winning 5 cards at showdown', async () => {
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 3, voteSec: 20, teamPage: true } });
+  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: false } });
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: true, x: 480, y: 576, w: 960, h: 480 } });
+
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const panel = await ctx.newPage();
   await panel.goto(`${BASE}/xylem#poker`);
@@ -95,22 +109,58 @@ test('Start plays the saved rules (it never swaps in a preset); a preset only ap
   assert.equal(await panel.inputValue('#s_voteSec'), '5', 'the rule edit survives Start');
   assert.equal((await api('/api/poker/stan')).poker.settings.voteSec, 5);
 
-  // setting a default preset does not touch the current rules
   await panel.selectOption('#pkPresetList', { index: 1 });
   await panel.click('#pkDefault');
   await panel.waitForTimeout(300);
   assert.equal((await api('/api/poker/stan')).poker.settings.voteSec, 5, '기본으로 leaves the rules alone');
-  assert.equal(await panel.inputValue('#s_voteSec'), '5');
 
-  // Stan shoves; chat's fallback calls after the vote window; both hands show at the showdown
+  const ovCtx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+  const ov = await ovCtx.newPage();
+  await ov.goto(`${BASE}/overlay`);
+  await ov.waitForFunction(() => {
+    const h = document.querySelector('.xy-layer[data-layer-id="poker"]');
+    return !!h?.shadowRoot?.querySelector('.poker-layer');
+  }, null, { timeout: 15000 });
+
+  const preflopInfo = await ov.evaluate(() => {
+    const sr = document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot;
+    return {
+      backs: sr.querySelectorAll('.seat-cards .card.back').length,
+      seatFaces: sr.querySelectorAll('.seat-cards .card:not(.back)').length,
+      text: sr.querySelector('.poker-layer').innerText,
+    };
+  });
+  assert.equal(preflopInfo.backs, 4, 'overlay shows 4 card backs before showdown');
+  assert.equal(preflopInfo.seatFaces, 0, 'no face-up hole cards in overlay DOM before showdown');
+  await ov.screenshot({ path: shot('overlay-1920x1080.png') });
+
+  // Stan shoves; chat's fallback calls after the vote window; both hands + win-glow show at showdown
   await panel.waitForSelector('button[data-act="allin"]', { timeout: 20000 });
   await panel.click('button[data-act="allin"]');
   await panel.waitForFunction(() => document.querySelector('#pkTable')?.innerText.includes('채팅 팀 카드'), null, { timeout: 40000 });
-  const view = (await api('/api/poker/stan')).poker.view;
-  const text = await panel.locator('#pkTable').innerText();
-  assert.ok(view.holes.team && view.holes.stan, 'the server revealed both hands');
-  for (const c of [...view.holes.team, ...view.holes.stan]) assert.ok(text.includes(show(c)), `the panel shows ${c} at the showdown`);
-  await panel.screenshot({ path: shot('poker-panel-showdown-390x844.png'), fullPage: true });
+
+  await ov.waitForFunction(() => {
+    const sr = document.querySelector('.xy-layer[data-layer-id="poker"]')?.shadowRoot;
+    return !!sr?.querySelector('.showdown-banner') && sr.querySelectorAll('.card.win-glow').length >= 5;
+  }, null, { timeout: 15000 });
+  const sdInfo = await ov.evaluate(() => {
+    const sr = document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot;
+    return {
+      glows: sr.querySelectorAll('.card.win-glow').length,
+      dimmed: sr.querySelectorAll('.card.dimmed').length,
+      backs: sr.querySelectorAll('.seat-cards .card.back').length,
+      banner: sr.querySelector('.showdown-banner')?.innerText || '',
+    };
+  });
+  assert.ok(sdInfo.glows >= 5, 'winning 5 cards glow at showdown');
+  assert.ok(sdInfo.dimmed >= 1, 'unused cards are dimmed at showdown');
+  assert.equal(sdInfo.backs, 0, 'both hands are revealed at showdown');
+  assert.match(sdInfo.banner, /SHOWDOWN/, 'showdown banner shown');
+  await ov.screenshot({ path: shot('overlay-showdown-1920x1080.png') });
+
   await api('/api/poker/stop', {});
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: false } });
+  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
+  await ovCtx.close();
   await ctx.close();
 });

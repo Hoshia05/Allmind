@@ -15,11 +15,11 @@ const MAX_URL = 200;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
-export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, log = () => {}, now = Date.now } = {}) {
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, log = () => {}, now = Date.now } = {}) {
   let server = null;
   let token = '';
   let routes = new Map();
-  const live = new Set();
+  const live = new Map();
   let lastCapLog = -Infinity;
   let rejected = 0;
 
@@ -33,6 +33,14 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
   const sse = (res, ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+  const writeLive = (res, payload) => {
+    if (res.writableEnded || res.destroyed || res.writableLength > maxBuffer) {
+      live.get(res)?.();
+      try { res.destroy(); } catch {}
+      return;
+    }
+    try { res.write(payload); } catch { live.get(res)?.(); }
+  };
 
   function handle(req, res) {
     try {
@@ -74,11 +82,12 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     res.writeHead(200, headers({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
     res.write('retry: 3000\n\n');
     for (const [ev, data] of r.live()) sse(res, ev, data);
-    live.add(res);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
-    ping.unref?.();
     const drop = () => { clearInterval(ping); live.delete(res); };
+    const ping = setInterval(() => writeLive(res, ': ping\n\n'), 15000);
+    ping.unref?.();
+    live.set(res, drop);
     req.on('close', drop);
+    res.on('close', drop);
     res.on('error', drop);
   }
 
@@ -119,7 +128,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       server = null;
       token = '';
       routes = new Map();
-      for (const res of live) { try { res.end(); } catch {} }
+      for (const [res, drop] of [...live]) { drop(); try { res.end(); } catch {} }
       live.clear();
       if (!srv) return Promise.resolve();
       return new Promise((resolve) => { srv.close(() => resolve()); srv.closeAllConnections?.(); });
@@ -128,7 +137,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     broadcast(event, data) {
       if (!live.size) return;
       const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-      for (const res of live) { try { res.write(payload); } catch {} }
+      for (const res of [...live.keys()]) writeLive(res, payload);
     },
   };
 }

@@ -6,7 +6,7 @@
 //   no limit:    raise = the minimum raise, raise2x = double the current bet, raisepot = a pot-sized raise, allin = everything
 // A bet nobody can call goes back to its owner when the street closes, so heads-up needs no side pots.
 import crypto from 'node:crypto';
-import { evaluate, describe, cardStr } from './poker-eval.js';
+import { evaluate, bestFive, describe, cardStr } from './poker-eval.js';
 
 export const SIDES = ['team', 'stan'];
 const other = (p) => (p === 'team' ? 'stan' : 'team');
@@ -169,21 +169,27 @@ export class Hand {
 
   _showdown() {
     this.street = 'river';
-    const team = evaluate([...this.hole.team, ...this.fullBoard]);
-    const stan = evaluate([...this.hole.stan, ...this.fullBoard]);
+    const teamCards = [...this.hole.team, ...this.fullBoard];
+    const stanCards = [...this.hole.stan, ...this.fullBoard];
+    const team = evaluate(teamCards);
+    const stan = evaluate(stanCards);
     const desc = { team: describe(team), stan: describe(stan) };
-    if (team === stan) return this._finish('showdown', null, desc);
-    this._finish('showdown', team > stan ? 'team' : 'stan', desc);
+    const winCards = [...new Set([
+      ...(team >= stan ? bestFive(teamCards) : []),
+      ...(stan >= team ? bestFive(stanCards) : []),
+    ])];
+    if (team === stan) return this._finish('showdown', null, desc, winCards);
+    this._finish('showdown', team > stan ? 'team' : 'stan', desc, winCards);
   }
 
-  _finish(reason, winner, desc = null) {
+  _finish(reason, winner, desc = null, winCards = null) {
     const { team, stan } = this.players;
     const pot = this.pot;
     const payouts = { team: 0, stan: 0 };
     if (winner) payouts[winner] = pot;
     else { payouts.team = team.committed; payouts.stan = stan.committed; }
     team.stack += payouts.team; stan.stack += payouts.stan;
-    this.result = { reason, winners: winner ? [winner] : [...SIDES], split: !winner, payouts, pot, desc, reveal: reason === 'showdown' };
+    this.result = { reason, winners: winner ? [winner] : [...SIDES], split: !winner, payouts, pot, desc, winCards, reveal: reason === 'showdown' };
     this.status = 'over';
     this.toAct = null;
     if (reason === 'showdown') this.street = 'river';

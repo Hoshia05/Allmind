@@ -47,7 +47,7 @@ import { createPublicPage } from './public-page.js';
 import { ApiV1, publicChat } from './api.js';
 import MODULE_LIST from './modules-list.js'; // null from source (discover modules/*/ at start); a static list in the exe
 
-const VERSION = '0.59.0';
+const VERSION = '0.59.1';
 // Flags only (in the exe, argv[1] can be the exe path itself).
 const args = new Set(process.argv.slice(1).filter((a) => a.startsWith('--')));
 const config = loadConfig();
@@ -1328,7 +1328,7 @@ async function main() {
     log: (...a) => console.log(...a),
     services: {
       obs, vts, tts,
-      soundboard: { play: (id) => soundboard.play(String(id || '')) },
+      soundboard: { play: (id) => soundboard.play(String(id || '')), list: () => soundboard.sounds },
       // the chat as a module may use it: live lines, the dashboard list, viewers seen, lines from elsewhere, a highlight
       chat: {
         on: (ev, fn) => { if (ev !== 'live-chat') throw new Error(`chat.on: only 'live-chat'`); chzzk.on(ev, fn); },

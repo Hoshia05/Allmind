@@ -1,122 +1,311 @@
-// 포커 panel on the Xylem page: start/stop a session, Stan's own cards and action buttons, the rules (settings + named presets) and
+// 포커 panel on the Xylem page — Classic Vegas Felt theme.
+// Start/stop a session, Stan's own cards and action buttons, the rules (settings + named presets + soundboard picker) and
 // the public tunnel address. Stan's cards come only from the PIN-protected /api/poker/* routes; the OBS overlay and the team page never get them.
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
-const STREET = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버' };
+const STREET = { preflop: '프리플랍', flop: '플롭', turn: '턴', river: '리버' };
 const num = (n) => Number(n || 0).toLocaleString('en-US');
+const rankOf = (c) => (c[0] === 'T' ? '10' : c[0]);
+const isRed = (c) => c[1] === 'd' || c[1] === 'h';
+
+const CSS = `
+  .pk-panel {
+    --felt-light: #1f8a52; --felt-mid: #126138; --felt-dark: #0a4528;
+    --gold: #e8c46a; --gold-bright: #f7df96; --gold-dark: #9c7426;
+    --leather-bg: linear-gradient(180deg, #251b15 0%, #16100c 100%);
+    --text-main: #f8f5ec; --text-sub: #d7cfb8; --text-muted: #a69c82;
+    --suit-red: #c8323a; --suit-black: #171a21;
+    --font-ui: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-num: 'Georgia', 'Times New Roman', serif;
+    font-family: var(--font-ui); color: var(--text-main); word-break: keep-all;
+    border-radius: 16px; padding: 16px;
+    background-color: var(--felt-dark);
+    background-image:
+      radial-gradient(ellipse at 50% 42%, rgba(36, 150, 90, 0.45) 0%, rgba(16, 87, 50, 0.35) 55%, rgba(6, 38, 22, 0.85) 100%),
+      radial-gradient(circle at 50% 45%, var(--felt-light) 0%, var(--felt-mid) 52%, var(--felt-dark) 100%);
+    border: 1.5px solid var(--gold-dark);
+  }
+  .pk-title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .pk-title-row h1 { margin: 0; font-size: 20px; font-weight: 900; color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.55); }
+  .pk-status-pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px;
+    background: rgba(15, 11, 8, 0.65); border: 1px solid rgba(232, 196, 106, 0.35); color: var(--text-sub); font-size: 12px; font-weight: 800;
+  }
+  .pk-status-pill.live { background: rgba(31, 138, 82, 0.35); border-color: #48c982; color: #b7ffda; }
+  .pk-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
+  .pk-col { display: flex; flex-direction: column; gap: 14px; }
+  @media (min-width: 768px) { .pk-grid { grid-template-columns: 1.05fr 0.95fr; gap: 16px; } }
+
+  .pk-sec {
+    border-radius: 14px; padding: 15px 15px 16px;
+    background: linear-gradient(180deg, rgba(16, 62, 37, 0.88) 0%, rgba(10, 39, 23, 0.94) 100%);
+    border: 1.5px solid var(--gold-dark);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.45), inset 0 1px 0 rgba(232, 196, 106, 0.22);
+    display: flex; flex-direction: column; gap: 11px;
+  }
+  .pk-sec.leather { background: var(--leather-bg); }
+  .pk-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(232, 196, 106, 0.22); }
+  .pk-sec-head h2 { margin: 0; font-size: 15px; font-weight: 900; color: var(--gold-bright); letter-spacing: 0.2px; }
+  .pk-sec-head small { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+
+  .pk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .pk-in-row { display: flex; align-items: center; gap: 8px; }
+  .pk-in-row .pk-in { flex: 1; min-width: 0; }
+  .pk-help { font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+  .pk-help b { color: var(--gold-bright); }
+  .pk-warn { font-size: 12px; font-weight: 700; color: #ff9f7f; }
+  .pk-warn:empty { display: none; }
+
+  .pk-in, .pk-sel {
+    width: 100%; padding: 8px 11px; border-radius: 8px; background: #120e0b;
+    border: 1px solid rgba(232, 196, 106, 0.35); color: #f7f4ec; font-family: var(--font-ui); font-size: 13.5px; font-weight: 600; outline: none;
+  }
+  .pk-in.mono { font-family: 'Consolas', monospace; font-size: 12.5px; }
+  .pk-in.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+  .pk-rules { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  @media (min-width: 768px) { .pk-rules { grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
+  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; color: var(--gold); }
+  .pk-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-main); cursor: pointer; }
+  .pk-check input { width: 16px; height: 16px; accent-color: var(--gold); }
+
+  /* Casino Buttons */
+  .pk-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; border-radius: 9px;
+    font-family: var(--font-ui); font-weight: 800; font-size: 14px; cursor: pointer;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  }
+  .pk-btn:disabled { opacity: 0.42; cursor: default; box-shadow: none; }
+  .pk-btn.sm { padding: 6px 10px; font-size: 13px; border-radius: 7px; }
+  .pk-btn.call { background: linear-gradient(180deg, #1f8a52 0%, #115732 100%); border-color: #50c283; }
+  .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #e46b71; }
+  .pk-btn.raise { background: linear-gradient(180deg, #efd07e 0%, #b98829 100%); border-color: #fff0bd; color: #211504; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); }
+  .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold-dark); color: var(--gold-bright); }
+
+  /* Live Hand */
+  .pk-label { font-size: 12px; font-weight: 700; color: var(--gold); margin: 8px 0 5px; }
+  .pk-label:first-child { margin-top: 0; }
+  .pk-cards { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .pk-card {
+    position: relative; display: inline-flex; flex-direction: column; justify-content: space-between;
+    width: 48px; height: 68px; border-radius: 6px; padding: 3px 5px;
+    background: linear-gradient(165deg, #ffffff 0%, #f5f1e6 100%); color: var(--suit-black);
+    border: 1px solid #d5ccb8; box-shadow: 0 4px 10px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.9);
+    user-select: none; flex-shrink: 0;
+  }
+  .pk-card.md { width: 58px; height: 82px; border-radius: 7px; padding: 4px 6px; }
+  .pk-card.red { color: var(--suit-red); }
+  .pk-card .corner { display: flex; flex-direction: column; align-items: center; line-height: 0.92; align-self: flex-start; font-family: var(--font-num); font-weight: 700; }
+  .pk-card .corner .rank { font-size: 14px; }
+  .pk-card .corner .suit-sm { font-size: 11px; margin-top: 1px; }
+  .pk-card .pip-center { position: absolute; top: 54%; left: 53%; transform: translate(-50%, -50%); font-size: 24px; line-height: 1; font-family: var(--font-num); opacity: 0.95; }
+  .pk-card.md .corner .rank { font-size: 17px; }
+  .pk-card.md .corner .suit-sm { font-size: 12px; }
+  .pk-card.md .pip-center { font-size: 30px; }
+  .pk-card.empty { background: rgba(5, 32, 18, 0.45); border: 1.5px dashed rgba(232, 196, 106, 0.35); box-shadow: inset 0 2px 8px rgba(0,0,0,0.45); }
+  .pk-card.win-glow { border: 2px solid var(--gold-bright); box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 14px 3px rgba(232, 196, 106, 0.7); transform: translateY(-2px); }
+  .pk-card.dimmed { opacity: 0.6; filter: saturate(0.75); }
+
+  .pk-plates { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+  .pk-seat {
+    display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: 10px;
+    background: var(--leather-bg); border: 1.5px solid var(--gold-dark); box-shadow: 0 4px 12px rgba(0,0,0,0.55);
+  }
+  .pk-seat.turn { border-color: var(--gold-bright); box-shadow: 0 0 0 1px var(--gold), 0 0 14px rgba(232,196,106,0.38); }
+  .pk-seat-l { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 800; }
+  .pk-seat-r { font-size: 14px; font-weight: 700; color: var(--gold-bright); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+  .pk-seat-r .bet { font-family: var(--font-ui); font-size: 12px; color: var(--text-sub); font-weight: 600; }
+  .pk-d {
+    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #fff 0%, #e7e1d1 70%, #c8bfa8 100%);
+    color: #1c1610; font-family: var(--font-num); font-weight: 800; font-size: 11px; border: 1.5px solid var(--gold-dark);
+  }
+  .pk-badge {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 11px; font-weight: 700;
+  }
+  .pk-badge.rebuy { background: rgba(200, 50, 58, 0.25); border-color: #d95b62; color: #ffd5d8; }
+  .pk-act-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .pk-act-bar .pk-btn { width: 100%; padding: 10px 6px; }
+  .pk-vote-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pk-vpill {
+    padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,0.35); border: 1px solid rgba(232,196,106,0.28);
+    font-size: 12px; font-weight: 700; color: var(--text-sub);
+  }
+  .pk-vpill.lead { border-color: var(--gold); color: var(--gold-bright); background: rgba(232,196,106,0.14); }
+  .pk-result { font-weight: 800; margin-top: 8px; color: var(--gold-bright); font-size: 14px; }
+`;
 
 export function mount(el, x) {
   const { esc } = x;
-  let data = null;          // { view, settings, presets, defaultName, activeName, publicUrl }
+  let data = null; // { view, settings, presets, defaultName, activeName, publicUrl, sounds }
   let es = null;
   let clock = null;
-  let formDirty = false;
 
-  el.innerHTML = `
-    <h1>🃏 포커 <span class="pill" id="pkState"></span></h1>
-    <div class="grid2">
-      <section class="card">
-        <h2>세션</h2>
-        <div class="row">
-          <button class="btn accent" id="pkStart">시작</button>
-          <button class="btn danger" id="pkStop">끝내기</button>
-        </div>
-        <div class="hint" id="pkWarn" style="margin-top:8px;color:var(--warn)"></div>
-        <div class="copy" id="pkLinkRow" style="margin-top:8px" hidden><code id="pkLink"></code><button class="btn sm" id="pkCopy">복사</button></div>
-        <div class="hint" style="margin-top:8px">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</div>
-      </section>
-      <section class="card">
-        <h2>팀 카드 공개 주소</h2>
-        <label class="field">터널 주소 (예: https://내이름.ts.net 또는 https://poker.example.com)
-          <input class="in" id="pkUrl" placeholder="https://…" maxlength="200">
-        </label>
-        <div class="row"><button class="btn sm" id="pkUrlSave">저장</button><span class="hint" id="pkPort"></span></div>
-        <div class="hint" style="margin-top:6px">Tailscale Funnel / Cloudflare Tunnel이 이 컴퓨터의 <b>공개 페이지 포트</b>(기본 8788)로 이어지게 해 주세요. 세션을 시작할 때마다 새 링크가 생기고, 끝나면 닫혀요. 대시보드(8787)는 터널에 연결하지 마세요.</div>
-      </section>
+  el.innerHTML = `<div class="pk-panel">
+    <div class="pk-title-row"><h1>🃏 포커</h1><span class="pk-status-pill" id="pkState">쉬는 중</span></div>
+    <div class="pk-grid">
+      <div class="pk-col">
+        <section class="pk-sec">
+          <div class="pk-sec-head"><h2>세션</h2></div>
+          <div class="pk-row">
+            <button class="pk-btn call sm" id="pkStart">시작</button>
+            <button class="pk-btn fold sm" id="pkStop">끝내기</button>
+          </div>
+          <div class="pk-warn" id="pkWarn"></div>
+          <div class="pk-in-row" id="pkLinkRow" hidden>
+            <input class="pk-in mono" id="pkLink" type="text" readonly>
+            <button class="pk-btn leather sm" id="pkCopy" style="flex-shrink:0">복사</button>
+          </div>
+          <p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p>
+        </section>
+
+        <section class="pk-sec">
+          <div class="pk-sec-head"><h2>팀 카드 공개 주소</h2></div>
+          <label class="pk-field">터널 주소 (예: https://내이름.ts.net 또는 https://poker.example.com)
+            <input class="pk-in mono" id="pkUrl" placeholder="https://…" maxlength="200">
+          </label>
+          <div class="pk-row"><button class="pk-btn leather sm" id="pkUrlSave">저장</button><span class="pk-help" id="pkPort"></span></div>
+          <p class="pk-help">Tailscale Funnel / Cloudflare Tunnel이 이 컴퓨터의 <b>공개 페이지 포트</b>(기본 8788)로 이어지게 해 주세요. 세션을 시작할 때마다 새 링크가 생기고, 끝나면 닫혀요. 대시보드(8787)는 터널에 연결하지 마세요.</p>
+        </section>
+
+        <section class="pk-sec leather">
+          <div class="pk-sec-head"><h2>내 판</h2><small id="pkHand"></small></div>
+          <div id="pkTable"></div>
+        </section>
+      </div>
+
+      <div class="pk-col">
+        <section class="pk-sec">
+          <div class="pk-sec-head"><h2>룰</h2><small>바꾸면 바로 저장돼요 · 다음 판부터 적용</small></div>
+          <div class="pk-rules">
+            <label class="pk-field pk-span2">베팅 방식<select class="pk-sel" id="s_betting"><option value="fixed">고정 한도 (레이즈 한 단위)</option><option value="nolimit">노 리밋 (2배 · 팟 · 올인)</option></select></label>
+            <label class="pk-field">스트리트당 레이즈 한도 (고정)<input class="pk-in num" id="s_maxRaises" type="number" min="1" max="6"></label>
+            <label class="pk-field">시작 칩 (양쪽)<input class="pk-in num" id="s_stack" type="number" min="4"></label>
+            <label class="pk-field">스몰 블라인드<input class="pk-in num" id="s_sb" type="number" min="1"></label>
+            <label class="pk-field">빅 블라인드<input class="pk-in num" id="s_bb" type="number" min="2"></label>
+            <label class="pk-field">채팅 투표 시간 (초)<input class="pk-in num" id="s_voteSec" type="number" min="5" max="60"></label>
+            <label class="pk-field">판 수<input class="pk-in num" id="s_hands" type="number" min="1" max="500"></label>
+            <label class="pk-field pk-span2">동률·무투표일 때<select class="pk-sel" id="s_fallback"><option value="passive">체크, 안 되면 콜</option><option value="checkfold">체크, 안 되면 폴드</option></select></label>
+            <label class="pk-field pk-span2">끝나는 조건<select class="pk-sel" id="s_endMode"><option value="either">먼저 닿는 쪽 (판 수 또는 한 쪽 파산)</option><option value="hands">정해진 판 수 (칩이 떨어지면 리바이)</option><option value="bust">한 쪽이 파산할 때까지 (판 수 무시)</option></select></label>
+            <label class="pk-field pk-span2">이긴 쪽 보상<select class="pk-sel" id="s_reward"><option value="none">없음</option><option value="tts">음성</option><option value="sound">효과음</option><option value="both">음성 + 효과음</option></select></label>
+            <label class="pk-field pk-span2">보상 음성 문장<input class="pk-in" id="s_rewardText" maxlength="100" placeholder="예: 채팅 팀 만세!"></label>
+            <label class="pk-field pk-span2">보상 효과음 (사운드보드)<select class="pk-sel" id="s_rewardSound"><option value="">없음</option></select></label>
+            <label class="pk-check pk-span2"><input type="checkbox" id="s_notices"><span>채팅에 진행 알림 보내기</span></label>
+            <label class="pk-check pk-span2"><input type="checkbox" id="s_teamPage"><span>팀 카드 페이지 열기 (끄면 채팅은 카드를 못 봐요)</span></label>
+          </div>
+        </section>
+
+        <section class="pk-sec">
+          <div class="pk-sec-head"><h2>프리셋</h2></div>
+          <div class="pk-row">
+            <select class="pk-sel" id="pkPresetList" style="flex:1;min-width:80px"></select>
+            <button class="pk-btn leather sm" id="pkLoad">불러오기</button>
+            <button class="pk-btn leather sm" id="pkDefault">기본으로</button>
+            <button class="pk-btn fold sm" id="pkDelete">지우기</button>
+          </div>
+          <div class="pk-in-row">
+            <input class="pk-in" id="pkName" maxlength="20" placeholder="새 이름">
+            <button class="pk-btn raise sm" id="pkSave" style="flex-shrink:0">지금 룰을 저장</button>
+          </div>
+        </section>
+      </div>
     </div>
-    <section class="card">
-      <h2>내 판 <span class="muted small" id="pkHand"></span></h2>
-      <div id="pkTable"></div>
-    </section>
-    <section class="card">
-      <h2>룰 <span class="muted small">바꾸면 바로 저장돼요 · 다음 판부터 적용</span></h2>
-      <div class="grid2">
-        <label class="field">베팅 방식<select class="in" id="s_betting"><option value="fixed">고정 한도 (레이즈 한 단위)</option><option value="nolimit">노 리밋 (2배 · 팟 · 올인)</option></select></label>
-        <label class="field">스트리트당 레이즈 한도 (고정)<input id="s_maxRaises" type="number" min="1" max="6"></label>
-        <label class="field">시작 칩 (양쪽)<input id="s_stack" type="number" min="4"></label>
-        <label class="field">스몰 블라인드<input id="s_sb" type="number" min="1"></label>
-        <label class="field">빅 블라인드<input id="s_bb" type="number" min="2"></label>
-        <label class="field">채팅 투표 시간 (초)<input id="s_voteSec" type="number" min="5" max="60"></label>
-        <label class="field">동률·무투표일 때<select class="in" id="s_fallback"><option value="passive">체크, 안 되면 콜</option><option value="checkfold">체크, 안 되면 폴드</option></select></label>
-        <label class="field">끝나는 조건<select class="in" id="s_endMode"><option value="either">먼저 닿는 쪽 (판 수 또는 한 쪽 파산)</option><option value="hands">정해진 판 수 (칩이 떨어지면 리바이)</option><option value="bust">한 쪽이 파산할 때까지 (판 수 무시)</option></select></label>
-        <label class="field">판 수<input id="s_hands" type="number" min="1" max="500"></label>
-        <label class="field">이긴 쪽 보상<select class="in" id="s_reward"><option value="none">없음</option><option value="tts">음성</option><option value="sound">효과음</option><option value="both">음성 + 효과음</option></select></label>
-        <label class="field">보상 음성 문장<input class="in" id="s_rewardText" maxlength="100" placeholder="예: 채팅 팀 만세!"></label>
-        <label class="field">보상 효과음 (사운드보드 id)<input class="in" id="s_rewardSound" maxlength="200"></label>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label class="check"><input type="checkbox" id="s_notices"> 채팅에 진행 알림 보내기</label>
-        <label class="check"><input type="checkbox" id="s_teamPage"> 팀 카드 페이지 열기 (끄면 채팅은 카드를 못 봐요)</label>
-      </div>
-    </section>
-    <section class="card">
-      <h2>프리셋</h2>
-      <div class="row"><select class="in" id="pkPresetList"></select>
-        <button class="btn sm" id="pkLoad">불러오기</button><button class="btn sm" id="pkDefault">기본으로</button><button class="btn sm danger" id="pkDelete">지우기</button></div>
-      <div class="row" style="margin-top:8px"><input class="in" id="pkName" maxlength="20" placeholder="새 이름"><button class="btn sm" id="pkSave">지금 룰을 저장</button></div>
-    </section>`;
+  </div>`;
+
   const $ = (id) => el.querySelector(`#${id}`);
   const FIELDS = ['betting', 'maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'fallback', 'endMode', 'hands', 'reward', 'rewardText', 'rewardSound'];
   const BOOLS = ['notices', 'teamPage'];
 
-  const card = (c) => `<span class="pk-card${c[1] === 'd' || c[1] === 'h' ? ' red' : ''}">${esc((c[0] === 'T' ? '10' : c[0]) + (SUIT[c[1]] || ''))}</span>`;
-  const cardRow = (list, slots) => `<span class="pk-cards">${Array.from({ length: Math.max(slots, list.length) }, (_, i) => (list[i] ? card(list[i]) : '<span class="pk-card empty"></span>')).join('')}</span>`;
+  function cardCls(c, v) {
+    const r = v?.result;
+    if (!r?.reveal || !r?.winCards) return '';
+    return r.winCards.includes(c) ? 'win-glow' : 'dimmed';
+  }
+  const card = (c, sizeCls, v) => {
+    const u = SUIT[c[1]] || '';
+    const extra = cardCls(c, v);
+    return `<div class="pk-card${sizeCls ? ` ${sizeCls}` : ''}${isRed(c) ? ' red' : ''}${extra ? ` ${extra}` : ''}">`
+      + `<span class="corner"><span class="rank">${esc(rankOf(c))}</span><span class="suit-sm">${u}</span></span>`
+      + `<span class="pip-center">${u}</span></div>`;
+  };
+  const cardRow = (list, slots, sizeCls, v) => `<div class="pk-cards">${Array.from({ length: Math.max(slots, list.length) }, (_, i) => (list[i] ? card(list[i], sizeCls, v) : `<div class="pk-card${sizeCls ? ` ${sizeCls}` : ''} empty"></div>`)).join('')}</div>`;
+  const actBtnCls = (a) => (a === 'fold' ? 'fold' : (a === 'raise' || a === 'raise2x' || a === 'raisepot' || a === 'allin') ? 'raise' : 'call');
 
   function renderTable() {
     const v = data?.view;
     const idle = !v || v.phase === 'idle';
-    $('pkState').textContent = idle ? '쉬는 중' : v.session?.over ? '끝남' : '진행 중';
-    $('pkHand').textContent = !idle && v.handNo ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${STREET[v.street] || ''}` : '';
+    const stateEl = $('pkState');
+    stateEl.textContent = idle ? '쉬는 중' : v.session?.over ? '끝남' : '진행 중';
+    stateEl.classList.toggle('live', !idle && !v.session?.over);
+    $('pkHand').textContent = !idle && v.handNo ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${v.result?.reveal ? '쇼다운' : (STREET[v.street] || '')}` : '';
     $('pkStart').disabled = !idle;
     $('pkStop').disabled = idle;
     $('pkWarn').textContent = v?.warning || '';
     const link = v?.teamLink;
     $('pkLinkRow').hidden = !link;
-    $('pkLink').textContent = link || '';
-    if (idle) { $('pkTable').innerHTML = '<p class="muted">세션을 시작하면 여기에 판이 나와요.</p>'; return; }
-    const seat = (side, name) => `<div class="pk-seat${v.toAct === side ? ' turn' : ''}"><b>${name}${v.button === side && v.hasHand ? ' (딜러)' : ''}</b><span>${num(v.stacks?.[side])}${v.bets?.[side] ? ` · 베팅 ${num(v.bets[side])}` : ''}${v.rebuys?.[side] ? ` · 리바이 ${v.rebuys[side]}` : ''}</span></div>`;
-    let html = `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2) : cardRow([], 2)}`
-      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5)}`
-      + seat('team', '채팅 팀') + seat('stan', '나');
+    $('pkLink').value = link || '';
+    if (idle) { $('pkTable').innerHTML = '<p class="pk-help">세션을 시작하면 여기에 판이 나와요.</p>'; return; }
+
+    const seat = (side, name) => {
+      const turn = v.toAct === side;
+      const badges = [
+        v.button === side && v.hasHand ? '<span class="pk-d" title="딜러">D</span>' : '',
+        side === 'stan' && turn ? '<span class="pk-badge">내 차례</span>' : '',
+        v.rebuys?.[side] ? `<span class="pk-badge rebuy">리바이 ${v.rebuys[side]}</span>` : '',
+      ].join('');
+      return `<div class="pk-seat${turn ? ' turn' : ''}"><div class="pk-seat-l"><span>${name}</span>${badges}</div>`
+        + `<div class="pk-seat-r">${num(v.stacks?.[side])}${v.bets?.[side] ? ` <span class="bet">· 베팅 ${num(v.bets[side])}</span>` : ''}</div></div>`;
+    };
+
+    let html = `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2, 'md', v) : cardRow([], 2, 'md', v)}`
+      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5, '', v)}`
+      + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
+
+    if (v.legal) {
+      html += `<div class="pk-label">내 차례</div><div class="pk-act-bar">${v.legal.actions.map((a) => {
+        const extra = a === 'call' ? ` ${num(v.legal.callAmount)}` : v.legal.raiseTo?.[a] ? ` → ${num(v.legal.raiseTo[a])}` : '';
+        return `<button class="pk-btn ${actBtnCls(a)}" data-act="${esc(a)}">${esc(LABEL[a] || a)}${extra}</button>`;
+      }).join('')}</div>`;
+    }
     if (v.vote) {
       const left = Math.max(0, Math.ceil(((v.vote.endsAt || 0) - Date.now()) / 1000));
-      html += `<div class="pk-label">채팅 투표 ${v.vote.endsAt ? `${left}초` : ''} · ${v.vote.total || 0}명</div><div>${(v.vote.options || []).map((o) => `<span class="pill">!${esc(LABEL[o] || o)} ${v.vote.counts?.[o] || 0}</span>`).join(' ')}</div>`;
-    }
-    if (v.legal) {
-      html += `<div class="pk-label">내 차례</div><div class="row">${v.legal.actions.map((a) => {
-        const extra = a === 'call' ? ` ${num(v.legal.callAmount)}` : v.legal.raiseTo?.[a] ? ` → ${num(v.legal.raiseTo[a])}` : '';
-        return `<button class="btn ${a === 'fold' ? 'danger' : 'accent'}" data-act="${esc(a)}">${esc(LABEL[a] || a)}${extra}</button>`;
+      const top = Math.max(0, ...Object.values(v.vote.counts || {}));
+      html += `<div class="pk-label">채팅 투표 ${v.vote.endsAt ? `${left}초` : ''} · ${v.vote.total || 0}명</div><div class="pk-vote-pills">${(v.vote.options || []).map((o) => {
+        const n = v.vote.counts?.[o] || 0;
+        return `<span class="pk-vpill${top > 0 && n === top ? ' lead' : ''}">!${esc(LABEL[o] || o)} ${n}</span>`;
       }).join('')}</div>`;
     }
     if (v.result) {
       const who = v.result.split ? '무승부' : v.result.winners[0] === 'stan' ? '내가 이겼어요' : '채팅 팀이 이겼어요';
-      if (v.holes?.team) html += `<div class="pk-label">채팅 팀 카드</div>${cardRow(v.holes.team, 2)}`;
+      if (v.holes?.team) html += `<div class="pk-label">채팅 팀 카드</div>${cardRow(v.holes.team, 2, '', v)}`;
       html += `<p class="pk-result">${who} · 팟 ${num(v.result.pot)}${v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : ''}</p>`;
-    } else if (v.last?.label) html += `<p class="muted small">${esc(v.last.label)}</p>`;
+    } else if (v.last?.label) html += `<p class="pk-help" style="margin-top:6px">${esc(v.last.label)}</p>`;
     if (v.session?.over) html += `<p class="pk-result">세션 끝${v.session.reason === 'error' ? ' (오류로 멈췄어요)' : ''} — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
     $('pkTable').innerHTML = html;
   }
+
+  function fillSounds(selected) {
+    const list = data?.sounds || [];
+    const opts = ['<option value="">없음</option>', ...list.map((s) => `<option value="${esc(s.id)}">${esc(s.title || s.id)}</option>`)];
+    if (selected && !list.some((s) => s.id === selected)) {
+      opts.push(`<option value="${esc(selected)}">${esc(selected)} (없음)</option>`);
+    }
+    $('s_rewardSound').innerHTML = opts.join('');
+  }
+
   function fillForm() {
     const s = data?.settings;
     if (!s) return;
+    fillSounds(s.rewardSound);
     for (const k of FIELDS) $(`s_${k}`).value = s[k];
     for (const k of BOOLS) $(`s_${k}`).checked = !!s[k];
     $('pkUrl').value = data.publicUrl || '';
     const names = Object.keys(data.presets || {});
-    const opts = names.map((n) => `<option value="${esc(n)}"${n === data.activeName ? ' selected' : ''}>${esc(n)}${n === data.defaultName ? ' (기본)' : ''}</option>`).join('');
-    $('pkPresetList').innerHTML = opts;
-    formDirty = false;
+    $('pkPresetList').innerHTML = names.map((n) => `<option value="${esc(n)}"${n === data.activeName ? ' selected' : ''}>${esc(n)}${n === data.defaultName ? ' (기본)' : ''}</option>`).join('');
   }
+
   function apply(r) {
     if (!r?.ok || !r.poker) return false;
     data = r.poker;
@@ -134,7 +323,7 @@ export function mount(el, x) {
 
   $('pkStart').onclick = () => act('/api/poker/start', {}, true);
   $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}); };
-  $('pkCopy').onclick = () => x.copy($('pkLink').textContent);
+  $('pkCopy').onclick = () => x.copy($('pkLink').value);
   $('pkUrlSave').onclick = () => act('/api/poker/public-url', { url: $('pkUrl').value }, true).then((r) => { if (r.ok) x.toast('저장했어요'); });
   $('pkLoad').onclick = () => act('/api/poker/preset-load', { name: $('pkPresetList').value }, true);
   $('pkDefault').onclick = () => act('/api/poker/preset-default', { name: $('pkPresetList').value }, true);
@@ -149,7 +338,6 @@ export function mount(el, x) {
     act('/api/poker/settings', { settings }, true);
   });
 
-  // Stan's own live feed (his cards; PIN-protected route). The countdown redraws once a second while a vote is open.
   es = new EventSource('/api/poker/stan-events');
   es.addEventListener('state', (e) => {
     try { if (data) { data.view = JSON.parse(e.data); renderTable(); syncClock(); } } catch {}
@@ -160,9 +348,7 @@ export function mount(el, x) {
     else if (!need && clock !== null) { clearInterval(clock); clock = null; }
   }
   const style = document.createElement('style');
-  style.textContent = `.pk-cards{display:inline-flex;gap:6px}.pk-card{display:inline-flex;align-items:center;justify-content:center;width:44px;height:62px;border-radius:7px;background:#fff;color:#1b1f2a;font-weight:800;font-size:20px;box-shadow:0 2px 5px rgba(0,0,0,.4)}
-    .pk-card.red{color:#d23a3a}.pk-card.empty{background:transparent;border:2px dashed var(--line);box-shadow:none}.pk-label{font-size:12.5px;color:var(--muted);margin:10px 0 4px}
-    .pk-seat{display:flex;justify-content:space-between;padding:6px 10px;margin-top:6px;border-radius:9px;background:var(--panel-2)}.pk-seat.turn{outline:2px solid var(--accent)}.pk-result{font-weight:800;margin-top:8px}`;
+  style.textContent = CSS;
   el.append(style);
   $('pkPort').textContent = '공개 페이지 포트: 기본 8788';
   load();

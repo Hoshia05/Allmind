@@ -373,6 +373,40 @@ test('end to end: the team page over real HTTP carries chat\'s cards and never S
   for (let i = 0; i < 3; i++) clock.advance(DELAYS.runout);
   const late = await firstEvent(port, `${base}events`);
   assert.ok(has(late, STAN), 'both hands are public after the showdown');
+  assert.ok(Array.isArray(late.result?.winCards) && late.result.winCards.length === 5, 'showdown carries the 5 winning cards');
   await p.stopSession();
   assert.equal(await canConnect(port), false, 'listener closed with the session');
+});
+
+test('public page: SSE drops a slow client whose write buffer fills up', async () => {
+  const port = await freePort();
+  const page = createPublicPage({ port, maxBuffer: 4096, log: () => {} });
+  const { base } = await page.start(SECRET_ROUTES());
+  const slow = net.connect(port, '127.0.0.1');
+  const fast = net.connect(port, '127.0.0.1');
+  try {
+    slow.write(`GET ${base}events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+    await new Promise((r) => slow.once('data', r));
+    slow.pause();
+
+    let fastBuf = '';
+    fast.on('data', (d) => { fastBuf += d.toString('utf8'); });
+    fast.write(`GET ${base}events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(page.live, 2);
+
+    const big = 'x'.repeat(65536);
+    for (let i = 0; i < 40 && page.live > 1; i++) {
+      page.broadcast('state', { pad: big, i });
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(page.live, 1, 'slow client dropped due to write backpressure');
+    page.broadcast('state', { ok: 'still-alive' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(fastBuf, /still-alive/, 'healthy client still receives broadcasts');
+  } finally {
+    slow.destroy();
+    fast.destroy();
+    await page.stop();
+  }
 });
