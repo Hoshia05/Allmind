@@ -1,6 +1,6 @@
 {
-  "version": "2.1.0",
-  "minAllmind": "0.58.0",
+  "version": "2.2.0",
+  "minAllmind": "0.59.0",
   "overlayLayoutVersion": 2,
   "notes": "OBS 장면별 오버레이 배치, 레이어 회전, 글상자 개별 배치와 모든 장면에서 숨기기를 추가했어요",
   "modules": [
@@ -293,6 +293,39 @@
           "multi": false
         }
       ]
+    },
+    {
+      "id": "poker",
+      "name": "포커",
+      "icon": "🃏",
+      "panel": "poker.panel.js",
+      "layers": [
+        {
+          "type": "poker",
+          "name": "포커",
+          "icon": "🃏",
+          "script": "poker.layer.js",
+          "topic": "poker",
+          "defaultRect": {
+            "x": 1340,
+            "y": 300,
+            "w": 560,
+            "h": 420,
+            "z": 12
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 280,
+            "h": 210
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": true,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     }
   ],
   "files": {
@@ -318,6 +351,10 @@
     "pets.html": "1dcb36fa8caff91af36f7e45524e1092ffea61cda6b4028ec32be96545b8f50c",
     "pets.layer.js": "fe449cac96293f9b99a3e486bfad72a11b1ea7e9417da9dad5ec4f9ab4cab9ba",
     "pets.panel.js": "d3580a22f01a742bbd8e98f0249354ca5d7537517b6430f65600cdb143663840",
+    "poker-team.css": "34b2db5fe49f895ed49bbab6d9693e098857cea56f82dd0de8bb9acaf36d54bc",
+    "poker-team.js": "b4b4708af41ef429cee2404b05e00689e84dadcf1324ffa357f742791c99c6e8",
+    "poker.layer.js": "cc7651487fa2307172e4a120d8c8889f308ab78db0d2cc108ba31871508142d6",
+    "poker.panel.js": "eb8a28e79390aa724dae1a2767b8d5f0f7b42b523a8f60022e27483cf152dc01",
     "roulette-board.html": "f1e1da85a17e866efc6be5994ae05f96031fb89e10e777de54ff7c41007a82db",
     "roulette-board.layer.js": "f1f294a06ae0733eb085fd25ffddc23d0d8548cd9a3e835c7d33e35f02dbd599",
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",

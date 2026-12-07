@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-12-02",
-  "version": "0.56.0",
+  "recorded": "2026-12-07",
+  "version": "0.59.0",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -457,6 +457,7 @@
         "overlays",
         "pack",
         "pets",
+        "poker",
         "roulette",
         "text",
         "vts"
@@ -468,6 +469,7 @@
         "draw",
         "layout",
         "pets",
+        "poker",
         "roulette",
         "text",
         "vts"
@@ -502,8 +504,10 @@
         "dogfight",
         "draw",
         "pets",
+        "poker",
         "roulette",
         "roulette-board",
+        "snow",
         "text:box-1"
       ],
       "sse": 200,
@@ -557,6 +561,32 @@
     "xylem/vts-throw": {
       "status": 200,
       "ok": true
+    },
+    "xylem/poker": {
+      "started": 200,
+      "stanHas": {
+        "me": 2,
+        "legal": true
+      },
+      "teamPage": 200,
+      "teamState": {
+        "status": 200,
+        "me": 2,
+        "link": null
+      },
+      "holeSetsDiffer": true,
+      "xylemStatePoker": {
+        "hasMe": false,
+        "hasLegal": false,
+        "noTeamCard": true,
+        "noStanCard": true
+      },
+      "publicRoot": 404,
+      "publicDashboardApi": 404,
+      "publicXylem": 404,
+      "publicPost": 404,
+      "stanFeedFromPublic": 404,
+      "teamSees": true
     },
     "xylem/tts-voices": {
       "status": 200

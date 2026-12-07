@@ -15,6 +15,7 @@ import { ScreenPets } from './pets.js';
 import { OverlayHub } from './overlay.js';
 import { Decor, registerDecorRoutes } from './decor.js';
 import { ChristmasTree, registerChristmasTreeRoutes } from './christmas-tree.js';
+import { Poker } from './poker.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
@@ -103,6 +104,8 @@ export function register(ctx) {
   overlay.registerTopic('decor', decor.ch);
   registerDecorRoutes(ctx, decor);
   overlay.registerTopic('christmas-tree', christmasTree.ch);
+  const poker = new Poker({ chat, pack: xylem, chatSender, tts, soundboard: ctx.services.soundboard, publicPage: ctx.publicPage, log: (m) => ctx.log(m) }); // 포커: chat vs Stan; the team page is on the separate public listener
+  overlay.registerTopic('poker', poker.ch);
   registerChristmasTreeRoutes(ctx, christmasTree);
   ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
   ctx.events.on('live-chat', (lines) => christmasTree.handleChat(lines));
@@ -110,6 +113,8 @@ export function register(ctx) {
   // while a Xylem page is open, look for a newer pack every 3 min (one small GitHub request)
   setInterval(() => { if (xylemPage.size) xylem.check().catch(() => {}); }, 3 * 60000).unref();
 
+  // what Stan's poker panel shows: his view (hole cards, legal actions) + the settings; only served on the PIN-protected /api/poker/* routes
+  const pokerPanel = () => ({ view: poker.stanView(), settings: poker.settings, presets: poker.store.presets, defaultName: poker.store.defaultName, activeName: poker.store.activeName, publicUrl: poker.store.publicUrl });
   const xylemState = () => ({
     allmind: ctx.version,
     pack: xylem.status(),
@@ -124,6 +129,7 @@ export function register(ctx) {
     decor: decor.status(),
     christmasTree: christmasTree.status(),
     overlay: overlay.status(),
+    poker: poker.status(),
     vts: { ...vts.status(), throw: vtsThrow.status() },
   });
 
@@ -180,6 +186,15 @@ export function register(ctx) {
     res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length, 'Cache-Control': 'no-store' });
     res.end(wav);
   }, { raw: true, prefix: true, pinFree: true });
+  // 포커: the speech file of the winner reward, and Stan's own feed (his cards live only on these two, behind the PIN)
+  ctx.route('GET', '/api/poker/tts/', (req, res, url) => {
+    const m = /^\/api\/poker\/tts\/([0-9a-f]{16})\.wav$/.exec(url.pathname);
+    const wav = m && tts.read(m[1]);
+    if (!wav) return sendJson(res, 404, { ok: false });
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length, 'Cache-Control': 'no-store' });
+    res.end(wav);
+  }, { raw: true, prefix: true, pinFree: true });
+  ctx.sse('/api/poker/stan-events', (req, res) => poker.stanCh.attach(req, res));
   ctx.route('GET', '/api/vts/item', (req, res, url) => {
     const buf = vtsThrow.itemFile(url.searchParams.get('file'));
     if (!buf) return sendJson(res, 404, { ok: false });
@@ -239,6 +254,17 @@ export function register(ctx) {
     'POST /api/xylem/overlay/reset': (b) => ({ layers: overlay.reset(b.id ? String(b.id) : undefined, b.profile ? String(b.profile) : undefined, b.revision), revision: overlay.revision }),
     'POST /api/xylem/overlay/scene-layout': (b) => overlay.sceneLayout(b),
     'POST /api/xylem/overlay/layer-global': (b) => overlay.setLayerGlobal(b.id, b.hidden, b.revision),
+    // 포커 (poker.js): Stan's view carries his hole cards, so it is only here (PIN-protected), never in xylemState or /api/v1
+    'GET /api/poker/stan': () => ({ poker: pokerPanel() }),
+    'POST /api/poker/start': async (b) => { await poker.startSession({ preset: b.preset ? String(b.preset) : undefined }); return { poker: pokerPanel() }; },
+    'POST /api/poker/stop': async () => { await poker.stopSession(); return { poker: pokerPanel() }; },
+    'POST /api/poker/act': (b) => { poker.stanAct(String(b.action || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/settings': (b) => ({ settings: poker.updateSettings(b.settings || {}), poker: pokerPanel() }),
+    'POST /api/poker/preset-save': (b) => { poker.store.savePreset(String(b.name || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/preset-load': (b) => { poker.loadPreset(String(b.name || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/preset-delete': (b) => { poker.store.deletePreset(String(b.name || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/preset-default': (b) => { poker.store.setDefault(String(b.name || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/public-url': (b) => { poker.setPublicUrl(String(b.url ?? '')); return { poker: pokerPanel() }; },
     // VTS 던지기 (the VTS connection itself stays in the platform)
     'POST /api/vts/throw-settings': (b) => ({ settings: vtsThrow.setSettings(b.settings) }),
     'POST /api/vts/test-throw': (b) => {

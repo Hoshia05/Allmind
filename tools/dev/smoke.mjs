@@ -397,6 +397,40 @@ check('xylem', 'text', async () => {
   } finally { s.close(); }
 });
 check('xylem', 'vts-throw', async () => result(await post('/api/vts/test-throw', { count: 1 })));
+// 포커: one session on the real server — Stan's cards only on the PIN-side route, chat's only on the public port, which serves nothing else
+check('xylem', 'poker', async () => {
+  const PUB = 8788;
+  const cardsIn = (t) => (t.match(/"[2-9TJQKA][cdhs]"/g) || []);
+  await post('/api/poker/public-url', { url: 'https://poker.example.com' });
+  const started = await post('/api/poker/start', {});
+  try {
+    const stan = (await get('/api/poker/stan')).json?.poker?.view;
+    const link = stan?.teamLink || '';
+    const base = link.replace('https://poker.example.com', '');
+    const team = await request('GET', `${base}state`, { port: PUB });
+    const pub = await get('/api/xylem/state');
+    const overlay = JSON.stringify(pub.json?.poker || {});
+    const teamHole = team.json?.me || [];
+    const stanHole = stan?.me || [];
+    const out = {
+      started: started.status,
+      stanHas: { me: stanHole.length, legal: !!stan?.legal || stan?.toAct !== 'stan' },
+      teamPage: (await request('GET', base, { port: PUB })).status,
+      teamState: { status: team.status, me: teamHole.length, link: team.json?.link ?? null },
+      holeSetsDiffer: teamHole.every((c) => !stanHole.includes(c)),
+      xylemStatePoker: { hasMe: 'me' in (pub.json?.poker || {}), hasLegal: 'legal' in (pub.json?.poker || {}), noTeamCard: !teamHole.some((c) => overlay.includes(`"${c}"`)), noStanCard: !stanHole.some((c) => overlay.includes(`"${c}"`)) },
+      publicRoot: (await request('GET', '/', { port: PUB })).status,
+      publicDashboardApi: (await request('GET', '/api/poker/stan', { port: PUB })).status,
+      publicXylem: (await request('GET', '/api/xylem/state', { port: PUB })).status,
+      publicPost: (await request('POST', `${base}state`, { port: PUB, body: {} })).status,
+      stanFeedFromPublic: (await request('GET', '/api/poker/stan-events', { port: PUB })).status,
+      teamSees: cardsIn(JSON.stringify(team.json || {})).length > 0,
+    };
+    return out;
+  } finally {
+    await post('/api/poker/stop', {});
+  }
+});
 check('xylem', 'tts-voices', async () => ({ status: (await get('/api/draw/voices')).status }));
 
 // M2: Xylem's own assistant commands under /api/v1/m/xylem/* (docs/contracts/xylem.md, Gate 3). Uses TOKEN from the v1 checks.
