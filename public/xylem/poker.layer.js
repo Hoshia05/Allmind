@@ -66,7 +66,7 @@ export function mount(root, api) {
   }
   function seat(side) {
     const v = view;
-    const bet = v.bets?.[side] ? `<b>베팅 ${num(v.bets[side])}</b>` : '';
+    const bet = (v.bets?.[side] ? `<b>베팅 ${num(v.bets[side])}</b>` : '') + (v.rebuys?.[side] ? `<b>리바이 ${v.rebuys[side]}</b>` : '');
     return `<div class="seat${v.toAct === side ? ' turn' : ''}"><span class="who">${NAME[side]}${v.button === side && v.hasHand ? '<i>D</i>' : ''}</span>`
       + `<span class="chips">${num(v.stacks?.[side])}${bet}</span>${cardsHtml(side)}</div>`;
   }
@@ -87,7 +87,7 @@ export function mount(root, api) {
   }
   function footHtml() {
     const v = view;
-    if (v.session?.over) return `<div class="result">포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}</div>`;
+    if (v.session?.over) return `<div class="result">${v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`}</div>`;
     if (v.result) {
       const d = v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : '';
       return `<div class="result">${v.result.split ? '무승부' : `${NAME[v.result.winners[0]]} 승리`} · 팟 ${num(v.result.pot)}${d}</div>`;

@@ -91,7 +91,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     start(routesOrFn) {
       if (server) return Promise.reject(new Error('공개 페이지가 이미 열려 있어요'));
       return new Promise((resolve, reject) => {
-        const t = crypto.randomBytes(18).toString('base64url');
+        const t = crypto.randomBytes(12).toString('base64url');
         const srv = http.createServer(handle);
         srv.headersTimeout = 10000;
         srv.requestTimeout = 10000;

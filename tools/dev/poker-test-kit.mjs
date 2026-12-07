@@ -1,4 +1,5 @@
 // Shared helpers for the poker tests: a fake clock, a fake chat, an in-memory host (state store) and a fake public-page service.
+import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { setHost } from '../../modules/xylem/host.js';
 
@@ -29,7 +30,7 @@ export function fakeHost(initial = {}) {
   const store = new Map(Object.entries(initial));
   setHost({
     state: { load: (n, fb) => (store.has(n) ? structuredClone(store.get(n)) : fb), save: (n, v) => store.set(n, structuredClone(v)) },
-    assets: { read: () => null }, services: { tts: null }, dataDir: '.',
+    assets: { read: (rel) => { try { return fs.readFileSync(new URL(`../../${rel}`, import.meta.url)); } catch { return null; } } }, services: { tts: null }, dataDir: '.',
   });
   return store;
 }

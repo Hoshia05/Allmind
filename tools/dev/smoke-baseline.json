@@ -574,6 +574,7 @@
         "me": 2,
         "link": null
       },
+      "publicStateRoute": 404,
       "holeSetsDiffer": true,
       "xylemStatePoker": {
         "hasMe": false,
@@ -614,6 +615,7 @@
         "keys": [
           "draw",
           "ok",
+          "poker",
           "textBoxes",
           "vts",
           "wheels"

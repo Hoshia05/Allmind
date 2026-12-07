@@ -11,7 +11,7 @@
   let view = null;
   let skew = 0;
   let timer = null;
-  let poll = null;
+  let ended = null; // set once the server says the session is over: nothing reconnects after that
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -32,7 +32,7 @@
   const seat = (v, side, name) => {
     const s = el('div', `seat${v.toAct === side ? ' turn' : ''}`);
     s.append(el('span', 'who', name + (v.button === side && v.hasHand ? ' (딜러)' : '')));
-    s.append(el('span', 'chips', num(v.stacks?.[side]) + (v.bets?.[side] ? `  · 베팅 ${num(v.bets[side])}` : '')));
+    s.append(el('span', 'chips', num(v.stacks?.[side]) + (v.bets?.[side] ? `  · 베팅 ${num(v.bets[side])}` : '') + (v.rebuys?.[side] ? `  · 리바이 ${v.rebuys[side]}` : '')));
     return s;
   };
 
@@ -44,7 +44,7 @@
     head.append(el('b', '', '🃏 채팅 팀 vs 호시아'));
     head.append(el('span', 'muted', v.handNo ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${STREET[v.street] || ''}` : ''));
     app.append(head);
-    if (v.session?.over) app.append(el('p', 'result', `끝! ${v.session.winner === 'team' ? '채팅 팀 승리' : v.session.winner === 'stan' ? '호시아 승리' : '무승부'}`));
+    if (v.session?.over) app.append(el('p', 'result', v.session.reason === 'error' ? '오류로 끝났어요' : `끝! ${v.session.winner === 'team' ? '채팅 팀 승리' : v.session.winner === 'stan' ? '호시아 승리' : '무승부'}`));
 
     app.append(el('div', 'label', '우리 팀 카드'));
     app.append(v.me ? cards(v.me.map((c) => c), 2) : cards([], 2));
@@ -91,15 +91,32 @@
     draw();
     sync();
   }
-  async function fetchState() {
-    try { const r = await fetch(`${base}state`, { cache: 'no-store' }); if (r.ok) show(await r.json()); } catch {}
+  function finish(reason) {
+    ended = reason;
+    if (timer !== null) { clearInterval(timer); timer = null; }
+    const note = el('p', 'result', reason === 'closed' ? '팀 페이지가 닫혔어요' : '세션이 끝났어요');
+    app.append(note);
   }
-  function startPolling() { if (poll === null) { fetchState(); poll = setInterval(fetchState, 2000); } }
 
-  if (typeof EventSource === 'function') {
-    const es = new EventSource(`${base}events`);
-    es.addEventListener('state', (e) => { try { show(JSON.parse(e.data)); } catch {} });
-    es.onerror = () => startPolling();
-    es.onopen = () => { if (poll !== null) { clearInterval(poll); poll = null; } };
-  } else startPolling();
+  // one live feed (SSE). If it drops, reconnect with a growing delay and give up after a few tries.
+  let tries = 0;
+  let es = null;
+  function connect() {
+    es = new EventSource(`${base}events`);
+    es.addEventListener('state', (e) => { tries = 0; try { show(JSON.parse(e.data)); } catch {} });
+    es.addEventListener('end', (e) => {
+      let reason = 'over';
+      try { reason = JSON.parse(e.data).reason || 'over'; } catch {}
+      es.close();
+      if (view) { draw(); sync(); }
+      finish(reason);
+    });
+    es.onerror = () => {
+      es.close();
+      if (ended) return;
+      if (++tries > 6) { finish('lost'); return; }
+      setTimeout(() => { if (!ended) connect(); }, Math.min(30000, 1000 * 2 ** tries));
+    };
+  }
+  connect();
 })();

@@ -46,7 +46,10 @@ test('a full mock session: start → votes → fallbacks → showdown → next h
   await p.startSession();
   assert.equal(p.phase, 'hand');
   assert.equal(pg.running, true, 'team page listener requested');
-  assert.match(said[0], /https:\/\/poker\.example\.com\/TESTTOKEN\//, 'the link is posted in chat at session start');
+  assert.match(said[0], /포커/, 'the announcement goes out first');
+  assert.ok(!said[0].includes('https://'), 'and carries no link');
+  clock.advance(DELAYS.notice);
+  assert.match(said[1], /^https:\/\/poker\.example\.com\/TESTTOKEN\/$/, 'the link is its own message');
   assert.equal(p.hand.toAct, 'stan', 'stan is the small blind and acts first');
   p.stanAct('call');
   assert.equal(p.hand.toAct, 'team');
@@ -73,7 +76,10 @@ test('a full mock session: start → votes → fallbacks → showdown → next h
   assert.equal(p.phase, 'ended', 'two hands played');
   assert.equal(p.overlayView().session.over, true);
   assert.equal(p.overlayView().session.winner, 'team');
+  await p.pageIdle();
+  assert.equal(pg.running, false, 'the public listener closes when the session completes');
   clock.advance(DELAYS.end + 1);
+  await p.pageIdle();
   assert.equal(p.phase, 'idle');
   assert.equal(pg.running, false, 'public listener stopped after the session');
   assert.equal(clock.pending, 0, 'no timer left behind');
@@ -290,8 +296,9 @@ test('chat notices: link, hand start, chat decision, result; paced; off by the t
   off.p.stanAct('call');
   off.clock.advance(10_001);
   for (let i = 0; i < 6; i++) off.clock.advance(DELAYS.notice);
-  assert.equal(off.said.length, 1, 'only the team-page link');
-  assert.match(off.said[0], /TESTTOKEN/);
+  assert.equal(off.said.length, 2, 'only the announcement and the team-page link');
+  assert.match(off.said[1], /TESTTOKEN/);
+  assert.ok(!off.said.some((t) => /번째 판/.test(t)));
   await off.p.stopSession();
 });
 

@@ -397,6 +397,21 @@ check('xylem', 'text', async () => {
   } finally { s.close(); }
 });
 check('xylem', 'vts-throw', async () => result(await post('/api/vts/test-throw', { count: 1 })));
+// the first "state" event of the team page's live feed (the only update route on the public port)
+function firstState(base) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port: 8788, path: `${base}events`, agent: false }, (res) => {
+      let buf = '';
+      res.on('data', (c) => {
+        buf += c;
+        const m = /event: state\ndata: (.*)\n\n/.exec(buf);
+        if (m) { resolve({ status: res.statusCode, json: JSON.parse(m[1]) }); req.destroy(); }
+      });
+    });
+    req.on('error', (e) => { if (e.code !== 'ECONNRESET') reject(e); });
+    req.setTimeout(5000, () => req.destroy(new Error('timeout')));
+  });
+}
 // 포커: one session on the real server — Stan's cards only on the PIN-side route, chat's only on the public port, which serves nothing else
 check('xylem', 'poker', async () => {
   const PUB = 8788;
@@ -407,7 +422,7 @@ check('xylem', 'poker', async () => {
     const stan = (await get('/api/poker/stan')).json?.poker?.view;
     const link = stan?.teamLink || '';
     const base = link.replace('https://poker.example.com', '');
-    const team = await request('GET', `${base}state`, { port: PUB });
+    const team = await firstState(base);
     const pub = await get('/api/xylem/state');
     const overlay = JSON.stringify(pub.json?.poker || {});
     const teamHole = team.json?.me || [];
@@ -417,6 +432,7 @@ check('xylem', 'poker', async () => {
       stanHas: { me: stanHole.length, legal: !!stan?.legal || stan?.toAct !== 'stan' },
       teamPage: (await request('GET', base, { port: PUB })).status,
       teamState: { status: team.status, me: teamHole.length, link: team.json?.link ?? null },
+      publicStateRoute: (await request('GET', `${base}state`, { port: PUB })).status,
       holeSetsDiffer: teamHole.every((c) => !stanHole.includes(c)),
       xylemStatePoker: { hasMe: 'me' in (pub.json?.poker || {}), hasLegal: 'legal' in (pub.json?.poker || {}), noTeamCard: !teamHole.some((c) => overlay.includes(`"${c}"`)), noStanCard: !stanHole.some((c) => overlay.includes(`"${c}"`)) },
       publicRoot: (await request('GET', '/', { port: PUB })).status,

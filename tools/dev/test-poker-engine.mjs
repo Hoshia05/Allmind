@@ -289,7 +289,8 @@ test('Session end modes: hands / bust / whichever first', () => {
   while (!b.over(bc) && n++ < 200) shove(b, bc);
   assert.equal(b.over(bc).reason, 'bust');
   assert.ok(['team', 'stan'].includes(b.over(bc).winner));
-  assert.equal(b.over(cfgOf('hands', 99)).reason, 'bust', 'a side with no chips cannot play on, whatever the mode');
+  assert.equal(b.over(cfgOf('either', 99)).reason, 'bust', 'whichever comes first: a bust ends it');
+  assert.equal(b.over(cfgOf('hands', 99)), null, 'after N hands: a busted side buys in again instead (see test-poker-review.mjs)');
   const c = new Session({ stack: 1000, firstButton: 'stan' });
   for (let i = 0; i < 3; i++) play(c, cfgOf('either', 3));
   assert.equal(c.over(cfgOf('either', 3)).reason, 'hands');

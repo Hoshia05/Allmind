@@ -30,6 +30,7 @@ function publicPart(s) {
     street: h ? h.street : null,
     board: h ? h.board.map(cardStr) : [],
     pot: h ? h.pot : 0,
+    rebuys: s.session ? { ...s.session.rebuys } : { team: 0, stan: 0 },
     stacks: h ? { team: h.players.team.stack, stan: h.players.stan.stack } : (s.session ? { ...s.session.stacks } : { team: 0, stan: 0 }),
     bets: h ? { team: h.players.team.bet, stan: h.players.stan.bet } : { team: 0, stan: 0 },
     toAct: h && h.status === 'betting' ? h.toAct : null,

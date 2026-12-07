@@ -197,7 +197,10 @@ export class Hand {
 // made mid-hand only takes effect at the next startHand().
 export class Session {
   constructor({ stack, firstButton = null, rng = (n) => crypto.randomInt(n) }) {
+    this.initial = stack;
     this.stacks = { team: stack, stan: stack };
+    this.rebuys = { team: 0, stan: 0 };
+    this.rebought = [];
     this.rng = rng;
     this.button = firstButton || SIDES[rng(2)];
     this.handsPlayed = 0;
@@ -205,18 +208,31 @@ export class Session {
     this._closed = true;
   }
 
-  // null while it goes on; { reason: 'bust'|'hands', winner } when it is over. A side with no chips can't play on in any mode.
+  // who is ahead: chips won or lost against what each side has put in (the starting stack plus every rebuy)
+  leader() {
+    const net = (p) => this.stacks[p] - this.initial * (1 + this.rebuys[p]);
+    const t = net('team'), s = net('stan');
+    return t === s ? null : (t > s ? 'team' : 'stan');
+  }
+
+  // null while it goes on; { reason: 'bust'|'hands', winner } when it is over.
+  //   'bust'   ends when one side has no chips and ignores the hand count
+  //   'hands'  ends after the hand count; a side with no chips buys in again with the starting stack (rebuys)
+  //   'either' ends on whichever comes first
   over(cfg) {
     const { team, stan } = this.stacks;
-    const leader = team === stan ? null : (team > stan ? 'team' : 'stan');
-    if (team <= 0 || stan <= 0) return { reason: 'bust', winner: team <= 0 ? 'stan' : 'team' };
-    if (cfg.endMode !== 'bust' && this.handsPlayed >= cfg.hands) return { reason: 'hands', winner: leader };
+    if ((team <= 0 || stan <= 0) && cfg.endMode !== 'hands') return { reason: 'bust', winner: team <= 0 ? 'stan' : 'team' };
+    if (cfg.endMode !== 'bust' && this.handsPlayed >= cfg.hands) return { reason: 'hands', winner: this.leader() };
     return null;
   }
 
   startHand(cfg, deck = shuffle(makeDeck(), this.rng)) {
     if (this.hand && !this._closed) throw new Error('이전 판이 아직 끝나지 않았어요 (unfinished)');
     if (this.over(cfg)) throw new Error('세션이 이미 끝났어요 (over)');
+    this.rebought = [];
+    for (const side of SIDES) {
+      if (this.stacks[side] <= 0) { this.stacks[side] = this.initial; this.rebuys[side]++; this.rebought.push(side); }
+    }
     if (this.hand) this.button = other(this.button);
     this._closed = false;
     this.hand = new Hand({ stacks: { ...this.stacks }, button: this.button, sb: cfg.sb, bb: cfg.bb, betting: cfg.betting, maxRaises: cfg.maxRaises, deck });

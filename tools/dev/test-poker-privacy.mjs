@@ -122,11 +122,10 @@ test('the team page routes registered with the platform: exactly the page, its f
   const { p } = setup({ publicPage: pg });
   assert.equal(pg.routes, null, 'nothing registered before a session');
   await p.startSession();
-  assert.deepEqual(Object.keys(pg.routes).sort(), ['', 'app.css', 'app.js', 'events', 'state']);
+  assert.deepEqual(Object.keys(pg.routes).sort(), ['', 'app.css', 'app.js', 'events']);
   const live = pg.routes.events.live();
   assert.equal(live[0][0], 'state');
   assert.ok(has(live, TEAM) && !has(live, STAN));
-  assert.ok(!has(pg.routes.state.json(), STAN));
   assert.match(pg.routes[''].type, /text\/html/);
   assert.ok(!/<script(?![^>]*\bsrc=)/i.test(String(pg.routes[''].body)), 'no inline script (the page CSP forbids it)');
   assert.ok(String(pg.routes[''].body).includes('/TESTTOKEN/app.js'), 'asset URLs are absolute under the session token');
@@ -152,6 +151,21 @@ function raw(port, path, { method = 'GET', headers = {}, body } = {}) {
     req.end(body);
   });
 }
+// the first "state" event of a live feed, parsed
+function firstEvent(port, path) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+      let buf = '';
+      res.on('data', (c) => {
+        buf += c;
+        const m = /event: state\ndata: (.*)\n\n/.exec(buf);
+        if (m) { resolve(JSON.parse(m[1])); req.destroy(); }
+      });
+    });
+    req.on('error', (e) => { if (e.code !== 'ECONNRESET') reject(e); });
+    req.setTimeout(4000, () => req.destroy(new Error('timeout')));
+  });
+}
 const SECRET_ROUTES = () => ({
   '': { body: '<!doctype html><title>team</title>', type: 'text/html; charset=utf-8' },
   'app.js': { body: 'console.log(1)', type: 'text/javascript; charset=utf-8' },
@@ -167,7 +181,8 @@ test('public page: nothing is bound until a session asks for it, and nothing aft
   const info = await page.start(SECRET_ROUTES());
   assert.equal(page.running, true);
   assert.equal(await canConnect(port), true);
-  assert.match(info.token, /^[A-Za-z0-9_-]{20,}$/);
+  assert.match(info.token, /^[A-Za-z0-9_-]{16,}$/);
+  assert.ok(Buffer.from(info.token, 'base64url').length >= 12, 'at least 96 bits');
   assert.equal(info.base, `/${info.token}/`);
   await page.stop();
   assert.equal(page.running, false);
@@ -340,15 +355,15 @@ test('public page: a route handler that throws answers the same 404 and keeps se
 test('end to end: the team page over real HTTP carries chat\'s cards and never Stan\'s, before and after the showdown', async () => {
   const port = await freePort();
   const pg = createPublicPage({ port, log: () => {} });
-  const { p, clock } = setup({ publicPage: pg, settings: { betting: 'nolimit' } });
+  const { p, clock } = setup({ publicPage: pg, settings: { betting: 'nolimit', endMode: 'hands', hands: 5 } });
   await p.startSession();
   const base = `/${pg.token}/`;
   const html = await raw(port, base);
   assert.equal(html.status, 200);
   assert.ok(!/"?(As|Ah|Kd|Qc)"/.test(html.body), 'the page itself carries no cards');
-  const early = await raw(port, `${base}state`);
-  assert.equal(early.status, 200);
-  assert.ok(has(JSON.parse(early.body), TEAM) && !has(JSON.parse(early.body), STAN));
+  const early = await firstEvent(port, `${base}events`);
+  assert.ok(has(early, TEAM) && !has(early, STAN));
+  assert.equal((await raw(port, `${base}state`)).status, 404, 'there is exactly one update route');
   assert.equal((await raw(port, '/api/poker/stan')).status, 404, 'Stan\'s feed is not on the public port');
   assert.equal((await raw(port, `${base}stan`)).status, 404);
   // run the hand to the showdown
@@ -356,8 +371,8 @@ test('end to end: the team page over real HTTP carries chat\'s cards and never S
   p.chat.say('u', '!콜');
   clock.advance(10_001);
   for (let i = 0; i < 3; i++) clock.advance(DELAYS.runout);
-  const late = await raw(port, `${base}state`);
-  assert.ok(has(JSON.parse(late.body), STAN), 'both hands are public after the showdown');
+  const late = await firstEvent(port, `${base}events`);
+  assert.ok(has(late, STAN), 'both hands are public after the showdown');
   await p.stopSession();
   assert.equal(await canConnect(port), false, 'listener closed with the session');
 });

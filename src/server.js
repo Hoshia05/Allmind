@@ -1329,7 +1329,6 @@ async function main() {
     services: {
       obs, vts, tts,
       soundboard: { play: (id) => soundboard.play(String(id || '')) },
-      soundboard: { play: (id) => soundboard.play(String(id || '')) },
       // the chat as a module may use it: live lines, the dashboard list, viewers seen, lines from elsewhere, a highlight
       chat: {
         on: (ev, fn) => { if (ev !== 'live-chat') throw new Error(`chat.on: only 'live-chat'`); chzzk.on(ev, fn); },

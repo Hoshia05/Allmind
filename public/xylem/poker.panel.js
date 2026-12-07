@@ -18,13 +18,12 @@ export function mount(el, x) {
       <section class="card">
         <h2>세션</h2>
         <div class="row">
-          <select class="in" id="pkPreset"></select>
           <button class="btn accent" id="pkStart">시작</button>
           <button class="btn danger" id="pkStop">끝내기</button>
         </div>
         <div class="hint" id="pkWarn" style="margin-top:8px;color:var(--warn)"></div>
         <div class="copy" id="pkLinkRow" style="margin-top:8px" hidden><code id="pkLink"></code><button class="btn sm" id="pkCopy">복사</button></div>
-        <div class="hint" style="margin-top:8px">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 룰은 다음 판부터 바뀌어요.</div>
+        <div class="hint" style="margin-top:8px">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</div>
       </section>
       <section class="card">
         <h2>팀 카드 공개 주소</h2>
@@ -49,7 +48,7 @@ export function mount(el, x) {
         <label class="field">빅 블라인드<input id="s_bb" type="number" min="2"></label>
         <label class="field">채팅 투표 시간 (초)<input id="s_voteSec" type="number" min="5" max="60"></label>
         <label class="field">동률·무투표일 때<select class="in" id="s_fallback"><option value="passive">체크, 안 되면 콜</option><option value="checkfold">체크, 안 되면 폴드</option></select></label>
-        <label class="field">끝나는 조건<select class="in" id="s_endMode"><option value="either">정해진 판 수 또는 한 쪽 파산</option><option value="hands">정해진 판 수</option><option value="bust">한 쪽 파산</option></select></label>
+        <label class="field">끝나는 조건<select class="in" id="s_endMode"><option value="either">먼저 닿는 쪽 (판 수 또는 한 쪽 파산)</option><option value="hands">정해진 판 수 (칩이 떨어지면 리바이)</option><option value="bust">한 쪽이 파산할 때까지 (판 수 무시)</option></select></label>
         <label class="field">판 수<input id="s_hands" type="number" min="1" max="500"></label>
         <label class="field">이긴 쪽 보상<select class="in" id="s_reward"><option value="none">없음</option><option value="tts">음성</option><option value="sound">효과음</option><option value="both">음성 + 효과음</option></select></label>
         <label class="field">보상 음성 문장<input class="in" id="s_rewardText" maxlength="100" placeholder="예: 채팅 팀 만세!"></label>
@@ -85,7 +84,7 @@ export function mount(el, x) {
     $('pkLinkRow').hidden = !link;
     $('pkLink').textContent = link || '';
     if (idle) { $('pkTable').innerHTML = '<p class="muted">세션을 시작하면 여기에 판이 나와요.</p>'; return; }
-    const seat = (side, name) => `<div class="pk-seat${v.toAct === side ? ' turn' : ''}"><b>${name}${v.button === side && v.hasHand ? ' (딜러)' : ''}</b><span>${num(v.stacks?.[side])}${v.bets?.[side] ? ` · 베팅 ${num(v.bets[side])}` : ''}</span></div>`;
+    const seat = (side, name) => `<div class="pk-seat${v.toAct === side ? ' turn' : ''}"><b>${name}${v.button === side && v.hasHand ? ' (딜러)' : ''}</b><span>${num(v.stacks?.[side])}${v.bets?.[side] ? ` · 베팅 ${num(v.bets[side])}` : ''}${v.rebuys?.[side] ? ` · 리바이 ${v.rebuys[side]}` : ''}</span></div>`;
     let html = `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2) : cardRow([], 2)}`
       + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5)}`
       + seat('team', '채팅 팀') + seat('stan', '나');
@@ -101,9 +100,10 @@ export function mount(el, x) {
     }
     if (v.result) {
       const who = v.result.split ? '무승부' : v.result.winners[0] === 'stan' ? '내가 이겼어요' : '채팅 팀이 이겼어요';
+      if (v.holes?.team) html += `<div class="pk-label">채팅 팀 카드</div>${cardRow(v.holes.team, 2)}`;
       html += `<p class="pk-result">${who} · 팟 ${num(v.result.pot)}${v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : ''}</p>`;
     } else if (v.last?.label) html += `<p class="muted small">${esc(v.last.label)}</p>`;
-    if (v.session?.over) html += `<p class="pk-result">세션 끝 — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
+    if (v.session?.over) html += `<p class="pk-result">세션 끝${v.session.reason === 'error' ? ' (오류로 멈췄어요)' : ''} — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
     $('pkTable').innerHTML = html;
   }
   function fillForm() {
@@ -114,7 +114,6 @@ export function mount(el, x) {
     $('pkUrl').value = data.publicUrl || '';
     const names = Object.keys(data.presets || {});
     const opts = names.map((n) => `<option value="${esc(n)}"${n === data.activeName ? ' selected' : ''}>${esc(n)}${n === data.defaultName ? ' (기본)' : ''}</option>`).join('');
-    $('pkPreset').innerHTML = opts;
     $('pkPresetList').innerHTML = opts;
     formDirty = false;
   }
@@ -133,7 +132,7 @@ export function mount(el, x) {
     try { const r = await (await fetch('/api/poker/stan', { cache: 'no-store' })).json(); if (apply(r)) fillForm(); } catch {}
   }
 
-  $('pkStart').onclick = () => act('/api/poker/start', { preset: $('pkPreset').value }, true);
+  $('pkStart').onclick = () => act('/api/poker/start', {}, true);
   $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}); };
   $('pkCopy').onclick = () => x.copy($('pkLink').textContent);
   $('pkUrlSave').onclick = () => act('/api/poker/public-url', { url: $('pkUrl').value }, true).then((r) => { if (r.ok) x.toast('저장했어요'); });

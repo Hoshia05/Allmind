@@ -9,7 +9,7 @@ A module that sets `"publicPage": true` in its `module.json` gets `ctx.publicPag
 ## What the listener is
 - A second HTTP server, separate from the dashboard. Default port **8788** (`config.json` → `publicPage.port`), bound to **127.0.0.1** only.
   A tunnel (Tailscale Funnel, Cloudflare Tunnel) points at this port and nothing else. The dashboard port is never to be tunneled.
-- **Off by default.** It listens only between `start()` and `stop()`. Each `start()` makes a new unguessable token; every URL lives under
+- **Off by default.** It listens only between `start()` and `stop()`. Each `start()` makes a new unguessable token (16 URL-safe characters, 96 random bits); every URL lives under
   `/<token>/`, so a link from an earlier run is dead.
 - GET only. No cookies, no PIN, no session, no CORS, no `/api`. Every other path, method or malformed URL gets the same empty `404 Not found`.
 - Responses carry `Content-Security-Policy` (own origin only), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
@@ -30,6 +30,8 @@ ctx.publicPage.running; .token; .live; .address
 | `'' \| 'app.js' \| …: { body, type }` | a static response |
 | `state: { json: () => value }` | a small JSON read (a throwing handler answers 404) |
 | `events: { live: () => [[event, data], …] }` | the SSE feed; the pairs are sent on connect, later `broadcast()` calls follow |
+
+Poker registers `''`, `app.js`, `app.css` and `events` only; its one update route is the SSE feed (instant votes and timer, one light connection per viewer, and an explicit `end` event when the session closes, after which the page stops reconnecting). `stop()` closes the listener and every connection, so the link is dead at once.
 
 Only what the module registers is served. The module decides the content; it must hand out **only what that audience may see** (Xylem poker:
 chat's own cards, never Stan's — see [xylem.md](xylem.md), "Poker").

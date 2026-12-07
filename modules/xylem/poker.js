@@ -11,6 +11,7 @@ import { readAsset } from './host.js';
 
 const DELAYS = { between: 8000, runout: 1800, end: 20000, notice: 3000, state: 120 };
 const NOTICE_QUEUE = 6;
+const LINK_MAX = 100; // chat's message limit (src/chzzkopen.js sendChat)
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
 
@@ -41,6 +42,7 @@ export class Poker {
     this.noticeQueue = [];
     this.lastNoticeAt = -Infinity;
     this.starting = false;
+    this.pageOp = Promise.resolve(); // team-page open/close work, one at a time
     this.ch = pack.channel(() => [['state', this.overlayView()]]);        // the overlay (public view only)
     this.stanCh = pack.channel(() => [['state', this.stanView()]]);       // Stan's panel (dashboard side, PIN-protected route)
     chat.on('live-chat', (list) => { for (const m of list) this._onChat(m); });
@@ -48,9 +50,22 @@ export class Poker {
 
   // ---------- settings (applied from the next hand) ----------
   get settings() { return this.store.settings; }
-  updateSettings(input) { const s = this.store.update(input); this._changed(); return s; }
-  setPublicUrl(v) { const u = this.store.setPublicUrl(v); this._changed(); return u; }
-  loadPreset(name) { const s = this.store.loadPreset(name); this._changed(); return s; }
+  updateSettings(input) { const s = this.store.update(input); this._settingsChanged(); return s; }
+  setPublicUrl(v) {
+    const before = this.store.publicUrl;
+    const u = this.store.setPublicUrl(v);
+    if (this.pageInfo && u && u !== before) { this.warning = null; this._announceLink(); }
+    this._changed();
+    return u;
+  }
+  loadPreset(name) { const s = this.store.loadPreset(name); this._settingsChanged(); return s; }
+  // rules apply from the next hand, but the team-page switch controls a running session at once
+  _settingsChanged() {
+    if (this._alive()) this._syncPage();
+    this._changed();
+  }
+  _alive() { return this.phase === 'hand' || this.phase === 'between'; }
+  pageIdle() { return this.pageOp; }
 
   // ---------- views ----------
   get link() { return this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
@@ -60,17 +75,17 @@ export class Poker {
   overlayView() { return overlayView(this._snap()); }
   teamView() { return teamView(this._snap()); }
   stanView() { return stanView(this._snap()); }
-  status() { return this.overlayView(); } // the assistant API's `poker` state: public info only
+  status() { return { ...this.overlayView(), link: null }; } // the assistant API's `poker` state: public info only, no team link
 
   // ---------- timers ----------
-  _timer(name, ms, fn) { this._untimer(name); this.timers[name] = this.clock.setTimeout(() => { this.timers[name] = null; fn(); }, ms); }
+  _timer(name, ms, fn) { this._untimer(name); this.timers[name] = this.clock.setTimeout(() => { this.timers[name] = null; try { fn(); } catch (e) { this._fail(e); } }, ms); }
   _untimer(name) { if (this.timers[name] != null) this.clock.clearTimeout(this.timers[name]); this.timers[name] = null; }
   _clearTimers() { for (const k of Object.keys(this.timers)) this._untimer(k); }
 
   // bursts of changes (votes coming in) become one push per audience
   _changed() {
     if (this.timers.state != null) return;
-    this.timers.state = this.clock.setTimeout(() => { this.timers.state = null; this._flush(); }, this.delays.state);
+    this.timers.state = this.clock.setTimeout(() => { this.timers.state = null; try { this._flush(); } catch (e) { this._fail(e); } }, this.delays.state);
   }
   _flush() {
     this.ch.send('state', this.overlayView());
@@ -100,7 +115,7 @@ export class Poker {
     if (this.phase !== 'idle' || this.starting) throw new Error('이미 진행 중인 포커 세션이 있어요');
     this.starting = true;
     try {
-      if (preset) this.store.loadPreset(preset);
+      if (preset) this.store.loadPreset(preset); // only when asked for: Start otherwise plays the saved rules
       const cfg = clean(this.settings);
       this.warning = null;
       this.sessionEnd = null;
@@ -109,9 +124,9 @@ export class Poker {
       this.noticeQueue = [];
       this.session = new Session({ stack: cfg.stack, firstButton: this.firstButton });
       this.cfg = cfg;
-      if (cfg.teamPage) await this._openPage();
       this.phase = 'hand';
-      if (this.link) this._notice(`🃏 채팅 팀 vs 호시아 포커! 카드는 여기서 봐요: ${this.link} (카드 얘기는 채팅 금지!)`, true);
+      this._notice('🃏 채팅 팀 vs 호시아 포커 시작! 카드 얘기는 채팅 금지!', true);
+      await this._syncPage();
       this._beginHand();
     } catch (e) {
       await this._closeSession();
@@ -121,10 +136,42 @@ export class Poker {
     }
   }
 
+  // ---------- the team page: open while the session runs and the switch is on; closed otherwise ----------
+  _queuePage(fn) {
+    this.pageOp = this.pageOp.then(fn).catch((e) => this.log(`팀 페이지 처리 중 오류: ${e.message}`));
+    return this.pageOp;
+  }
+  _syncPage() {
+    return this._queuePage(async () => {
+      const want = this._alive() && this.settings.teamPage;
+      if (want && !this.pageInfo) {
+        await this._openPage();
+        if (this.pageInfo) this._announceLink();
+      } else if (!want && this.pageInfo) await this._closePage('closed');
+      this._flush();
+    });
+  }
+
+  // the link goes out as a message of its own (chat's limit is 100 characters), never inside a longer sentence
+  _announceLink() {
+    if (!this.link) return;
+    if ([...this.link].length > LINK_MAX) { this.warning = '링크가 너무 길어서 채팅으로 못 보내요. 위 링크를 복사해서 직접 채팅에 올려 주세요'; return; }
+    this._notice(this.link, true);
+  }
+
+  _assets() {
+    const js = readAsset('public/xylem/poker-team.js');
+    const css = readAsset('public/xylem/poker-team.css');
+    if (!js?.length || !css?.length) throw new Error('팀 페이지 파일(poker-team.js/css)을 읽을 수 없어요');
+    return { js, css };
+  }
+
   async _openPage() {
+    this.warning = null;
     if (!this.publicPage) { this.warning = '공개 페이지를 쓸 수 없어서 채팅은 카드를 못 봐요'; return; }
     try {
-      this.pageInfo = await this.publicPage.start((info) => this._pageRoutes(info));
+      const assets = this._assets();
+      this.pageInfo = await this.publicPage.start((info) => this._pageRoutes(info, assets));
       if (!this.store.publicUrl) this.warning = '공개 주소가 아직 없어요 (포커 설정에서 터널 주소를 적어 주세요). 채팅은 카드를 못 봐요';
     } catch (e) {
       this.pageInfo = null;
@@ -133,17 +180,32 @@ export class Poker {
     }
   }
 
-  // exactly what the public listener may serve: the page, its two files, a state read and the live feed (chat's own view)
-  _pageRoutes(info) {
+  // closes the listener: the page is told first (final state, then why it ends), then the link is dead
+  async _closePage(reason) {
+    const page = this.pageInfo;
+    if (!page) return;
+    try { this.publicPage.broadcast('state', this.teamView()); this.publicPage.broadcast('end', { reason }); } catch {}
+    this.pageInfo = null;
+    this.warning = null;
+    await this.publicPage?.stop().catch((e) => this.log(`공개 페이지를 닫지 못했어요: ${e.message}`));
+  }
+
+  // exactly what the public listener may serve: the page, its two files and one live feed (chat's own view)
+  _pageRoutes(info, assets) {
     const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>팀 카드</title><link rel="stylesheet" href="${info.base}app.css"></head><body data-base="${info.base}"><main id="app"><p class="muted">불러오는 중…</p></main><p class="rule">카드 얘기는 채팅 금지!</p><script src="${info.base}app.js"></script></body></html>`;
-    const file = (name) => readAsset(`public/xylem/${name}`) || Buffer.alloc(0);
     return {
       '': { body: html, type: 'text/html; charset=utf-8' },
-      'app.js': { body: file('poker-team.js'), type: 'text/javascript; charset=utf-8' },
-      'app.css': { body: file('poker-team.css'), type: 'text/css; charset=utf-8' },
-      state: { json: () => this.teamView() },
+      'app.js': { body: assets.js, type: 'text/javascript; charset=utf-8' },
+      'app.css': { body: assets.css, type: 'text/css; charset=utf-8' },
       events: { live: () => [['state', this.teamView()]] },
     };
+  }
+
+  // a scheduled step that failed: the session ends with a log line instead of taking Allmind down
+  _fail(e) {
+    this.log(`포커 진행 중 오류로 세션을 끝냈어요: ${e?.message || e}`);
+    if (this.phase === 'idle' || this.phase === 'ended') return;
+    try { this._endSession({ reason: 'error', winner: null }); } catch (e2) { this.log(`포커 세션 정리 오류: ${e2.message}`); this._closeSession().catch(() => {}); }
   }
 
   async _closeSession() {
@@ -156,9 +218,7 @@ export class Poker {
     this.last = null;
     this.sessionEnd = null;
     this.handNo = 0;
-    const page = this.pageInfo;
-    this.pageInfo = null;
-    if (page) await this.publicPage?.stop().catch((e) => this.log(`공개 페이지를 닫지 못했어요: ${e.message}`));
+    await this._queuePage(() => this._closePage('over'));
     this._flush();
   }
 
@@ -168,13 +228,16 @@ export class Poker {
   }
 
   _beginHand() {
-    this.cfg = clean(this.settings); // a new hand picks up every change made since the last one
+    const cfg = clean(this.settings); // a new hand picks up every change made since the last one
+    const hand = this.session.startHand(cfg, this.deal(this.handNo + 1));
+    this.cfg = cfg;
+    this.hand = hand;
     this.handNo++;
-    this.hand = this.session.startHand(this.cfg, this.deal(this.handNo));
     this.phase = 'hand';
     this.vote = null;
     this.last = null;
     const { team, stan } = this.session.stacks;
+    for (const side of this.session.rebought) this._notice(`🔁 ${whoLabel(side)} 리바이! 칩 ${this.session.initial}으로 다시 시작`);
     this._notice(`🃏 ${this.handNo}번째 판! 채팅 팀 ${team} vs 호시아 ${stan}`);
     this._turn();
   }
@@ -237,10 +300,17 @@ export class Poker {
     const r = h.result;
     const winner = r.split ? '무승부' : `${whoLabel(r.winners[0])} 승리`;
     this._notice(`🏁 ${this.handNo}번째 판 결과: ${winner} (팟 ${r.pot})`);
-    const end = this.session.over(this.settings);
+    const end = this.session.over(clean(this.settings));
     if (end) return this._endSession(end);
     this._changed();
-    this._timer('next', this.delays.between, () => this._beginHand());
+    this._timer('next', this.delays.between, () => this._nextHand());
+  }
+
+  // rules may have changed during the pause: check the end again before dealing
+  _nextHand() {
+    const end = this.session.over(clean(this.settings));
+    if (end) return this._endSession(end);
+    this._beginHand();
   }
 
   _endSession(end) {
@@ -249,8 +319,9 @@ export class Poker {
     const { team, stan } = this.session.stacks;
     this._notice(`🎉 포커 끝! ${end.winner ? `${whoLabel(end.winner)} 승리` : '무승부'} (채팅 팀 ${team} : 호시아 ${stan})`);
     if (end.winner) this._reward();
-    this._changed();
-    this._timer('end', this.delays.end, () => { this._closeSession(); });
+    this._flush();
+    this._queuePage(() => this._closePage('over')); // the team page closes with the session; the overlay keeps the result for its own window
+    this._timer('end', this.delays.end, () => { this._closeSession().catch((e) => this.log(e.message)); });
   }
 
   // the session winner's reward (play-money only): a spoken line and/or a soundboard sound
