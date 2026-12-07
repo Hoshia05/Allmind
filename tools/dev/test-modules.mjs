@@ -158,3 +158,32 @@ test('M2 ctx: prefix routes, pinPage, pinFree prefixes; exact routes win over pr
   await reg2.load([{ manifest: { id: 'y', name: 'y', version: '1', minApi: 1 }, mod: { register: (ctx) => ctx.route('GET', '/api/', () => '', { prefix: true, raw: true }) } }]);
   assert.match(reg2.failed[0].error, /prefix/);
 });
+
+// ---- public page: a module asks for the platform's public listener in module.json (docs/contracts/modules.md)
+test('publicPage: only a module that declares it gets ctx.publicPage; the platform factory is called for it alone', async () => {
+  const { platform } = fakePlatform();
+  const asked = [];
+  const svc = { start: async () => ({}), stop: async () => {}, broadcast() {} };
+  platform.publicPage = (id) => { asked.push(id); return svc; };
+  const seen = {};
+  const mk = (id, extra = {}) => ({ manifest: { id, name: id, version: '1.0.0', minApi: 1, ...extra }, mod: { register(ctx) { seen[id] = ctx.publicPage; } } });
+  const reg = createRegistry(platform);
+  await reg.load([mk('plain'), mk('wants', { publicPage: true }), mk('falsy', { publicPage: false }), mk('stringy', { publicPage: 'yes' }), mk('objecty', { publicPage: {} })]);
+  assert.equal(seen.plain, undefined);
+  assert.equal(seen.wants, svc);
+  assert.equal(seen.falsy, undefined);
+  assert.equal(seen.stringy, undefined, 'only the boolean true counts');
+  assert.equal(seen.objecty, undefined);
+  assert.deepEqual(asked, ['wants']);
+});
+
+test('publicPage: a platform without the service (or no modules at all) never opens anything', async () => {
+  const { platform } = fakePlatform(); // no platform.publicPage
+  const seen = {};
+  const reg = createRegistry(platform);
+  await reg.load([{ manifest: { id: 'wants', name: 'w', version: '1.0.0', minApi: 1, publicPage: true }, mod: { register(ctx) { seen.pp = ctx.publicPage; } } }]);
+  assert.equal(seen.pp, undefined);
+  const empty = createRegistry(platform);
+  await empty.load([]);
+  assert.deepEqual(empty.info(), []);
+});

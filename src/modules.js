@@ -47,7 +47,8 @@ export async function discover(dir) {
 //   events {name: subscribe(fn)}, chatSend(text), toast(t), log(...), services {obs, vts, tts, chat, chatSender…},
 //   state {load(name, fallback), save(name, value)} (the platform's JSON store, same file names), assets {read(rel)} (files shipped in
 //   the exe), version, reportSection(key, def), reserved('METHOD /path') → true if the platform owns it,
-//   reservedUnder('/prefix/') → true if a platform route lives under that prefix.
+//   reservedUnder('/prefix/') → true if a platform route lives under that prefix,
+//   publicPage(id) → the public-page service (src/public-page.js), handed only to modules that declare "publicPage": true in module.json.
 // Route options: { pinFree } (no PIN, for OBS overlays), { pinPage } (a page that asks other devices for the PIN, like the dashboard),
 // { prefix } (path ends in '/', matches everything below it; exact routes win), { raw } (handler(req, res, url) writes the response).
 const BROAD_PREFIXES = new Set(['/', '/api/', '/api/v1/', '/api/v1/m/']);
@@ -84,6 +85,8 @@ export function createRegistry(platform) {
     return Object.freeze({
       id,
       apiLevel: API_LEVEL,
+      // a module that declares "publicPage": true may open the platform's separate public listener while it has something to show
+      publicPage: manifest.publicPage === true ? platform.publicPage?.(id) : undefined,
       config: Object.freeze({ ...(platform.config?.[id] || {}) }),
       dataDir: platform.dataDir || '.',
       version: platform.version || '',

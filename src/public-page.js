@@ -1,0 +1,134 @@
+// "Public page" service: a tiny, separate HTTP listener a module can ask for (module.json "publicPage": true) to show ONE read-only page
+// to people outside the LAN (a tunnel such as Tailscale Funnel or Cloudflare Tunnel points at this port only).
+// It is not the dashboard: no dashboard routes, no /api, no cookies, no PIN or session reuse, no CORS, GET only.
+//   - Off by default. It listens only between start() and stop() (a module starts it for a live session), on 127.0.0.1 only.
+//   - It serves exactly what the module registers at start(): static files, small JSON reads and one live (SSE) feed.
+//     Everything else, and every malformed or tricky path, is the same empty 404.
+//   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
+//   - Live connections are capped; when the cap is hit, new ones get 503 and one log line per minute says so.
+// Routes (path under the token → what to serve):  '' | 'app.js' | …: { body, type }   state: { json: () => value }   events: { live: () => [[event, data], …] }
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const DEFAULT_PORT = 8788;
+const MAX_URL = 200;
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
+
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, log = () => {}, now = Date.now } = {}) {
+  let server = null;
+  let token = '';
+  let routes = new Map();
+  const live = new Set();
+  let lastCapLog = -Infinity;
+  let rejected = 0;
+
+  const headers = (extra = {}) => ({
+    'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', ...extra,
+  });
+  const notFound = (res) => { res.writeHead(404, headers({ 'Content-Type': 'text/plain; charset=utf-8' })); res.end('Not found'); };
+  const tokenOk = (given) => {
+    const a = Buffer.from(given);
+    const b = Buffer.from(token);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+  const sse = (res, ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  function handle(req, res) {
+    try {
+      if (req.method !== 'GET' || !req.url || req.url.length > MAX_URL) return notFound(res);
+      const q = req.url.indexOf('?');
+      const p = q < 0 ? req.url : req.url.slice(0, q);
+      // only plain ASCII path characters: no %-escapes, backslashes, NULs or dot segments, so there is nothing to decode or normalise
+      if (!SAFE_PATH.test(p) || p.includes('..') || p.includes('//')) return notFound(res);
+      const [, first, ...rest] = p.split('/');
+      if (!first || !token || !tokenOk(first)) return notFound(res);
+      const sub = rest.join('/');
+      if (rest.length > 1 || !routes.has(sub)) return notFound(res);
+      const r = routes.get(sub);
+      if (r.live) return attachLive(req, res, r);
+      if (r.json) {
+        const body = JSON.stringify(r.json());
+        res.writeHead(200, headers({ 'Content-Type': 'application/json; charset=utf-8' }));
+        return res.end(body);
+      }
+      res.writeHead(200, headers({ 'Content-Type': r.type || 'application/octet-stream' }));
+      res.end(r.body);
+    } catch (e) {
+      log(`[public-page] ${e.message}`);
+      if (!res.headersSent) notFound(res); else res.end();
+    }
+  }
+
+  function attachLive(req, res, r) {
+    if (live.size >= maxLive) {
+      rejected++;
+      if (now() - lastCapLog >= 60000) {
+        lastCapLog = now();
+        log(`[public-page] 동시 접속 ${maxLive}명이 가득 찼어요 (거절한 접속 ${rejected}건)`);
+        rejected = 0;
+      }
+      res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' }));
+      return res.end('Busy');
+    }
+    res.writeHead(200, headers({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
+    res.write('retry: 3000\n\n');
+    for (const [ev, data] of r.live()) sse(res, ev, data);
+    live.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    ping.unref?.();
+    const drop = () => { clearInterval(ping); live.delete(res); };
+    req.on('close', drop);
+    res.on('error', drop);
+  }
+
+  return {
+    get running() { return !!server; },
+    get token() { return token; },
+    get live() { return live.size; },
+    get address() { return server?.address() || null; },
+    // routes = the map, or a function (info) => map when the page needs its own base path (info.base = '/<token>/')
+    start(routesOrFn) {
+      if (server) return Promise.reject(new Error('공개 페이지가 이미 열려 있어요'));
+      return new Promise((resolve, reject) => {
+        const t = crypto.randomBytes(18).toString('base64url');
+        const srv = http.createServer(handle);
+        srv.headersTimeout = 10000;
+        srv.requestTimeout = 10000;
+        srv.keepAliveTimeout = 5000;
+        srv.maxHeadersCount = 40;
+        srv.maxConnections = maxLive + 100;
+        srv.on('clientError', (err, sock) => { try { sock.destroy(); } catch {} });
+        srv.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `포트 ${port}를 이미 다른 프로그램이 쓰고 있어요` : `공개 페이지를 열지 못했어요: ${e.message}`)));
+        srv.listen(port, host, () => {
+          srv.removeAllListeners('error');
+          srv.on('error', (e) => log(`[public-page] ${e.message}`));
+          const info = { token: t, base: `/${t}/`, port: srv.address().port };
+          try {
+            const map = typeof routesOrFn === 'function' ? routesOrFn(info) : routesOrFn;
+            routes = new Map(Object.entries(map || {}));
+          } catch (e) { srv.close(); return reject(e); }
+          token = t;
+          server = srv;
+          resolve(info);
+        });
+      });
+    },
+    stop() {
+      const srv = server;
+      server = null;
+      token = '';
+      routes = new Map();
+      for (const res of live) { try { res.end(); } catch {} }
+      live.clear();
+      if (!srv) return Promise.resolve();
+      return new Promise((resolve) => { srv.close(() => resolve()); srv.closeAllConnections?.(); });
+    },
+    // one event to every live viewer (the module decides what the viewers may see)
+    broadcast(event, data) {
+      if (!live.size) return;
+      const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      for (const res of live) { try { res.write(payload); } catch {} }
+    },
+  };
+}

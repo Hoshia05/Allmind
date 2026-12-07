@@ -1,0 +1,68 @@
+// What each audience may see. THREE serializers, each built on the server from an engine snapshot; nothing is filtered on the client.
+//   overlay (the stream, OBS) = public info only: hole cards appear only after a showdown
+//   team    (the public team page) = public info + chat's own two cards
+//   stan    (Stan's panel in the dashboard) = public info + Stan's own two cards and his legal actions
+// The assistant API's `poker` state is the overlay view. The only function that reads a side's hole cards is `holeCards`;
+// the public part asks it for nobody unless the hand ended in a showdown.
+import { cardStr } from './poker-eval.js';
+
+const LABELS = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
+const WHO = { team: '채팅 팀', stan: '호시아' };
+export const actionLabel = (a) => LABELS[a] || a;
+export const whoLabel = (p) => WHO[p] || p;
+
+// snapshot s: { phase, handNo, cfg, session, hand, vote, last, link, warning, now }
+const holeCards = (hand, side) => hand.hole[side].map(cardStr);
+const revealed = (s) => !!s.hand?.result?.reveal;
+
+function publicPart(s) {
+  const h = s.hand;
+  const over = s.session ? s.session.over(s.cfg) : null;
+  const out = {
+    v: 1,
+    now: s.now,
+    phase: s.phase,
+    handNo: s.handNo,
+    hands: s.cfg && s.cfg.endMode !== 'bust' ? s.cfg.hands : null,
+    betting: s.cfg?.betting ?? null,
+    hasHand: !!h,
+    button: h ? h.button : null,
+    street: h ? h.street : null,
+    board: h ? h.board.map(cardStr) : [],
+    pot: h ? h.pot : 0,
+    stacks: h ? { team: h.players.team.stack, stan: h.players.stan.stack } : (s.session ? { ...s.session.stacks } : { team: 0, stan: 0 }),
+    bets: h ? { team: h.players.team.bet, stan: h.players.stan.bet } : { team: 0, stan: 0 },
+    toAct: h && h.status === 'betting' ? h.toAct : null,
+    holes: { team: null, stan: null }, // null = face-down
+    vote: s.vote ? { endsAt: s.vote.endsAt, counts: s.vote.box.counts(), total: s.vote.box.total, options: [...s.vote.legal] } : null,
+    last: s.last ? { actor: s.last.actor, action: s.last.action, amount: s.last.amount, label: s.last.label } : null,
+    result: h?.result ? { reason: h.result.reason, winners: [...h.result.winners], split: h.result.split, pot: h.result.pot, reveal: h.result.reveal, desc: h.result.reveal ? { ...h.result.desc } : null } : null,
+    session: s.sessionEnd ? { over: true, reason: s.sessionEnd.reason, winner: s.sessionEnd.winner } : (s.session ? { over: !!over, reason: null, winner: null } : null),
+    link: s.link || null,
+  };
+  if (h && revealed(s)) out.holes = { team: holeCards(h, 'team'), stan: holeCards(h, 'stan') };
+  return out;
+}
+
+export function overlayView(s) {
+  return publicPart(s);
+}
+
+export function teamView(s) {
+  const v = publicPart(s);
+  v.side = 'team';
+  v.me = s.hand ? holeCards(s.hand, 'team') : null;
+  v.link = null; // viewers are already on the page
+  return v;
+}
+
+export function stanView(s) {
+  const v = publicPart(s);
+  v.side = 'stan';
+  v.me = s.hand ? holeCards(s.hand, 'stan') : null;
+  const l = s.hand && s.hand.status === 'betting' && s.hand.toAct === 'stan' ? s.hand.legal() : null;
+  v.legal = l ? { actions: l.actions.slice(), callAmount: l.callAmount, raiseTo: { ...l.raiseTo } } : null;
+  v.warning = s.warning || null;
+  v.teamLink = s.link || null;
+  return v;
+}
