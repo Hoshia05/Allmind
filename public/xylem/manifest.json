@@ -1,8 +1,8 @@
 {
-  "version": "2.2.1",
-  "minAllmind": "0.59.0",
+  "version": "2.2.2",
+  "minAllmind": "0.59.2",
   "overlayLayoutVersion": 2,
-  "notes": "포커 오버레이·팀 카드 페이지·포커 패널에 클래식 베가스 카지노 테마를 적용하고, 보상 효과음 선택·알림·SSE 안정성을 개선했어요",
+  "notes": "포커 효과음(켜기·끄기, 볼륨, 미리듣기)과 테이블 색 선택(기본 버건디)을 더했어요",
   "modules": [
     {
       "id": "layout",
