@@ -224,16 +224,33 @@ export function createPokerSynth({
     active.clear();
   }
   return {
+    async unlock() {
+      if (closed) return false;
+      context ||= new AudioContextCtor();
+      try {
+        if (context.state !== "running") await context.resume();
+      } catch {
+        return false;
+      }
+      return !closed && context.state === "running";
+    },
     play(name, volume = 1) {
       if (closed || !Object.hasOwn(durations, name)) return;
       context ||= new AudioContextCtor();
+      if (context.state !== "running") {
+        try {
+          Promise.resolve(context.resume()).catch(() => {});
+        } catch {
+          /* Resume may fail when autoplay is blocked or the context is closed. */
+        }
+        return;
+      }
       build(
         context,
         name,
         Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0)),
         active,
       );
-      if (context.state === "suspended") void context.resume();
     },
     stopAll,
     close() {
