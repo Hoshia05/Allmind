@@ -308,7 +308,8 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
     await panel.waitForFunction((x) => document.querySelector('.pk-panel')?.dataset.felt === x, id);
     await team.waitForFunction((x) => document.body.dataset.felt === x, id, { timeout: 10000 });
     assert.equal(await panel.locator('.pk-panel').evaluate((el) => getComputedStyle(el).backgroundColor), rgbOf(f.dark), `panel ${id}`);
-    assert.equal(await team.locator('.felt-bg').evaluate((el) => getComputedStyle(el).backgroundColor), rgbOf(f.dark), `team ${id}`);
+    // one evaluate: the team page replaces .felt-bg on every redraw
+    assert.equal(await team.evaluate(() => getComputedStyle(document.querySelector('.felt-bg')).backgroundColor), rgbOf(f.dark), `team ${id}`);
     await inLayer(ov, "sr.querySelector('.poker-layer')?.dataset.felt === arg && sr.querySelector('.vote-fill')", id);
     await ov.screenshot({ path: feltShot(`${id}-overlay-vote.png`) });
     await team.screenshot({ path: feltShot(`${id}-team.png`) });
@@ -344,7 +345,9 @@ test('the real poker-sounds.js plays in the overlay and in the panel preview, wi
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { felt: 'burgundy', sound: { on: true, volume: 35 } } });
   await pokerLayer(true);
-  const ctx = await browser.newContext({ viewport: { width: 1024, height: 900 } });
+  // OBS allows autoplay; headless Chromium does not unless told to
+  const audio = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const ctx = await audio.newContext({ viewport: { width: 1024, height: 900 } });
   await ctx.addInitScript(() => {
     const start = AudioBufferSourceNode.prototype.start;
     window.__started = 0;
@@ -372,5 +375,5 @@ test('the real poker-sounds.js plays in the overlay and in the panel preview, wi
   assert.deepEqual(errors, []);
   await api('/api/poker/stop', {});
   await pokerLayer(false);
-  await ctx.close();
+  await audio.close();
 });
