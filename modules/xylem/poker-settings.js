@@ -1,6 +1,7 @@
 // Poker settings and named presets (saved in data/poker.json, so they travel with the settings export).
 // Every rule is a setting; a change applies from the next hand, never mid-hand (poker.js reads a fresh copy per hand).
 import { loadState, saveState } from './host.js';
+import { DEFAULT_FELT, feltId } from '../../public/xylem/poker-felt.js';
 
 export const DEFAULTS = {
   betting: 'fixed',       // 'fixed' (fixed limit) | 'nolimit' (no limit with preset sizes: 2배, 팟, 올인)
@@ -17,6 +18,8 @@ export const DEFAULTS = {
   rewardSound: '',
   notices: true,          // chat notices (hand start, chat's decision, result)
   teamPage: true,         // false = no public listener, chat plays blind
+  sound: { on: true, volume: 35 }, // overlay sound effects, volume 0-100; applies at once
+  felt: DEFAULT_FELT,     // table color (public/xylem/poker-felt.js); applies at once
 };
 const BETTING = ['fixed', 'nolimit'];
 const FALLBACKS = ['passive', 'checkfold'];
@@ -30,6 +33,7 @@ const bool = (v, d) => (v === undefined ? d : !!v);
 
 export function clean(input, old = DEFAULTS) {
   const s = { ...old, ...(input || {}) };
+  const sound = { ...old.sound, ...input?.sound };
   const bb = num(s.bb, 2, 100000, DEFAULTS.bb);
   const sb = Math.min(num(s.sb, 1, 100000, DEFAULTS.sb), bb);
   return {
@@ -47,6 +51,8 @@ export function clean(input, old = DEFAULTS) {
     rewardSound: String(s.rewardSound ?? '').slice(0, 200),
     notices: bool(s.notices, DEFAULTS.notices),
     teamPage: bool(s.teamPage, DEFAULTS.teamPage),
+    sound: { on: bool(sound.on, DEFAULTS.sound.on), volume: num(sound.volume, 0, 100, DEFAULTS.sound.volume) },
+    felt: feltId(s.felt),
   };
 }
 
@@ -100,7 +106,7 @@ export class PokerStore {
   loadPreset(name) {
     const p = this.presets[cleanName(name)];
     if (!p) throw new Error('그 프리셋이 없어요');
-    this.settings = clean(p);
+    this.settings = clean({ ...p, sound: this.settings.sound, felt: this.settings.felt }); // look and sound aren't rules
     this.activeName = cleanName(name);
     this._save();
     return this.settings;

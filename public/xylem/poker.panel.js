@@ -1,6 +1,9 @@
 // 포커 panel on the Xylem page — Classic Vegas Felt theme.
 // Start/stop a session, Stan's own cards and action buttons, the rules (settings + named presets + soundboard picker) and
 // the public tunnel address. Stan's cards come only from the PIN-protected /api/poker/* routes; the OBS overlay and the team page never get them.
+import { FELTS, feltId, feltVars } from './poker-felt.js';
+
+const SAMPLE = [['deal', 0], ['call', 600], ['raise', 1100], ['flip', 1700], ['tick', 2400], ['tickLast', 3400], ['showdown', 4000], ['winChat', 5200]];
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
 const STREET = { preflop: '프리플랍', flop: '플롭', turn: '턴', river: '리버' };
@@ -10,7 +13,6 @@ const isRed = (c) => c[1] === 'd' || c[1] === 'h';
 
 const CSS = `
   .pk-panel {
-    --felt-light: #1f8a52; --felt-mid: #126138; --felt-dark: #0a4528;
     --gold: #e8c46a; --gold-bright: #f7df96; --gold-dark: #9c7426;
     --leather-bg: linear-gradient(180deg, #251b15 0%, #16100c 100%);
     --text-main: #f8f5ec; --text-sub: #d7cfb8; --text-muted: #a69c82;
@@ -21,7 +23,7 @@ const CSS = `
     border-radius: 16px; padding: 16px;
     background-color: var(--felt-dark);
     background-image:
-      radial-gradient(ellipse at 50% 42%, rgba(36, 150, 90, 0.45) 0%, rgba(16, 87, 50, 0.35) 55%, rgba(6, 38, 22, 0.85) 100%),
+      radial-gradient(ellipse at 50% 42%, rgba(var(--felt-light-rgb), 0.45) 0%, rgba(var(--felt-mid-rgb), 0.35) 55%, rgba(var(--felt-dark-rgb), 0.85) 100%),
       radial-gradient(circle at 50% 45%, var(--felt-light) 0%, var(--felt-mid) 52%, var(--felt-dark) 100%);
     border: 1.5px solid var(--gold-dark);
   }
@@ -31,14 +33,14 @@ const CSS = `
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px;
     background: rgba(15, 11, 8, 0.65); border: 1px solid rgba(232, 196, 106, 0.35); color: var(--text-sub); font-size: 12px; font-weight: 800;
   }
-  .pk-status-pill.live { background: rgba(31, 138, 82, 0.35); border-color: #48c982; color: #b7ffda; }
+  .pk-status-pill.live { background: rgba(35, 145, 90, 0.35); border-color: #48c982; color: #b7ffda; }
   .pk-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
   .pk-col { display: flex; flex-direction: column; gap: 14px; }
   @media (min-width: 768px) { .pk-grid { grid-template-columns: 1.05fr 0.95fr; gap: 16px; } }
 
   .pk-sec {
     border-radius: 14px; padding: 15px 15px 16px;
-    background: linear-gradient(180deg, rgba(16, 62, 37, 0.88) 0%, rgba(10, 39, 23, 0.94) 100%);
+    background: linear-gradient(180deg, rgba(var(--felt-mid-rgb), 0.62) 0%, rgba(var(--felt-dark-rgb), 0.94) 100%);
     border: 1.5px solid var(--gold-dark);
     box-shadow: 0 8px 20px rgba(0,0,0,0.45), inset 0 1px 0 rgba(232, 196, 106, 0.22);
     display: flex; flex-direction: column; gap: 11px;
@@ -78,7 +80,7 @@ const CSS = `
   }
   .pk-btn:disabled { opacity: 0.42; cursor: default; box-shadow: none; }
   .pk-btn.sm { padding: 6px 10px; font-size: 13px; border-radius: 7px; }
-  .pk-btn.call { background: linear-gradient(180deg, #1f8a52 0%, #115732 100%); border-color: #50c283; }
+  .pk-btn.call { background: linear-gradient(180deg, #23915a 0%, #13603a 100%); border-color: #50c283; }
   .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #e46b71; }
   .pk-btn.raise { background: linear-gradient(180deg, #efd07e 0%, #b98829 100%); border-color: #fff0bd; color: #211504; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); }
   .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold-dark); color: var(--gold-bright); }
@@ -103,9 +105,9 @@ const CSS = `
   .pk-card.md .corner .rank { font-size: 17px; }
   .pk-card.md .corner .suit-sm { font-size: 12px; }
   .pk-card.md .pip-center { font-size: 30px; }
-  .pk-card.empty { background: rgba(5, 32, 18, 0.45); border: 1.5px dashed rgba(232, 196, 106, 0.35); box-shadow: inset 0 2px 8px rgba(0,0,0,0.45); }
+  .pk-card.empty { background: rgba(var(--felt-dark-rgb), 0.6); border: 1.5px dashed rgba(232, 196, 106, 0.35); box-shadow: inset 0 2px 8px rgba(0,0,0,0.45); }
   .pk-card.win-glow { border: 2px solid var(--gold-bright); box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 14px 3px rgba(232, 196, 106, 0.7); transform: translateY(-2px); }
-  .pk-card.dimmed { opacity: 0.6; filter: saturate(0.75); }
+  .pk-card.dimmed { filter: grayscale(0.7) brightness(0.66); }
 
   .pk-plates { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
   .pk-seat {
@@ -134,6 +136,9 @@ const CSS = `
     font-size: 12px; font-weight: 700; color: var(--text-sub);
   }
   .pk-vpill.lead { border-color: var(--gold); color: var(--gold-bright); background: rgba(232,196,106,0.14); }
+  .pk-vol { display: flex; align-items: center; gap: 10px; }
+  .pk-vol input { flex: 1; min-width: 0; accent-color: var(--gold); }
+  .pk-vol output { width: 42px; text-align: right; color: var(--text-main); font-family: var(--font-num); }
   .pk-result { font-weight: 800; margin-top: 8px; color: var(--gold-bright); font-size: 14px; }
 `;
 
@@ -198,6 +203,14 @@ export function mount(el, x) {
         </section>
 
         <section class="pk-sec">
+          <div class="pk-sec-head"><h2>소리 · 테이블 색</h2><small>바로 적용돼요</small></div>
+          <label class="pk-check"><input type="checkbox" id="s_soundOn"><span>소리 켜기 (방송 오버레이)</span></label>
+          <label class="pk-field">볼륨<span class="pk-vol"><input type="range" id="s_volume" min="0" max="100" step="5"><output id="pkVolume"></output></span></label>
+          <div class="pk-row"><button class="pk-btn leather sm" id="pkPreview">🔊 미리듣기</button><span class="pk-help">이 기기에서만 들려요</span></div>
+          <label class="pk-field">테이블 색<select class="pk-sel" id="s_felt">${Object.entries(FELTS).map(([id, f]) => `<option value="${id}">${f.label}</option>`).join('')}</select></label>
+        </section>
+
+        <section class="pk-sec">
           <div class="pk-sec-head"><h2>프리셋</h2></div>
           <div class="pk-row">
             <select class="pk-sel" id="pkPresetList" style="flex:1;min-width:80px"></select>
@@ -215,7 +228,27 @@ export function mount(el, x) {
   </div>`;
 
   const $ = (id) => el.querySelector(`#${id}`);
-  const FIELDS = ['betting', 'maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'fallback', 'endMode', 'hands', 'reward', 'rewardText', 'rewardSound'];
+  const FIELDS = ['betting', 'maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'fallback', 'endMode', 'hands', 'reward', 'rewardText', 'rewardSound', 'felt'];
+
+  const root = el.querySelector('.pk-panel');
+  function paint(id) {
+    for (const [k, v] of Object.entries(feltVars(id))) root.style.setProperty(k, v);
+    root.dataset.felt = feltId(id);
+  }
+  paint();
+
+  // 미리듣기: the module is loaded up front so the first sound starts inside the tap (iPad Safari keeps audio locked otherwise)
+  let synth = null;
+  let gone = false;
+  let run = 0; // a newer tap, sound off or leaving the panel makes an older preview stale
+  const preview = new Set();
+  import('./poker-sounds.js').then((m) => { if (!gone) synth = m.createPokerSynth(); }).catch((e) => console.error('[poker] sounds', e));
+  function stopPreview() {
+    run++;
+    for (const id of preview) clearTimeout(id);
+    preview.clear();
+    synth?.stopAll();
+  }
   const BOOLS = ['notices', 'teamPage'];
 
   function cardCls(c, v) {
@@ -301,6 +334,9 @@ export function mount(el, x) {
     fillSounds(s.rewardSound);
     for (const k of FIELDS) $(`s_${k}`).value = s[k];
     for (const k of BOOLS) $(`s_${k}`).checked = !!s[k];
+    $('s_soundOn').checked = !!s.sound?.on;
+    $('s_volume').value = s.sound?.volume ?? 0;
+    $('pkVolume').textContent = `${$('s_volume').value}%`;
     $('pkUrl').value = data.publicUrl || '';
     const names = Object.keys(data.presets || {});
     $('pkPresetList').innerHTML = names.map((n) => `<option value="${esc(n)}"${n === data.activeName ? ' selected' : ''}>${esc(n)}${n === data.defaultName ? ' (기본)' : ''}</option>`).join('');
@@ -309,6 +345,7 @@ export function mount(el, x) {
   function apply(r) {
     if (!r?.ok || !r.poker) return false;
     data = r.poker;
+    paint(data.settings?.felt);
     renderTable();
     return true;
   }
@@ -323,6 +360,20 @@ export function mount(el, x) {
 
   $('pkStart').onclick = () => act('/api/poker/start', {}, true);
   $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}); };
+  $('pkPreview').onclick = async () => {
+    if (!synth) { x.toast('소리 파일을 아직 못 불러왔어요'); return; }
+    stopPreview();
+    const mine = run;
+    const ready = await synth.unlock(); // called before anything else is awaited, so it counts as the tap's own
+    if (mine !== run) return;
+    if (!ready) { x.toast('이 기기에서 소리를 켤 수 없어요. 한 번 더 눌러 주세요'); return; }
+    const volume = Number($('s_volume').value) / 100;
+    for (const [name, at] of SAMPLE) {
+      if (!at) synth.play(name, volume);
+      else preview.add(setTimeout(() => synth?.play(name, volume), at));
+    }
+  };
+  $('s_volume').oninput = () => { $('pkVolume').textContent = `${$('s_volume').value}%`; };
   $('pkCopy').onclick = () => x.copy($('pkLink').value);
   $('pkUrlSave').onclick = () => act('/api/poker/public-url', { url: $('pkUrl').value }, true).then((r) => { if (r.ok) x.toast('저장했어요'); });
   $('pkLoad').onclick = () => act('/api/poker/preset-load', { name: $('pkPresetList').value }, true);
@@ -335,12 +386,14 @@ export function mount(el, x) {
     const settings = {};
     for (const k of FIELDS) settings[k] = $(`s_${k}`).value;
     for (const k of BOOLS) settings[k] = $(`s_${k}`).checked;
+    settings.sound = { on: $('s_soundOn').checked, volume: Number($('s_volume').value) };
+    if (!settings.sound.on) stopPreview();
     act('/api/poker/settings', { settings }, true);
   });
 
   es = new EventSource('/api/poker/stan-events');
   es.addEventListener('state', (e) => {
-    try { if (data) { data.view = JSON.parse(e.data); renderTable(); syncClock(); } } catch {}
+    try { if (data) { data.view = JSON.parse(e.data); paint(data.view.felt); renderTable(); syncClock(); } } catch {}
   });
   function syncClock() {
     const need = !!data?.view?.vote?.endsAt;
@@ -353,5 +406,5 @@ export function mount(el, x) {
   $('pkPort').textContent = '공개 페이지 포트: 기본 8788';
   load();
 
-  return () => { es?.close(); if (clock !== null) clearInterval(clock); };
+  return () => { gone = true; stopPreview(); synth?.close(); synth = null; es?.close(); if (clock !== null) clearInterval(clock); };
 }

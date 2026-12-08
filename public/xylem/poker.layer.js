@@ -1,15 +1,15 @@
 // 포커 — chat vs Stan heads-up hold'em, Classic Vegas Felt OBS overlay layer.
 // Renders only what the server sends (public view: hole cards appear only at showdown; winning 5 cards from result.winCards).
-// Pure CSS / inline text only (no external fonts or images). Timers run only while a vote is open; unmount() stops everything.
+// Pure CSS / inline text only (no external fonts or images). Timers run only while a vote or a sound is pending; unmount() stops everything.
+// Sound effects (poker-sounds.js) follow the same public feed; the table color comes from poker-felt.js.
 import { createKit } from './layer-kit.js';
+import { feltId, feltStyle } from './poker-felt.js';
+import { soundsFor, SOUND_GAP } from './poker-sound-events.js';
 
 const W = 960, H = 480;
 const CSS = `
   :host, * { box-sizing: border-box; margin: 0; padding: 0; }
   :root, .poker-layer {
-    --felt-light: #1f8a52;
-    --felt-mid: #126138;
-    --felt-dark: #0a4528;
     --wood-light: #4f2812;
     --wood-mid: #33180a;
     --wood-dark: #1d0d05;
@@ -48,10 +48,10 @@ const CSS = `
   .felt-surface {
     position: relative; width: 100%; height: 100%; border-radius: 163px;
     border: 2px solid rgba(232, 196, 106, 0.78);
-    box-shadow: inset 0 0 0 4px rgba(10, 42, 24, 0.55), inset 0 10px 28px rgba(0, 0, 0, 0.65);
+    box-shadow: inset 0 0 0 4px rgba(var(--felt-dark-rgb), 0.55), inset 0 10px 28px rgba(0, 0, 0, 0.65);
     background-color: var(--felt-dark);
     background-image:
-      radial-gradient(ellipse at 50% 42%, rgba(36, 150, 90, 0.45) 0%, rgba(16, 87, 50, 0.35) 55%, rgba(6, 38, 22, 0.85) 100%),
+      radial-gradient(ellipse at 50% 42%, rgba(var(--felt-light-rgb), 0.45) 0%, rgba(var(--felt-mid-rgb), 0.35) 55%, rgba(var(--felt-dark-rgb), 0.85) 100%),
       repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px),
       repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.04) 0px, rgba(0, 0, 0, 0.04) 1px, transparent 1px, transparent 3px),
       radial-gradient(circle at 50% 45%, var(--felt-light) 0%, var(--felt-mid) 52%, var(--felt-dark) 100%);
@@ -131,7 +131,7 @@ const CSS = `
     box-shadow: inset 0 0 0 2px rgba(111, 16, 23, 0.8);
   }
   .card.empty {
-    background: rgba(5, 32, 18, 0.45); border: 1.5px dashed rgba(232, 196, 106, 0.35);
+    background: rgba(var(--felt-dark-rgb), 0.6); border: 1.5px dashed rgba(232, 196, 106, 0.35);
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.45);
   }
   .card.win-glow {
@@ -139,7 +139,7 @@ const CSS = `
     box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 18px 4px rgba(232, 196, 106, 0.75), 0 6px 14px rgba(0, 0, 0, 0.7);
     transform: translateY(-3px);
   }
-  .card.dimmed { opacity: 0.58; filter: saturate(0.7); }
+  .card.dimmed { filter: grayscale(0.7) brightness(0.66); }
 
   /* Chips & Pot */
   .chip-stack { display: inline-flex; flex-direction: column-reverse; align-items: center; vertical-align: middle; }
@@ -195,7 +195,7 @@ const CSS = `
   .vote-count { width: 26px; text-align: right; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; }
 
   .last-action-box {
-    padding: 10px 12px; border-radius: 10px; background: rgba(11, 56, 33, 0.65);
+    padding: 10px 12px; border-radius: 10px; background: rgba(var(--felt-mid-rgb), 0.55);
     border: 1px solid rgba(232, 196, 106, 0.35); display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .last-action-label { font-size: 11px; font-weight: 700; color: var(--gold); }
@@ -215,7 +215,7 @@ const CSS = `
     display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
     border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
   }
-  .compare-row.winner { background: rgba(31, 138, 82, 0.22); border-color: var(--gold); }
+  .compare-row.winner { background: rgba(var(--felt-light-rgb), 0.35); border-color: var(--gold); }
   .compare-row .who { font-size: 13.5px; font-weight: 800; }
   .compare-row .hand-rank { font-size: 13px; font-weight: 700; color: var(--text-sub); }
   .compare-row.winner .hand-rank { color: var(--gold-bright); }
@@ -228,6 +228,7 @@ const CSS = `
   .team-link-box span { font-family: 'Consolas', monospace; font-size: 12px; color: #e4ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
+const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const STREET = { preflop: '프리플랍', flop: '플롭', turn: '턴', river: '리버' };
@@ -353,7 +354,7 @@ export function mount(root, api) {
     const badge = v.handNo
       ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${v.result?.reveal ? '쇼다운' : (STREET[v.street] || '')}`
       : '대기 중';
-    st.el.innerHTML = `<section class="poker-layer${v.result?.reveal ? ' showdown' : ''}" aria-label="포커 오버레이">`
+    st.el.innerHTML = `<section class="poker-layer${v.result?.reveal ? ' showdown' : ''}" data-felt="${feltId(v.felt)}" style="${feltStyle(v.felt)}" aria-label="포커 오버레이">`
       + `<div class="table-stage"><div class="hand-badge">${esc(badge)}</div>`
       + seat('stan', 'top')
       + `<div class="wood-rail"><div class="felt-surface">${boardHtml()}`
@@ -368,6 +369,73 @@ export function mount(root, api) {
     if (need && tick === null) tick = kit.setInterval(() => { if (view?.vote) render(); }, 250);
     else if (!need && tick !== null) { window.clearInterval(tick); tick = null; }
   }
+  // ---------- sounds: none in the demo or the editor preview ----------
+  let synth = null;
+  let heard = null; // the state the next sounds are measured from; null = the next one is only a baseline
+  let tickEnd = 0;
+  const ticks = new Set();
+  const queued = new Set();
+  const failed = (e) => console.error('[poker] sounds', e);
+  // OBS allows autoplay, so audio unlocked now is running before the first event
+  function use(s) { synth = s; s.unlock().catch(failed); }
+  if (!api.demo && !api.preview) {
+    if (api.createPokerSynth) use(api.createPokerSynth());
+    else import('./poker-sounds.js').then((m) => { if (!kit.dead) use(m.createPokerSynth()); }).catch(failed);
+  }
+  kit.onCleanup(() => { synth?.close(); synth = null; });
+
+  // an audio failure must never take the table off the stream
+  const play = (name) => { try { synth?.play(name, (heard?.sound?.volume || 0) / 100); } catch (e) { failed(e); } };
+  function later(set, ms, name) {
+    const id = kit.setTimeout(() => { set.delete(id); play(name); }, ms);
+    set.add(id);
+  }
+  function clear(set) {
+    for (const id of set) window.clearTimeout(id);
+    set.clear();
+  }
+  function hush() {
+    clear(ticks);
+    clear(queued);
+    tickEnd = 0;
+    synth?.stopAll();
+  }
+  // 5..2 s left, then the last second; a baseline never plays a tick whose moment has already passed
+  function armTicks(v, baseline) {
+    const end = (v.phase === 'hand' && v.vote?.endsAt) || 0;
+    if (end === tickEnd) return;
+    clear(ticks);
+    tickEnd = end;
+    if (!end) return;
+    const left = end - (Date.now() + skew);
+    for (let s = 5; s >= 1; s--) {
+      const wait = left - s * 1000;
+      if (wait > (baseline ? 0 : -500)) later(ticks, Math.max(0, wait), s === 1 ? 'tickLast' : 'tick');
+    }
+  }
+  function playInTurn(names) {
+    let wait = 0;
+    for (const name of names) {
+      if (wait) later(queued, wait, name);
+      else play(name);
+      wait += SOUND_GAP[name] || 0;
+    }
+  }
+  function sound(v) {
+    const prev = heard;
+    heard = v;
+    if (!v?.sound?.on || v.phase === 'idle' || v.session?.reason === 'error') { hush(); return; }
+    // the session ending cuts everything; only the last hand's result, arriving with that same change, is still heard
+    if (v.phase === 'ended') {
+      if (!prev || prev.phase === 'ended') return;
+      hush();
+      playInTurn(soundsFor(prev, v).filter((name) => RESULT_CUES.has(name)));
+      return;
+    }
+    armTicks(v, !prev);
+    playInTurn(soundsFor(prev, v));
+  }
+
   function onState(v) {
     if (kit.dead) return;
     if (v?.now) skew = v.now - Date.now();
@@ -380,6 +448,7 @@ export function mount(root, api) {
     view = v;
     render();
     syncTimer();
+    sound(v);
   }
 
   if (api.demo) {
@@ -388,6 +457,7 @@ export function mount(root, api) {
   } else {
     const es = kit.es();
     es.addEventListener('state', (e) => onState(e.data));
+    es.addEventListener('reconnect', () => { hush(); heard = null; });
     es.addEventListener('reward', (e) => {
       if (kit.dead || !e.data?.url) return;
       try { const a = kit.audio(new Audio(e.data.url)); a.volume = 0.8; a.play().catch(() => {}); } catch {}

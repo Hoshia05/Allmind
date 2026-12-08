@@ -228,6 +228,9 @@
       voteEnd = 0;
     }
     view = v;
+    // the table color travels with the feed (set through the CSSOM: the page's CSP allows no inline styles in markup)
+    for (const [k, c] of Object.entries(v?.feltVars || {})) document.documentElement.style.setProperty(k, c);
+    if (v?.felt) document.body.dataset.felt = v.felt;
     draw();
     sync();
   }

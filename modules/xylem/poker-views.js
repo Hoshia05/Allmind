@@ -5,13 +5,14 @@
 // The assistant API's `poker` state is the overlay view. The only function that reads a side's hole cards is `holeCards`;
 // the public part asks it for nobody unless the hand ended in a showdown.
 import { cardStr } from './poker-eval.js';
+import { feltVars } from '../../public/xylem/poker-felt.js';
 
 const LABELS = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const WHO = { team: '채팅 팀', stan: '호시아' };
 export const actionLabel = (a) => LABELS[a] || a;
 export const whoLabel = (p) => WHO[p] || p;
 
-// snapshot s: { phase, handNo, cfg, session, hand, vote, last, link, warning, now }
+// snapshot s: { phase, handNo, cfg, session, hand, vote, last, actionNo, felt, sound, link, warning, now }
 const holeCards = (hand, side) => hand.hole[side].map(cardStr);
 const revealed = (s) => !!s.hand?.result?.reveal;
 
@@ -23,6 +24,9 @@ function publicPart(s) {
     now: s.now,
     phase: s.phase,
     handNo: s.handNo,
+    actionNo: s.actionNo,
+    felt: s.felt,
+    sound: { ...s.sound },
     hands: s.cfg && s.cfg.endMode !== 'bust' ? s.cfg.hands : null,
     betting: s.cfg?.betting ?? null,
     hasHand: !!h,
@@ -52,6 +56,7 @@ export function overlayView(s) {
 export function teamView(s) {
   const v = publicPart(s);
   v.side = 'team';
+  v.feltVars = feltVars(s.felt);
   v.me = s.hand ? holeCards(s.hand, 'team') : null;
   v.link = null; // viewers are already on the page
   return v;

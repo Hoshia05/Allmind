@@ -10,7 +10,8 @@ import { Poker } from '../../modules/xylem/poker.js';
 import { makeDeck } from '../../modules/xylem/poker-engine.js';
 import { parseCard } from '../../modules/xylem/poker-eval.js';
 import { createPublicPage } from '../../src/public-page.js';
-import { fakeClock, fakeHost, fakeChat, fakePublicPage, fakePack } from './poker-test-kit.mjs';
+import { fakeClock, fakeHost, fakeChat, fakePublicPage, fakePack, record } from './poker-test-kit.mjs';
+import { soundsFor } from '../../public/xylem/poker-sound-events.js';
 
 const deckOf = (team, stan, board) => {
   const given = `${team} ${stan} ${board}`.split(' ').map(parseCard);
@@ -22,11 +23,11 @@ const DECK = deckOf(TEAM.join(' '), STAN.join(' '), '2c 7d 9h Js 3d');
 const has = (obj, cards) => cards.some((c) => JSON.stringify(obj).includes(`"${c}"`));
 const DELAYS = { between: 5000, runout: 1500, end: 10000, notice: 2500, state: 100 };
 
-function setup({ publicPage = fakePublicPage(), settings = {} } = {}) {
+function setup({ publicPage = fakePublicPage(), settings = {}, deck = DECK } = {}) {
   fakeHost();
   const clock = fakeClock();
   const chat = fakeChat();
-  const p = new Poker({ chat, pack: fakePack(), chatSender: null, publicPage, clock, deal: () => DECK, firstButton: 'stan', delays: DELAYS, log: () => {} });
+  const p = new Poker({ chat, pack: fakePack(), chatSender: null, publicPage, clock, deal: () => deck, firstButton: 'stan', delays: DELAYS, log: () => {} });
   p.updateSettings({ voteSec: 10, ...settings });
   p.setPublicUrl('https://poker.example.com');
   return { p, clock, chat, pg: publicPage };
@@ -436,4 +437,40 @@ test('reconnect and mid-hand restart: old link stays dead and every snapshot is 
     assert.ok(has(state, TEAM) && !has(state, STAN));
     assert.ok(!has(logs, [...TEAM, ...STAN]), 'listener logs carry no dealt cards');
   } finally { await p.stopSession(); }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// sounds come from the overlay feed alone, so hidden cards can change neither which sound plays nor when
+async function playScript(deck, script, settings) {
+  const { p, clock } = setup({ deck, settings });
+  const frames = record(p, soundsFor);
+  await p.startSession();
+  for (const step of script) {
+    clock.advance(300);
+    if (step === 'vote') clock.advance(10_001);
+    else if (step === 'wait') clock.advance(DELAYS.runout);
+    else p.stanAct(step);
+  }
+  clock.advance(300);
+  await p.stopSession();
+  return frames;
+}
+const HIDDEN_A = deckOf('As Ah', 'Kd Qc', '2c 7d 9h Js 3d');
+const HIDDEN_B = deckOf('Ac Ad', '4s 5s', '2c 7d 9h Js 3d'); // same board, same winner, different hands
+
+test('same public actions, different hole cards: identical sounds and identical overlay frame timing', async () => {
+  for (const [script, settings] of [
+    [['raise', 'vote', 'vote', 'check', 'vote', 'check', 'vote', 'check'], {}],
+    [['allin', 'vote', 'wait', 'wait', 'wait'], { betting: 'nolimit' }],
+    [['fold'], {}],
+  ]) {
+    const a = await playScript(HIDDEN_A, script, settings);
+    const b = await playScript(HIDDEN_B, script, settings);
+    const heard = (f) => f.filter((x) => x.sounds.length).map((x) => [x.at, x.sounds]);
+    assert.ok(heard(a).length, `${script}: something was heard`);
+    assert.deepEqual(heard(a), heard(b), String(script));
+    assert.deepEqual(a.map((x) => x.at), b.map((x) => x.at), `${script}: frame timing`);
+    const beforeReveal = (f) => f.filter((x) => !x.frame.result?.reveal).map((x) => x.frame);
+    assert.deepEqual(beforeReveal(a), beforeReveal(b), `${script}: identical frames until a showdown`);
+  }
 });
