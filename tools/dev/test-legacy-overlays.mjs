@@ -102,6 +102,8 @@ test('/roulette?demo=1 spins by itself and never connects to the server', async 
 
 // ---------- 룰렛 안내판 ----------
 test('/roulette-board: ?always=1 shows the odds, a plain page waits for a show request, ?demo=1 uses samples', async () => {
+  // A prior test/e2e run may leave roulette entries pending; they hide the board while spinning.
+  await post('/api/roulette/skip');
   const always = await open('/roulette-board?always=1');
   try {
     await until(() => always.page.evaluate(() => /치즈 룰렛/.test(window.__find('#card')?.textContent || '')), 5000, 'the card');
@@ -113,7 +115,7 @@ test('/roulette-board: ?always=1 shows the odds, a plain page waits for a show r
 
   const plain = await open('/roulette-board');
   try {
-    await sleep(1000);
+    await until(async () => (await state()).overlays.rouletteBoard === 1, 5000, 'the plain board SSE connection');
     assert.equal(await plain.page.evaluate(() => window.__find('#wrap').classList.contains('on')), false, 'hidden until asked');
     await post('/api/roulette/board-show');
     await until(() => plain.page.evaluate(() => window.__find('#wrap').classList.contains('on')), 4000, 'the board to show');
@@ -232,7 +234,11 @@ test('a legacy page and the unified overlay open together raise the warning for 
   const legacy = await open('/roulette');
   const unified = await open('/xylem/overlay.html?only=roulette,draw');
   try {
-    await sleep(1200);
+    await until(async () => {
+      const s = await state();
+      return s.overlays.roulette > 0 && s.overlay.unified > 0
+        && s.overlay.legacyWarnings.some((e) => e.topic === 'roulette');
+    }, 5000, 'the test pages to establish their overlay state');
     const w = (await state()).overlay.legacyWarnings.map((e) => e.topic);
     assert.deepEqual(w, ['roulette']);
   } finally { await legacy.close(); await unified.close(); }
