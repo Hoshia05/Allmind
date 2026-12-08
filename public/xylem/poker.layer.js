@@ -139,7 +139,7 @@ const CSS = `
     box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 18px 4px rgba(232, 196, 106, 0.75), 0 6px 14px rgba(0, 0, 0, 0.7);
     transform: translateY(-3px);
   }
-  .card.dimmed { opacity: 0.58; filter: saturate(0.7); }
+  .card.dimmed { filter: grayscale(0.7) brightness(0.66); }
 
   /* Chips & Pot */
   .chip-stack { display: inline-flex; flex-direction: column-reverse; align-items: center; vertical-align: middle; }
@@ -228,6 +228,7 @@ const CSS = `
   .team-link-box span { font-family: 'Consolas', monospace; font-size: 12px; color: #e4ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
+const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const STREET = { preflop: '프리플랍', flop: '플롭', turn: '턴', river: '리버' };
@@ -374,14 +375,17 @@ export function mount(root, api) {
   let tickEnd = 0;
   const ticks = new Set();
   const queued = new Set();
+  const failed = (e) => console.error('[poker] sounds', e);
+  // OBS allows autoplay, so audio unlocked now is running before the first event
+  function use(s) { synth = s; s.unlock().catch(failed); }
   if (!api.demo && !api.preview) {
-    if (api.createPokerSynth) synth = api.createPokerSynth();
-    else import('./poker-sounds.js').then((m) => { if (!kit.dead) synth = m.createPokerSynth(); }).catch((e) => console.error('[poker] sounds', e));
+    if (api.createPokerSynth) use(api.createPokerSynth());
+    else import('./poker-sounds.js').then((m) => { if (!kit.dead) use(m.createPokerSynth()); }).catch(failed);
   }
   kit.onCleanup(() => { synth?.close(); synth = null; });
 
   // an audio failure must never take the table off the stream
-  const play = (name) => { try { synth?.play(name, (heard?.sound?.volume || 0) / 100); } catch (e) { console.error('[poker] sounds', e); } };
+  const play = (name) => { try { synth?.play(name, (heard?.sound?.volume || 0) / 100); } catch (e) { failed(e); } };
   function later(set, ms, name) {
     const id = kit.setTimeout(() => { set.delete(id); play(name); }, ms);
     set.add(id);
@@ -409,17 +413,27 @@ export function mount(root, api) {
       if (wait > (baseline ? 0 : -500)) later(ticks, Math.max(0, wait), s === 1 ? 'tickLast' : 'tick');
     }
   }
-  function sound(v) {
-    const prev = heard;
-    heard = v;
-    if (!v?.sound?.on || v.phase === 'idle' || v.session?.reason === 'error') { hush(); return; }
-    armTicks(v, !prev);
+  function playInTurn(names) {
     let wait = 0;
-    for (const name of soundsFor(prev, v)) {
+    for (const name of names) {
       if (wait) later(queued, wait, name);
       else play(name);
       wait += SOUND_GAP[name] || 0;
     }
+  }
+  function sound(v) {
+    const prev = heard;
+    heard = v;
+    if (!v?.sound?.on || v.phase === 'idle' || v.session?.reason === 'error') { hush(); return; }
+    // the session ending cuts everything; only the last hand's result, arriving with that same change, is still heard
+    if (v.phase === 'ended') {
+      if (!prev || prev.phase === 'ended') return;
+      hush();
+      playInTurn(soundsFor(prev, v).filter((name) => RESULT_CUES.has(name)));
+      return;
+    }
+    armTicks(v, !prev);
+    playInTurn(soundsFor(prev, v));
   }
 
   function onState(v) {

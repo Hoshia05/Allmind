@@ -62,13 +62,14 @@ export function fakePack() {
   return { sent, channel: (hello) => ({ size: 1, send: (ev, data) => sent.push([ev, data]), attach() {}, snapshot: () => hello?.() || [] }) };
 }
 
-// the {play, stopAll, close} shape of public/xylem/poker-sounds.js, recording what it was asked to do
+// the {unlock, play, stopAll, close} shape of public/xylem/poker-sounds.js, recording what it was asked to do
 export function fakeSynth() {
   const s = {
-    calls: [], stopped: 0, closed: 0,
+    calls: [], log: [], stopped: 0, closed: 0, unlocks: 0,
     names: () => s.calls.map((c) => c[0]),
-    play(name, volume) { if (!s.closed) s.calls.push([name, volume]); },
-    stopAll() { s.stopped++; },
+    async unlock() { s.unlocks++; return !s.closed; },
+    play(name, volume) { if (!s.closed) { s.calls.push([name, volume]); s.log.push(name); } },
+    stopAll() { s.stopped++; s.log.push('stopAll'); },
     close() { s.closed++; },
   };
   return s;

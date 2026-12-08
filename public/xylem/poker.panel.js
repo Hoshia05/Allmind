@@ -107,7 +107,7 @@ const CSS = `
   .pk-card.md .pip-center { font-size: 30px; }
   .pk-card.empty { background: rgba(var(--felt-dark-rgb), 0.6); border: 1.5px dashed rgba(232, 196, 106, 0.35); box-shadow: inset 0 2px 8px rgba(0,0,0,0.45); }
   .pk-card.win-glow { border: 2px solid var(--gold-bright); box-shadow: 0 0 0 2px rgba(232, 196, 106, 0.85), 0 0 14px 3px rgba(232, 196, 106, 0.7); transform: translateY(-2px); }
-  .pk-card.dimmed { opacity: 0.6; filter: saturate(0.75); }
+  .pk-card.dimmed { filter: grayscale(0.7) brightness(0.66); }
 
   .pk-plates { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
   .pk-seat {
@@ -240,9 +240,11 @@ export function mount(el, x) {
   // 미리듣기: the module is loaded up front so the first sound starts inside the tap (iPad Safari keeps audio locked otherwise)
   let synth = null;
   let gone = false;
+  let run = 0; // a newer tap, sound off or leaving the panel makes an older preview stale
   const preview = new Set();
   import('./poker-sounds.js').then((m) => { if (!gone) synth = m.createPokerSynth(); }).catch((e) => console.error('[poker] sounds', e));
   function stopPreview() {
+    run++;
     for (const id of preview) clearTimeout(id);
     preview.clear();
     synth?.stopAll();
@@ -358,9 +360,13 @@ export function mount(el, x) {
 
   $('pkStart').onclick = () => act('/api/poker/start', {}, true);
   $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}); };
-  $('pkPreview').onclick = () => {
+  $('pkPreview').onclick = async () => {
     if (!synth) { x.toast('소리 파일을 아직 못 불러왔어요'); return; }
     stopPreview();
+    const mine = run;
+    const ready = await synth.unlock(); // called before anything else is awaited, so it counts as the tap's own
+    if (mine !== run) return;
+    if (!ready) { x.toast('이 기기에서 소리를 켤 수 없어요. 한 번 더 눌러 주세요'); return; }
     const volume = Number($('s_volume').value) / 100;
     for (const [name, at] of SAMPLE) {
       if (!at) synth.play(name, volume);

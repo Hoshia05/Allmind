@@ -9,6 +9,7 @@ import { FELTS } from '../../public/xylem/poker-felt.js';
 
 const BASE = 'http://127.0.0.1:8080';
 const PUB = 'http://127.0.0.1:8788';
+const MOCK = 'http://127.0.0.1:9333';
 const OUT = new URL('../../.dev/poker-logs/casino/', import.meta.url);
 const shot = (name) => new URL(name, OUT).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
@@ -29,8 +30,32 @@ async function firstState(url) {
   }
 }
 
+// Other suites leave per-scene layout profiles in .dev, and the overlay shows the current scene's: set every profile up
+// the same way (only the poker layer, at a fixed place) and put them back afterwards.
+const layout = async () => (await api('/api/xylem/overlay/layout')).layout;
+let saved = null;
+async function pokerLayer(visible) {
+  const now = await layout();
+  saved ||= structuredClone(now);
+  if (now.hiddenLayers?.includes('poker')) await api('/api/xylem/overlay/layer-global', { id: 'poker', hidden: false });
+  for (const [profile, p] of Object.entries(now.profiles)) {
+    for (const l of p.layers) {
+      const patch = l.id === 'poker' ? { visible, x: 480, y: 576, w: 960, h: 480 } : { visible: false };
+      const r = await api('/api/xylem/overlay/layer', { id: l.id, profile, patch });
+      assert.ok(r.ok, `layout ${profile}/${l.id}: ${r.error}`);
+    }
+  }
+}
+async function restoreLayout() {
+  if (!saved) return;
+  for (const [profile, p] of Object.entries(saved.profiles)) {
+    for (const { id, visible, x, y, w, h } of p.layers) await api('/api/xylem/overlay/layer', { id, profile, patch: { visible, x, y, w, h } });
+  }
+  if (saved.hiddenLayers?.includes('poker')) await api('/api/xylem/overlay/layer-global', { id: 'poker', hidden: true });
+}
+
 let browser;
-after(async () => { await browser?.close(); await api('/api/poker/stop', {}).catch(() => {}); });
+after(async () => { await browser?.close(); await api('/api/poker/stop', {}).catch(() => {}); await restoreLayout().catch((e) => console.error(e)); });
 
 test('the panel shows only Stan\'s cards, the team page only chat\'s and the 우리 팀만 보여요 badge; the page ends cleanly with the session', async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -94,8 +119,7 @@ test('the panel shows only Stan\'s cards, the team page only chat\'s and the 우
 test('Start plays the saved rules; themed overlay hides cards before showdown and glows winning 5 cards at showdown', async () => {
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 3, voteSec: 20, teamPage: true } });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: false } });
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: true, x: 480, y: 576, w: 960, h: 480 } });
+  await pokerLayer(true);
 
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const panel = await ctx.newPage();
@@ -160,8 +184,7 @@ test('Start plays the saved rules; themed overlay hides cards before showdown an
   await ov.screenshot({ path: shot('overlay-showdown-1920x1080.png') });
 
   await api('/api/poker/stop', {});
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: false } });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
+  await pokerLayer(false);
   await ovCtx.close();
   await ctx.close();
 });
@@ -171,7 +194,8 @@ const feltShot = (name) => new URL(name, FELT_OUT).pathname.replace(/^\/([A-Za-z
 const rgbOf = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 const FAKE_SYNTH = `export function createPokerSynth() {
   window.__made = (window.__made || 0) + 1; window.__sounds = window.__sounds || [];
-  return { play: (n, v) => window.__sounds.push([n, v]), stopAll: () => { window.__stopped = (window.__stopped || 0) + 1; }, close: () => { window.__closed = (window.__closed || 0) + 1; } };
+  window.__log = window.__log || [];
+  return { unlock: async () => { window.__log.push('unlock'); return !window.__blocked; }, play: (n, v) => { window.__sounds.push([n, v]); window.__log.push(n); }, stopAll: () => { window.__stopped = (window.__stopped || 0) + 1; }, close: () => { window.__closed = (window.__closed || 0) + 1; } };
 }`;
 async function soundContext(viewport) {
   const ctx = await browser.newContext({ viewport });
@@ -205,8 +229,7 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 10, voteSec: 6, teamPage: true, felt: 'burgundy', sound: { on: true, volume: 35 } } });
   await api('/api/poker/public-url', { url: 'https://poker.example.com' });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: false } });
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: true, x: 480, y: 576, w: 960, h: 480 } });
+  await pokerLayer(true);
 
   const ovCtx = await soundContext({ width: 1920, height: 1080 });
   const ov = await ovCtx.newPage();
@@ -225,6 +248,9 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
     await api('/api/poker/settings', { settings: { felt: id } });
     await inLayer(ov, "sr.querySelector('.poker-layer')?.dataset.felt === arg && sr.querySelector('.showdown-banner')", id);
     assert.equal(await ov.evaluate(() => getComputedStyle(document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot.querySelector('.felt-surface')).backgroundColor), rgbOf(f.dark), `overlay ${id}`);
+    const dim = await ov.evaluate(() => { const s = getComputedStyle(document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot.querySelector('.card.dimmed')); return [s.opacity, s.filter]; });
+    assert.equal(dim[0], '1', 'a dimmed card is opaque');
+    assert.match(dim[1], /grayscale.*brightness/);
     await ov.screenshot({ path: feltShot(`${id}-overlay.png`) });
   }
 
@@ -266,12 +292,25 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
   const panel = await panelCtx.newPage();
   await panel.goto(`${BASE}/xylem#poker`);
   await panel.waitForSelector('#pkTable .pk-card', { timeout: 15000 });
+  // chat votes through the mock chat, so every screen has filled bars
+  if ((await stanView()).legal) await api('/api/poker/act', { action: (await stanView()).legal.actions.includes('check') ? 'check' : 'call' });
+  const legal = (await stanView()).vote.options;
+  const words = [legal.includes('check') ? '!체크' : '!콜', '!레이즈', '!폴드'];
+  let n = 0;
+  for (const [word, count] of [[words[0], 5], [words[1], 3], [words[2], 1]]) {
+    for (let i = 0; i < count; i++) await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: `felt${n++}`, text: word }) });
+  }
+  await panel.waitForFunction(async () => (await (await fetch('/api/poker/stan')).json()).poker.view.vote?.total === 9, null, { timeout: 10000 });
+  await inLayer(ov, "[...sr.querySelectorAll('.vote-count')].reduce((a, e) => a + Number(e.textContent), 0) === 9");
+  await team.waitForFunction(() => [...document.querySelectorAll('.vote-fill')].some((e) => e.getBoundingClientRect().width > 50), null, { timeout: 10000 });
   for (const [id, f] of Object.entries(FELTS)) {
     await panel.selectOption('#s_felt', id);
     await panel.waitForFunction((x) => document.querySelector('.pk-panel')?.dataset.felt === x, id);
     await team.waitForFunction((x) => document.body.dataset.felt === x, id, { timeout: 10000 });
     assert.equal(await panel.locator('.pk-panel').evaluate((el) => getComputedStyle(el).backgroundColor), rgbOf(f.dark), `panel ${id}`);
     assert.equal(await team.locator('.felt-bg').evaluate((el) => getComputedStyle(el).backgroundColor), rgbOf(f.dark), `team ${id}`);
+    await inLayer(ov, "sr.querySelector('.poker-layer')?.dataset.felt === arg && sr.querySelector('.vote-fill')", id);
+    await ov.screenshot({ path: feltShot(`${id}-overlay-vote.png`) });
     await team.screenshot({ path: feltShot(`${id}-team.png`) });
     await panel.screenshot({ path: feltShot(`${id}-panel.png`), fullPage: true });
   }
@@ -282,25 +321,29 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
   await panel.click('#pkPreview');
   await panel.waitForFunction(() => window.__sounds?.some((s) => s[0] === 'winChat'), null, { timeout: 10000 });
   assert.equal((await heard(panel))[0], 'deal');
+  assert.deepEqual(await panel.evaluate(() => window.__log.slice(0, 2)), ['unlock', 'deal'], 'unlocked inside the tap, then played');
+  const played = (await heard(panel)).length;
+  await panel.evaluate(() => { window.__blocked = true; });
+  await panel.click('#pkPreview');
+  await panel.waitForTimeout(1500);
+  assert.equal((await heard(panel)).length, played, 'nothing is played or queued while audio is blocked');
   assert.ok((await panel.evaluate(() => window.__sounds)).every((s) => s[1] === 0.6));
 
   const stopped = await ov.evaluate(() => window.__stopped || 0);
   await panel.uncheck('#s_soundOn');
   await ov.waitForFunction((n) => window.__stopped > n, stopped, { timeout: 5000 });
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: false } });
+  await pokerLayer(false);
   await ov.waitForFunction(() => window.__closed === 1, null, { timeout: 5000 });
 
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { felt: 'burgundy', sound: { on: true, volume: 35 } } });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
   await Promise.all([ovCtx.close(), teamCtx.close(), panelCtx.close()]);
 });
 
 test('the real poker-sounds.js plays in the overlay and in the panel preview, without errors', async () => {
   await api('/api/poker/stop', {});
   await api('/api/poker/settings', { settings: { felt: 'burgundy', sound: { on: true, volume: 35 } } });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: false } });
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: true, x: 480, y: 576, w: 960, h: 480 } });
+  await pokerLayer(true);
   const ctx = await browser.newContext({ viewport: { width: 1024, height: 900 } });
   await ctx.addInitScript(() => {
     const start = AudioBufferSourceNode.prototype.start;
@@ -328,7 +371,6 @@ test('the real poker-sounds.js plays in the overlay and in the panel preview, wi
   await panel.waitForFunction(() => window.__started >= 8, null, { timeout: 10000 });
   assert.deepEqual(errors, []);
   await api('/api/poker/stop', {});
-  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: false } });
-  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
+  await pokerLayer(false);
   await ctx.close();
 });

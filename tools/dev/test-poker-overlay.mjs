@@ -283,9 +283,9 @@ test('layer: ticks at 5..2 s left and a last tick at 1 s, once per vote', async 
   const now = 1000;
   L.emit('state', voting(now, 8000));
   L.emit('state', voting(now, 8000));
-  L.t.advance(2999);
+  L.t.advance(2900); // the layer reads the real clock twice, so a few ms of slack
   assert.deepEqual(L.synth.names(), []);
-  L.t.advance(1);
+  L.t.advance(100);
   assert.deepEqual(L.synth.names(), ['tick']);
   L.t.advance(10_000);
   assert.deepEqual(L.synth.names(), ['tick', 'tick', 'tick', 'tick', 'tickLast']);
@@ -296,7 +296,7 @@ test('layer: a reload mid-vote plays no burst, only the ticks still ahead', asyn
   const L = await soundLayer();
   L.emit('state', voting(1000, 2500));
   assert.deepEqual(L.synth.names(), []);
-  L.t.advance(499);
+  L.t.advance(400);
   assert.deepEqual(L.synth.names(), []);
   L.t.advance(5000);
   assert.deepEqual(L.synth.names(), ['tick', 'tickLast']);
@@ -328,6 +328,90 @@ for (const [name, stop] of [
     L.inst.unmount();
   });
 }
+
+// a one-hand session played to its natural end; every frame the overlay was sent
+async function finalHand() {
+  const { p, clock } = env();
+  p.updateSettings({ endMode: 'hands', hands: 1 });
+  const frames = [];
+  p.ch.send = (ev, data) => { if (ev === 'state') frames.push(structuredClone(data)); };
+  await p.startSession();
+  for (let i = 0; i < 40 && p.phase === 'hand'; i++) {
+    clock.advance(200);
+    if (p.hand.toAct === 'stan') p.stanAct(p.hand.legal().actions.includes('check') ? 'check' : 'call'); else clock.advance(10_001);
+  }
+  assert.equal(p.phase, 'ended');
+  clock.advance(500);
+  const final = frames.findIndex((f) => f.phase === 'ended');
+  assert.ok(final > 0 && frames[final].result?.reveal);
+  await p.stopSession();
+  return { frames, final };
+}
+
+test('layer: a natural session end cuts what is playing and queued, plays only the final result cues, then nothing', async () => {
+  const { frames, final } = await finalHand();
+  const L = await soundLayer();
+  for (const f of frames.slice(0, final)) L.emit('state', f); // the layer's clock stands still: later sounds stay queued
+  assert.ok(L.synth.names().length > 0, 'something is already playing');
+  assert.ok(L.t.pending > 0, 'and something is queued');
+  const mark = L.synth.log.length;
+  L.emit('state', frames[final]);
+  L.t.advance(SOUND_GAP.showdown);
+  for (const f of frames.slice(final + 1).filter((x) => x.phase === 'ended')) L.emit('state', f);
+  L.emit('state', { ...frames[final], felt: 'green' });
+  L.t.advance(60_000);
+  assert.deepEqual(L.synth.log.slice(mark), ['stopAll', 'showdown', 'winChat']);
+  L.inst.unmount();
+});
+
+for (const [name, next] of [
+  ['Stop', (f) => ({ phase: 'idle', handNo: 0, actionNo: 0, sound: f.sound })],
+  ['sound off', (f) => ({ ...f, sound: { on: false, volume: 35 } })],
+]) {
+  test(`layer: ${name} right after the session ended drops the final win cue`, async () => {
+    const { frames, final } = await finalHand();
+    const L = await soundLayer();
+    for (const f of frames.slice(0, final + 1)) L.emit('state', f);
+    const mark = L.synth.log.length;
+    L.emit('state', next(frames[final]));
+    L.t.advance(60_000);
+    assert.deepEqual(L.synth.log.slice(mark), ['stopAll']);
+    L.inst.unmount();
+  });
+}
+
+test('layer: an ended session seen first (reload) is silent; ending without a new result plays nothing', async () => {
+  const { frames, final } = await finalHand();
+  const L = await soundLayer();
+  L.emit('state', frames[final]);
+  L.t.advance(60_000);
+  assert.deepEqual(L.synth.names(), []);
+  L.inst.unmount();
+  const M = await soundLayer();
+  M.emit('state', { ...base, phase: 'between', result: result() });
+  M.emit('state', { ...base, phase: 'ended', result: result(), session: { over: true, reason: 'hands' } });
+  M.t.advance(60_000);
+  assert.deepEqual(M.synth.names(), []);
+  M.inst.unmount();
+});
+
+test('layer: audio is unlocked at mount, before any event', async () => {
+  const L = await soundLayer();
+  assert.equal(L.synth.unlocks, 1);
+  assert.deepEqual(L.synth.names(), []);
+  L.inst.unmount();
+});
+
+test('unused cards are dimmed on an opaque card, so no felt color shows through', () => {
+  for (const f of ['poker.layer.js', 'poker.panel.js', 'poker-team.css']) {
+    const css = fs.readFileSync(new URL(`../../public/xylem/${f}`, import.meta.url), 'utf8');
+    const rule = /\.(?:pk-)?card\.dimmed\s*\{([^}]*)\}/.exec(css)?.[1];
+    assert.ok(rule, f);
+    assert.doesNotMatch(rule, /opacity/, f);
+    assert.match(rule, /grayscale\(/, f);
+    assert.match(rule, /brightness\(/, f);
+  }
+});
 
 test('layer: sound off stays silent; the demo and the editor preview never make a synth', async () => {
   const L = await soundLayer();
