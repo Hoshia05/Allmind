@@ -1,47 +1,263 @@
-﻿export const SOUND_NAMES = Object.freeze(['deal','flip','check','call','raise','fold','tick','tickLast','showdown','winChat','winStan','split']);
-const specs = {
- deal:[.32,'card',[0,.075,.15,.225]], flip:[.23,'card',[0,.06,.12]], check:[.18,'knock',[0,.075]],
- call:[.28,'chip',[0,.045,.095]], raise:[.43,'chip',[0,.045,.09,.14,.20,.26]], fold:[.3,'card',[0,.035]],
- tick:[.085,'tone',[0],520], tickLast:[.13,'tone',[0],660], showdown:[1.05,'chord',[0,.16,.32],392],
- winChat:[1.15,'melody',[0,.16,.32,.50],523], winStan:[1.05,'melody',[0,.18,.36],392], split:[.95,'chord',[0,.2],440]
+export const SOUND_NAMES = Object.freeze([
+  "deal",
+  "flip",
+  "check",
+  "call",
+  "raise",
+  "fold",
+  "tick",
+  "tickLast",
+  "showdown",
+  "winChat",
+  "winStan",
+  "split",
+]);
+
+const durations = {
+  deal: 0.32,
+  flip: 0.23,
+  check: 0.22,
+  call: 0.29,
+  raise: 0.43,
+  fold: 0.35,
+  tick: 0.085,
+  tickLast: 0.13,
+  showdown: 1.2,
+  winChat: 1.3,
+  winStan: 1.1,
+  split: 1.0,
 };
-function samples(name, rate) {
- const [duration,kind,starts,base=0]=specs[name];
- const out=new Float32Array(Math.floor(duration*rate)); let seed=0x12345678, smooth=0;
- for(let i=0;i<out.length;i++) {
-  const t=i/rate; seed=(Math.imul(seed,1664525)+1013904223)>>>0;
-  const noise=seed/2147483648-1; smooth+=.18*(noise-smooth); let v=0;
-  for(let j=0;j<starts.length;j++) {
-   const x=t-starts[j]; if(x<0) continue;
-   if(kind==='card') v+=smooth*Math.exp(-x*25)*.18;
-   if(kind==='chip') v+=(smooth*.12+Math.sin(2*Math.PI*(850+j*47)*x)*.045)*Math.exp(-x*35);
-   if(kind==='knock') v+=(smooth*.10+Math.sin(2*Math.PI*170*x)*.12)*Math.exp(-x*28);
-   if(kind==='tone') v+=Math.sin(2*Math.PI*base*x)*Math.min(1,x*180)*Math.exp(-x*35)*.14;
-   if(kind==='melody' || kind==='chord') {
-    const ratios=kind==='melody'?(name==='winChat'?[1,1.25,1.5,2]:[1.5,1.25,1]):[1,1.25,1.5];
-    const f=base*ratios[j%ratios.length]; v+=Math.sin(2*Math.PI*f*x)*Math.min(1,x*35)*Math.exp(-x*4)*.075;
-   }
+const cache = new Map();
+
+function randomGenerator() {
+  let seed = 0x12345678;
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2147483648 - 1;
+  };
+}
+
+function addTone(output, rate, start, duration, frequency, amplitude) {
+  const first = Math.floor(start * rate);
+  const last = Math.min(output.length, Math.floor((start + duration) * rate));
+  for (let i = first; i < last; i++) {
+    const t = (i - first) / rate;
+    const envelope = Math.min(1, t * 150) * Math.exp((-t * 5) / duration);
+    const phase = 2 * Math.PI * frequency * t;
+    output[i] +=
+      amplitude *
+      envelope *
+      (Math.sin(phase) +
+        (frequency * 2 < 7000 ? 0.25 * Math.sin(2 * phase) : 0) +
+        (frequency * 3 < 7000 ? 0.1 * Math.sin(3 * phase) : 0));
   }
-  out[i]=v;
- }
- return out;
 }
-function build(ctx,name,volume,track) {
- const data=samples(name,ctx.sampleRate), buffer=ctx.createBuffer(1,data.length,ctx.sampleRate);
- buffer.copyToChannel(data,0); const source=ctx.createBufferSource(), gain=ctx.createGain();
- source.buffer=buffer; gain.gain.value=volume; source.connect(gain); gain.connect(ctx.destination);
- if(track) { track.add(source); source.onended=()=>{track.delete(source); source.disconnect(); gain.disconnect()}; }
- source.start(); return source;
+
+// A filtered noise burst supplies the crisp paper or clay attack.
+function addNoise(
+  output,
+  rate,
+  start,
+  duration,
+  low,
+  high,
+  amplitude,
+  random,
+  sweep = false,
+) {
+  const first = Math.floor(start * rate);
+  const last = Math.min(output.length, Math.floor((start + duration) * rate));
+  let upper = 0;
+  let lower = 0;
+  for (let i = first; i < last; i++) {
+    const t = (i - first) / rate;
+    const progress = t / duration;
+    const shift = sweep ? 1 - 0.65 * progress : 1;
+    const noise = random();
+    upper +=
+      (1 -
+        Math.exp((-2 * Math.PI * Math.min(high * shift, rate * 0.45)) / rate)) *
+      (noise - upper);
+    lower +=
+      (1 - Math.exp((-2 * Math.PI * low * shift) / rate)) * (noise - lower);
+    const envelope =
+      Math.min(1, t * 1200) *
+      (sweep ? Math.sin(Math.PI * progress) : Math.exp((-t * 5) / duration));
+    output[i] += (upper - lower) * envelope * amplitude;
+  }
 }
-export function createPokerSynth({AudioContextCtor=globalThis.AudioContext}={}) {
- let context,closed=false; const active=new Set();
- return {
-  play(name,volume=1) { if(closed || !Object.hasOwn(specs,name)) return; context ||= new AudioContextCtor(); build(context,name,Math.max(0,Math.min(1,Number.isFinite(volume)?volume:0)),active); if(context.state==='suspended') void context.resume(); },
-  stopAll() { for(const source of active) { try { source.stop(); } catch {} } active.clear(); },
-  close() { if(closed) return; this.stopAll(); closed=true; if(context) return context.close(); }
- };
+
+function addCard(output, rate, start, random) {
+  addNoise(output, rate, start, 0.075, 2000, 5000, 1, random);
+  addNoise(output, rate, start, 0.08, 180, 950, 0.35, random);
 }
-export async function renderSound(name,{sampleRate=44100,OfflineAudioContextCtor=globalThis.OfflineAudioContext}={}) {
- if(!Object.hasOwn(specs,name)) return new Float32Array(0);
- const ctx=new OfflineAudioContextCtor(1,Math.floor(specs[name][0]*sampleRate),sampleRate); build(ctx,name,1); return (await ctx.startRendering()).getChannelData(0);
+
+function addChip(output, rate, start, random) {
+  const offset = random() * 0.003;
+  const pitch = 1 + random() * 0.04;
+  const at = Math.max(0, start + offset);
+  addNoise(output, rate, at, 0.025, 2200, 6500, 0.65, random);
+  for (const frequency of [2600, 3910, 5530]) {
+    addTone(output, rate, at, 0.08, frequency * pitch, 0.09);
+  }
+}
+
+function makeSamples(name, rate) {
+  const key = `${name}:${rate}`;
+  if (cache.has(key)) return cache.get(key);
+  const output = new Float32Array(Math.floor(durations[name] * rate));
+  const random = randomGenerator();
+  if (name === "deal" || name === "flip") {
+    for (const start of name === "deal"
+      ? [0, 0.075, 0.15, 0.225]
+      : [0, 0.06, 0.12])
+      addCard(output, rate, start, random);
+  } else if (name === "fold") {
+    addNoise(output, rate, 0, 0.32, 1600, 6000, 0.8, random, true);
+    addNoise(output, rate, 0, 0.28, 150, 850, 0.3, random, true);
+  } else if (name === "call" || name === "raise") {
+    const starts =
+      name === "call"
+        ? [0.005, 0.09, 0.18]
+        : [0.005, 0.045, 0.085, 0.125, 0.165, 0.205, 0.245, 0.285];
+    for (const start of starts) addChip(output, rate, start, random);
+  } else if (name === "check") {
+    // Paired wooden knocks: low resonant body and short click.
+    for (const start of [0, 0.095]) {
+      addTone(output, rate, start, 0.11, 195, 0.7);
+      addNoise(output, rate, start, 0.025, 1600, 4700, 0.5, random);
+    }
+  } else if (name === "tick" || name === "tickLast") {
+    addTone(output, rate, 0, durations[name], name === "tick" ? 520 : 660, 1);
+  } else if (name === "showdown") {
+    // Rising roll resolves into a chord, distinct from either win cue.
+    for (let i = 0; i < 10; i++) {
+      const start = i * 0.055;
+      addNoise(
+        output,
+        rate,
+        start,
+        0.05,
+        400,
+        3000 + i * 220,
+        0.12 + i * 0.025,
+        random,
+      );
+      addTone(output, rate, start, 0.05, 160 + i * 28, 0.13);
+    }
+    for (const frequency of [392, 494, 587])
+      addTone(output, rate, 0.55, 0.65, frequency, 0.45);
+  } else {
+    // Major arpeggio for chat, a playful descending figure for Stan, neutral chord for split.
+    const notes =
+      name === "winChat"
+        ? [
+            [0, 523],
+            [0.14, 659],
+            [0.28, 784],
+            [0.44, 1047],
+          ]
+        : name === "winStan"
+          ? [
+              [0, 587],
+              [0.18, 494],
+              [0.36, 523],
+            ]
+          : [
+              [0, 440],
+              [0, 554],
+              [0, 659],
+            ];
+    for (const [start, frequency] of notes)
+      addTone(
+        output,
+        rate,
+        start,
+        name === "split" ? 0.9 : 0.65,
+        frequency,
+        0.5,
+      );
+  }
+  let peak = 0;
+  for (const value of output) peak = Math.max(peak, Math.abs(value));
+  const target = name.startsWith("tick") ? 0.3 : 0.4;
+  if (peak) for (let i = 0; i < output.length; i++) output[i] *= target / peak;
+  cache.set(key, output);
+  return output;
+}
+
+function build(context, name, volume, active) {
+  const data = makeSamples(name, context.sampleRate);
+  const buffer = context.createBuffer(1, data.length, context.sampleRate);
+  buffer.copyToChannel(data, 0);
+  const source = context.createBufferSource();
+  const gain = context.createGain();
+  source.buffer = buffer;
+  gain.gain.value = volume;
+  source.connect(gain);
+  gain.connect(context.destination);
+  if (active) {
+    active.add(source);
+    source.onended = () => {
+      active.delete(source);
+      source.disconnect();
+      gain.disconnect();
+    };
+  }
+  source.start();
+}
+
+export function createPokerSynth({
+  AudioContextCtor = globalThis.AudioContext,
+} = {}) {
+  let context;
+  let closed = false;
+  const active = new Set();
+  function stopAll() {
+    for (const source of active) {
+      try {
+        source.stop();
+      } catch {
+        /* A source may have already ended. */
+      }
+    }
+    active.clear();
+  }
+  return {
+    play(name, volume = 1) {
+      if (closed || !Object.hasOwn(durations, name)) return;
+      context ||= new AudioContextCtor();
+      build(
+        context,
+        name,
+        Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0)),
+        active,
+      );
+      if (context.state === "suspended") void context.resume();
+    },
+    stopAll,
+    close() {
+      if (closed) return;
+      stopAll();
+      closed = true;
+      if (context) return context.close();
+    },
+  };
+}
+
+export async function renderSound(
+  name,
+  {
+    sampleRate = 44100,
+    OfflineAudioContextCtor = globalThis.OfflineAudioContext,
+  } = {},
+) {
+  if (!Object.hasOwn(durations, name)) return new Float32Array(0);
+  const context = new OfflineAudioContextCtor(
+    1,
+    Math.floor(durations[name] * sampleRate),
+    sampleRate,
+  );
+  build(context, name, 1);
+  return (await context.startRendering()).getChannelData(0);
 }
