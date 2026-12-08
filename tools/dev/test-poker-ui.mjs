@@ -295,3 +295,40 @@ test('sounds follow the live overlay (silent on reload and reconnect, closed on 
   await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
   await Promise.all([ovCtx.close(), teamCtx.close(), panelCtx.close()]);
 });
+
+test('the real poker-sounds.js plays in the overlay and in the panel preview, without errors', async () => {
+  await api('/api/poker/stop', {});
+  await api('/api/poker/settings', { settings: { felt: 'burgundy', sound: { on: true, volume: 35 } } });
+  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: false } });
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: true, x: 480, y: 576, w: 960, h: 480 } });
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 900 } });
+  await ctx.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    window.__started = 0;
+    AudioBufferSourceNode.prototype.start = function (...a) { window.__started++; return start.apply(this, a); };
+  });
+  const errors = [];
+  const watch = (page) => {
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error' && m.text().includes('[poker]')) errors.push(m.text()); });
+  };
+  const ov = await ctx.newPage();
+  watch(ov);
+  const loaded = ov.waitForResponse((r) => r.url().includes('/xylem/poker-sounds.js') && r.ok(), { timeout: 15000 });
+  await ov.goto(`${BASE}/overlay`);
+  await loaded;
+  await ov.waitForTimeout(500);
+  assert.ok((await api('/api/poker/start', {})).ok);
+  await ov.waitForFunction(() => window.__started > 0, null, { timeout: 10000 });
+  const panel = await ctx.newPage();
+  watch(panel);
+  await panel.goto(`${BASE}/xylem#poker`);
+  await panel.waitForSelector('#pkTable .pk-card', { timeout: 15000 });
+  await panel.click('#pkPreview');
+  await panel.waitForFunction(() => window.__started >= 8, null, { timeout: 10000 });
+  assert.deepEqual(errors, []);
+  await api('/api/poker/stop', {});
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { visible: false } });
+  await api('/api/xylem/overlay/layer', { id: 'roulette', patch: { visible: true } });
+  await ctx.close();
+});
