@@ -252,3 +252,38 @@ test('rebuys are shown in the public view', async () => {
   assert.deepEqual(p.overlayView().rebuys, { team: 1, stan: 0 });
   await p.stopSession();
 });
+
+test('stopping while the public listener is starting leaves the session idle and restartable', async () => {
+  const pg = fakePublicPage();
+  const start = pg.start.bind(pg);
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  pg.start = async (...args) => { await waiting; return start(...args); };
+  const { p } = setup({ publicPage: pg });
+  const starting = p.startSession();
+  await tick();
+  const stopping = p.stopSession();
+  release();
+  await Promise.all([starting, stopping]);
+  assert.equal(p.phase, 'idle');
+  assert.equal(pg.running, false);
+  await p.startSession();
+  assert.equal(p.phase, 'hand');
+  await p.stopSession();
+});
+
+test('a stopped startup never announces its newly retired team link', async () => {
+  const pg = fakePublicPage();
+  const open = pg.start.bind(pg);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  pg.start = async (...args) => { await gate; return open(...args); };
+  const { p, said, clock } = setup({ publicPage: pg });
+  const starting = p.startSession();
+  await tick();
+  const stopping = p.stopSession();
+  release();
+  await Promise.all([starting, stopping]);
+  clock.advance(60000);
+  assert.ok(!said.some((s) => s.includes('TESTTOKEN')), 'retired link was announced after Stop');
+});

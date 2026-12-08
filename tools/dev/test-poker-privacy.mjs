@@ -410,3 +410,30 @@ test('public page: SSE drops a slow client whose write buffer fills up', async (
     await page.stop();
   }
 });
+
+test('reconnect and mid-hand restart: old link stays dead and every snapshot is audience-specific', async () => {
+  const port = await freePort();
+  const logs = [];
+  const pg = createPublicPage({ port, log: (s) => logs.push(s) });
+  const { p, clock } = setup({ publicPage: pg });
+  try {
+    await p.startSession();
+    const old = `/${pg.token}/`;
+    for (let i = 0; i < 3; i++) {
+      const state = await firstEvent(port, `${old}events`);
+      assert.ok(has(state, TEAM) && !has(state, STAN));
+      assert.ok(!has(p.overlayView(), [...TEAM, ...STAN]));
+      assert.ok(has(p.stanView(), STAN) && !has(p.stanView(), TEAM));
+    }
+    await p.stopSession();
+    clock.advance(120000);
+    await p.startSession();
+    const current = `/${pg.token}/`;
+    assert.notEqual(current, old);
+    assert.equal((await raw(port, `${old}events`)).status, 404);
+    assert.equal((await raw(port, old)).status, 404);
+    const state = await firstEvent(port, `${current}events`);
+    assert.ok(has(state, TEAM) && !has(state, STAN));
+    assert.ok(!has(logs, [...TEAM, ...STAN]), 'listener logs carry no dealt cards');
+  } finally { await p.stopSession(); }
+});

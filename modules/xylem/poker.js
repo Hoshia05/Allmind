@@ -131,6 +131,7 @@ export class Poker {
       this.phase = 'hand';
       this._notice('🃏 채팅 팀 vs 호시아 포커 시작! 카드 얘기는 채팅 금지!');
       await this._syncPage();
+      if (!this.session || this.phase !== 'hand') return; // stopped while the listener was opening
       this._beginHand();
     } catch (e) {
       await this._closeSession();
