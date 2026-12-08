@@ -35,6 +35,7 @@ export class Poker {
     this.cfg = null;          // the settings the running hand was dealt with
     this.vote = null;         // { box, legal, endsAt }
     this.last = null;         // the last action, for the overlay
+    this.actionNo = 0;        // public actions this session: the overlay tells a new action from a missed one
     this.sessionEnd = null;   // { reason, winner } once the session is over
     this.pageInfo = null;     // { token, base, port } while the public listener is open
     this.warning = null;
@@ -70,7 +71,7 @@ export class Poker {
   // ---------- views ----------
   get link() { return this.settings.teamPage && this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
   _snap() {
-    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, now: this.clock.now() };
+    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, actionNo: this.actionNo, felt: this.settings.felt, sound: this.settings.sound, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, now: this.clock.now() };
   }
   overlayView() { return overlayView(this._snap()); }
   teamView() { return teamView(this._snap()); }
@@ -125,6 +126,7 @@ export class Poker {
       this.sessionEnd = null;
       this.handNo = 0;
       this.last = null;
+      this.actionNo = 0;
       this.noticeQueue = [];
       this.session = new Session({ stack: cfg.stack, firstButton: this.firstButton });
       this.cfg = cfg;
@@ -224,6 +226,7 @@ export class Poker {
     this.last = null;
     this.sessionEnd = null;
     this.handNo = 0;
+    this.actionNo = 0;
     await this._queuePage(() => this._closePage('over'));
     this._flush();
   }
@@ -282,6 +285,7 @@ export class Poker {
 
   _act(actor, action) {
     const r = this.hand.act(actor, action);
+    this.actionNo++;
     this.last = { actor, action, amount: r.amount, label: `${whoLabel(actor)}: ${actionLabel(action)}${r.amount ? ` ${r.amount}` : ''}` };
   }
 

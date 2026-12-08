@@ -157,6 +157,13 @@ const url = (PREVIEW && PROFILE)
 connect(url, {
   hello: (d) => {
     if (packVersion && d.pack !== packVersion) return location.reload(); // reconnected to a different pack
+    // after a reconnect, mounted layers are told that the state which follows is a fresh snapshot, not news
+    if (packVersion) enqueue(() => {
+      for (const entry of layers.values()) {
+        if (entry.ready) dispatch(entry, 'reconnect');
+        else entry.buf.push(['reconnect']);
+      }
+    });
     packVersion = d.pack;
   },
   layout: (d) => enqueue(async () => { await defsReady; applyLayout(d); }),

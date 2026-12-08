@@ -61,3 +61,28 @@ export function fakePack() {
   const sent = [];
   return { sent, channel: (hello) => ({ size: 1, send: (ev, data) => sent.push([ev, data]), attach() {}, snapshot: () => hello?.() || [] }) };
 }
+
+// the {play, stopAll, close} shape of public/xylem/poker-sounds.js, recording what it was asked to do
+export function fakeSynth() {
+  const s = {
+    calls: [], stopped: 0, closed: 0,
+    names: () => s.calls.map((c) => c[0]),
+    play(name, volume) { if (!s.closed) s.calls.push([name, volume]); },
+    stopAll() { s.stopped++; },
+    close() { s.closed++; },
+  };
+  return s;
+}
+
+// every overlay frame the server pushes, with its time and the sounds it causes after the one before it
+export function record(p, soundsFor) {
+  const frames = [];
+  let prev = p.overlayView();
+  p.ch.send = (ev, data) => {
+    if (ev !== 'state') return;
+    const frame = structuredClone(data);
+    frames.push({ at: frame.now, frame, sounds: soundsFor(prev, frame) });
+    prev = frame;
+  };
+  return frames;
+}
