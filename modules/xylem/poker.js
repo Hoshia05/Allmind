@@ -151,7 +151,7 @@ export class Poker {
       const want = this._alive() && this.settings.teamPage;
       if (want && !this.pageInfo) {
         await this._openPage();
-        if (this.pageInfo) this._announceLink();
+        if (this.pageInfo && this._alive()) this._announceLink(); // Stop may have landed while the listener was opening
       } else if (!want && this.pageInfo) await this._closePage('closed');
       this._flush();
     });

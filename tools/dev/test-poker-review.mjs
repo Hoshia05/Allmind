@@ -287,3 +287,20 @@ test('a stopped startup never announces its newly retired team link', async () =
   clock.advance(60000);
   assert.ok(!said.some((s) => s.includes('TESTTOKEN')), 'retired link was announced after Stop');
 });
+
+// the start notice delays the link in the test above; with notices off (or a slow open) nothing held it back
+test('a stopped startup never announces its retired team link with chat notices off', async () => {
+  const pg = fakePublicPage();
+  const open = pg.start.bind(pg);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  pg.start = async (...args) => { await gate; return open(...args); };
+  const { p, said, clock } = setup({ publicPage: pg, settings: { notices: false } });
+  const starting = p.startSession();
+  await tick();
+  const stopping = p.stopSession();
+  release();
+  await Promise.all([starting, stopping]);
+  clock.advance(60000);
+  assert.deepEqual(said, [], 'retired link was announced after Stop');
+});
