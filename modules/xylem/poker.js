@@ -131,6 +131,7 @@ export class Poker {
       this.phase = 'hand';
       this._notice('🃏 채팅 팀 vs 호시아 포커 시작! 카드 얘기는 채팅 금지!');
       await this._syncPage();
+      if (!this.session || this.phase !== 'hand') return; // stopped while the listener was opening
       this._beginHand();
     } catch (e) {
       await this._closeSession();
@@ -150,7 +151,7 @@ export class Poker {
       const want = this._alive() && this.settings.teamPage;
       if (want && !this.pageInfo) {
         await this._openPage();
-        if (this.pageInfo) this._announceLink();
+        if (this.pageInfo && this._alive()) this._announceLink(); // Stop may have landed while the listener was opening
       } else if (!want && this.pageInfo) await this._closePage('closed');
       this._flush();
     });
