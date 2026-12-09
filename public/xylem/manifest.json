@@ -1,6 +1,6 @@
 {
-  "version": "2.2.2",
-  "minAllmind": "0.59.2",
+  "version": "2.2.3",
+  "minAllmind": "0.59.3",
   "overlayLayoutVersion": 2,
   "notes": "포커 효과음(켜기·끄기, 볼륨, 미리듣기)과 테이블 색 선택(기본 버건디)을 더했어요",
   "modules": [
