@@ -34,7 +34,7 @@ const CSS = `
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px;
     background: rgba(15, 11, 8, 0.65); border: 1px solid rgba(232, 196, 106, 0.35); color: var(--text-sub); font-size: 12px; font-weight: 800;
   }
-  .pk-status-pill.live { background: rgba(35, 145, 90, 0.35); border-color: #48c982; color: #b7ffda; }
+  .pk-status-pill.live { background: rgba(15, 45, 27, 0.95); border-color: #48c982; color: #b7ffda; }
   .pk-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
   .pk-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
   @container (min-width: 720px) { .pk-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; } }
@@ -126,7 +126,7 @@ const CSS = `
   }
   .pk-badge {
     display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 14px; font-weight: 700;
+    background: rgba(40, 29, 10, 0.95); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 14px; font-weight: 700;
   }
   .pk-badge.rebuy { background: rgba(200, 50, 58, 0.25); border-color: #d95b62; color: #ffd5d8; }
   .pk-act-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
