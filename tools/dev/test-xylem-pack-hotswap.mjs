@@ -3,7 +3,8 @@
 // Mock only: the pack is served by a local HTTP server, OBS/Chzzk are unreachable, no window opens.
 // Contract: a newer pack is downloaded, verified and switched to WITHOUT restarting Allmind; the served manifest and files follow
 // the new pack, the Xylem page channel (/api/xylem/events) and the unified overlay channel (/api/xylem/overlay/events) both get
-// `reload`, a pack that fails verification changes nothing and sends no `reload`, and `use` rolls back.
+// `reload`, a pack that fails verification changes nothing and sends no `reload` that was emitted before the final barrier (step 10,
+// plus a 300 ms settle heuristic; a stray reload that arrives later than that is NOT covered), and `use` rolls back.
 // It does not run the browser code (`location.reload()` in public/xylem/xylem.js, overlay.js, legacy-host.js).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +39,7 @@ const freePort = () => new Promise((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => resolve(p)); });
 });
 
-function request(method, p, { body } = {}) {
+function request(method, p, { body, timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {} }, (res) => {
@@ -52,7 +53,7 @@ function request(method, p, { body } = {}) {
       });
     });
     req.on('error', reject);
-    req.setTimeout(15000, () => req.destroy(new Error(`timeout ${method} ${p}`)));
+    req.setTimeout(timeout, () => req.destroy(new Error(`timeout ${method} ${p}`)));
     if (data) req.write(data);
     req.end();
   });
@@ -125,20 +126,37 @@ before(async () => {
   packPort = packServer.address().port;
   packServer.manifestFor = manifestFor;
 
-  // The free port is reserved then released before the child binds it, so another process may grab it in between.
-  // Retry with a fresh port when the child dies on start-up (it exits 1 on EADDRINUSE) or never answers /api/ping as Allmind itself.
+  // The free port is reserved then released before the child binds it, so another process may grab it in between (or an Allmind
+  // may already be running there: src/server.js then logs a window-open message and exits 0). On ANY early child exit, probe the
+  // chosen port with a plain TCP connect: something listening = port collision, retry with a fresh port; nothing listening = a real
+  // start-up failure, fail at once with the server log. No localized server text is parsed.
   const attempts = 5;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     port = await freePort();
     serverLog = '';
-    if (await startServer(music, sounds)) return;
+    console.log(`# start-up attempt ${attempt}/${attempts} on port :${port}`);
+    const r = await startServer(music, sounds);
+    if (r === 'up') return;
     await stopServer();
-    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (last port :${port})
+    const collision = r === 'exited' && await portInUse(port);
+    if (!collision) throw new Error(`Allmind failed to start (${r}, attempt ${attempt}, port :${port}); nothing is listening on the port, so not a port collision, not retrying
+${serverLog}`);
+    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (port in use each time, last :${port})
 ${serverLog}`);
   }
 });
 
-// true once the child we spawned answers /api/ping; false if it exited first (port taken) or never came up
+// true when something accepts a TCP connection on 127.0.0.1:<p>
+const portInUse = (p) => new Promise((resolve) => {
+  const s = net.connect({ host: '127.0.0.1', port: p });
+  const done = (v) => { s.destroy(); resolve(v); };
+  s.setTimeout(2000, () => done(false));
+  s.once('connect', () => done(true));
+  s.once('error', () => done(false));
+});
+
+// 'up' once our own child answers /api/ping as Allmind AND has written its bgm.json into OUR data dir (a squatter on the port
+// cannot do that); 'exited' if the child died first; 'timeout' if it never came up
 async function startServer(music, sounds) {
   const config = {
     obs: { password: 'x', url: 'ws://127.0.0.1:1', path: '' },
@@ -156,14 +174,19 @@ async function startServer(music, sounds) {
     env: { ...process.env, ALLMIND_DEV: '1', ALLMIND_CONFIG: path.join(tmp, 'config.json'), ALLMIND_DATA: path.join(tmp, 'data'), ALLMIND_UPDATES_DIR: path.join(tmp, 'updates'), ALLMIND_OBS_LOG_DIR: path.join(tmp, 'obs-logs'), XYLEM_PACK_URL: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const closed = once(server, 'close');
   server.stdout.on('data', (d) => { serverLog += d; });
   server.stderr.on('data', (d) => { serverLog += d; });
   for (let i = 0; i < 80; i++) {
-    if (server.exitCode !== null || server.signalCode !== null) return false; // a ping answered now could come from whoever took the port
-    try { const r = await get('/api/ping'); if (r.status === 200 && r.json?.app === 'allmind' && server.exitCode === null) return true; } catch {}
+    if (server.exitCode !== null || server.signalCode !== null) { await closed; return 'exited'; } // 'close' = stdio drained, so serverLog is complete
+    try {
+      // a port owner that never answers must neither hide the child's exit nor stall start-up for the 15 s request timeout
+      const r = await Promise.race([request('GET', '/api/ping', { timeout: 2000 }), closed.then(() => ({ status: 0 }))]);
+      if (r.status === 200 && r.json?.app === 'allmind' && server.exitCode === null && fs.existsSync(path.join(tmp, 'data', 'bgm.json'))) return 'up';
+    } catch {}
     await sleep(250);
   }
-  return false;
+  return 'timeout';
 }
 
 async function stopServer() {
@@ -259,8 +282,8 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal((await get('/api/xylem/state')).json.pack.version, NEW_VERSION);
   assert.equal((await servedManifest()).version, NEW_VERSION);
   assert.equal((await get('/xylem/roulette.html')).text, NEW_OVERLAY);
-  // No reload assertion here: events travel on other TCP sockets, so "nothing arrived yet" proves nothing. It is checked in step 8,
-  // after the rollback's reload, which is ordered behind any stray reload on the same stream.
+  // No reload assertion here: events travel on other TCP sockets, so "nothing arrived yet" proves nothing. The reload list is checked
+  // at the end (after step 9), once the later reloads have arrived.
   assert.equal(fs.existsSync(path.join(tmp, 'data', 'xylem-pack', BROKEN_VERSION)), false);
   assert.equal(fs.existsSync(path.join(tmp, 'data', 'xylem-pack', `.${BROKEN_VERSION}.tmp`)), false);
 
@@ -269,12 +292,6 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal(rolled.status, 200, rolled.text);
   assert.equal((await page.wait((e) => e.event === 'reload' && e.data.version === builtin.version)).data.version, builtin.version);
   assert.equal((await overlay.wait((e) => e.event === 'reload' && e.data.version === builtin.version)).data.version, builtin.version);
-  // order-independent refusal check: each stream is ordered, so the refused pack's reload (if any) would sit before the rollback's
-  for (const [name, c, seen] of [['page', page, pageSeen], ['overlay', overlay, overlaySeen]]) {
-    const vs = reloads(c).map((e) => e.data.version);
-    assert.equal(vs.length, seen + 1, `${name}: exactly one reload (the rollback) after the refused pack, got ${JSON.stringify(vs)}`);
-    assert.equal(vs.includes(BROKEN_VERSION), false, `${name}: refused pack must not trigger a reload`);
-  }
   const m2 = await servedManifest();
   assert.equal(m2.version, builtin.version);
   assert.deepEqual(m2.files, builtin.files);
@@ -290,6 +307,17 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal(fwd.status, 200, fwd.text);
   assert.equal((await servedManifest()).version, NEW_VERSION);
   assert.equal((await get('/xylem/roulette.html')).text, NEW_OVERLAY);
+
+  // 10. refusal check, last: each stream is ordered and step 9's reload is the barrier, so a reload from the refused pack that was
+  // emitted before it shows up in the list; the 300 ms settle below is only a heuristic for a slightly delayed one. A reload emitted
+  // or delivered later than that (e.g. a timer of several hundred ms, or a loaded machine) is NOT covered.
+  assert.equal((await page.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(page).length >= pageSeen + 2)).data.version, NEW_VERSION);
+  assert.equal((await overlay.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(overlay).length >= overlaySeen + 2)).data.version, NEW_VERSION);
+  await sleep(300); // settle heuristic only: not a deterministic barrier
+  for (const [name, c, seen] of [['page', page, pageSeen], ['overlay', overlay, overlaySeen]]) {
+    const vs = reloads(c).map((e) => e.data.version);
+    assert.deepEqual(vs.slice(seen), [builtin.version, NEW_VERSION], `${name}: only the rollback and the forward switch may reload after the refused pack, got ${JSON.stringify(vs)}`);
+  }
 
   assert.equal(server.pid, pid);
   assert.equal(server.exitCode, null);
