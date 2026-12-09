@@ -3,7 +3,8 @@
 // Mock only: the pack is served by a local HTTP server, OBS/Chzzk are unreachable, no window opens.
 // Contract: a newer pack is downloaded, verified and switched to WITHOUT restarting Allmind; the served manifest and files follow
 // the new pack, the Xylem page channel (/api/xylem/events) and the unified overlay channel (/api/xylem/overlay/events) both get
-// `reload`, a pack that fails verification changes nothing and sends no `reload`, and `use` rolls back.
+// `reload`, a pack that fails verification changes nothing and sends no `reload` that was emitted before the final barrier (step 10,
+// plus a 300 ms settle heuristic; a stray reload that arrives later than that is NOT covered), and `use` rolls back.
 // It does not run the browser code (`location.reload()` in public/xylem/xylem.js, overlay.js, legacy-host.js).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +39,7 @@ const freePort = () => new Promise((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => resolve(p)); });
 });
 
-function request(method, p, { body } = {}) {
+function request(method, p, { body, timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {} }, (res) => {
@@ -52,7 +53,7 @@ function request(method, p, { body } = {}) {
       });
     });
     req.on('error', reject);
-    req.setTimeout(15000, () => req.destroy(new Error(`timeout ${method} ${p}`)));
+    req.setTimeout(timeout, () => req.destroy(new Error(`timeout ${method} ${p}`)));
     if (data) req.write(data);
     req.end();
   });
@@ -125,23 +126,33 @@ before(async () => {
   packPort = packServer.address().port;
   packServer.manifestFor = manifestFor;
 
-  // The free port is reserved then released before the child binds it, so another process may grab it in between.
-  // Retry with a fresh port ONLY when the child's own log shows the port collision (src/server.js: "포트 <port>을(를) ..." then exit 1).
-  // Any other early exit, or a child that never answers, is a real start-up failure and fails at once with the server log.
+  // The free port is reserved then released before the child binds it, so another process may grab it in between (or an Allmind
+  // may already be running there: src/server.js then logs a window-open message and exits 0). On ANY early child exit, probe the
+  // chosen port with a plain TCP connect: something listening = port collision, retry with a fresh port; nothing listening = a real
+  // start-up failure, fail at once with the server log. No localized server text is parsed.
   const attempts = 5;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     port = await freePort();
     serverLog = '';
-    if (attempt > 1) console.log(`# start-up attempt ${attempt}/${attempts} on port :${port}`);
+    console.log(`# start-up attempt ${attempt}/${attempts} on port :${port}`);
     const r = await startServer(music, sounds);
     if (r === 'up') return;
     await stopServer();
-    const collision = r === 'exited' && serverLog.includes(`포트 ${port}`);
-    if (!collision) throw new Error(`Allmind failed to start (${r}, attempt ${attempt}, port :${port}); not a port collision, not retrying
+    const collision = r === 'exited' && await portInUse(port);
+    if (!collision) throw new Error(`Allmind failed to start (${r}, attempt ${attempt}, port :${port}); nothing is listening on the port, so not a port collision, not retrying
 ${serverLog}`);
-    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (port collision each time, last :${port})
+    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (port in use each time, last :${port})
 ${serverLog}`);
   }
+});
+
+// true when something accepts a TCP connection on 127.0.0.1:<p>
+const portInUse = (p) => new Promise((resolve) => {
+  const s = net.connect({ host: '127.0.0.1', port: p });
+  const done = (v) => { s.destroy(); resolve(v); };
+  s.setTimeout(2000, () => done(false));
+  s.once('connect', () => done(true));
+  s.once('error', () => done(false));
 });
 
 // 'up' once our own child answers /api/ping as Allmind AND has written its bgm.json into OUR data dir (a squatter on the port
@@ -169,7 +180,8 @@ async function startServer(music, sounds) {
   for (let i = 0; i < 80; i++) {
     if (server.exitCode !== null || server.signalCode !== null) { await closed; return 'exited'; } // 'close' = stdio drained, so serverLog is complete
     try {
-      const r = await get('/api/ping');
+      // a port owner that never answers must neither hide the child's exit nor stall start-up for the 15 s request timeout
+      const r = await Promise.race([request('GET', '/api/ping', { timeout: 2000 }), closed.then(() => ({ status: 0 }))]);
       if (r.status === 200 && r.json?.app === 'allmind' && server.exitCode === null && fs.existsSync(path.join(tmp, 'data', 'bgm.json'))) return 'up';
     } catch {}
     await sleep(250);
@@ -297,10 +309,11 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal((await get('/xylem/roulette.html')).text, NEW_OVERLAY);
 
   // 10. refusal check, last: each stream is ordered and step 9's reload is the barrier, so a reload from the refused pack that was
-  // emitted before it (or during the settle below) shows up in the list. A reload emitted later than that is not covered.
+  // emitted before it shows up in the list; the 300 ms settle below is only a heuristic for a slightly delayed one. A reload emitted
+  // or delivered later than that (e.g. a timer of several hundred ms, or a loaded machine) is NOT covered.
   assert.equal((await page.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(page).length >= pageSeen + 2)).data.version, NEW_VERSION);
   assert.equal((await overlay.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(overlay).length >= overlaySeen + 2)).data.version, NEW_VERSION);
-  await sleep(300); // settle: let a timer-delayed stray reload (if any) arrive before counting
+  await sleep(300); // settle heuristic only: not a deterministic barrier
   for (const [name, c, seen] of [['page', page, pageSeen], ['overlay', overlay, overlaySeen]]) {
     const vs = reloads(c).map((e) => e.data.version);
     assert.deepEqual(vs.slice(seen), [builtin.version, NEW_VERSION], `${name}: only the rollback and the forward switch may reload after the refused pack, got ${JSON.stringify(vs)}`);
