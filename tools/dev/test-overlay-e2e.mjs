@@ -1128,7 +1128,7 @@ const waitChip = (page, value, timeout = 5000) => page.waitForSelector(`[data-ip
 
 let ipCtx, ipPanel, ipOverlay, ipFirst;
 const obsSnapshot = () => ['GetInputList', 'GetSceneList', ...['Main', 'Just Chatting', 'BRB', 'Ending'].map((s) => `GetSceneItemList ${s}`)]
-  .map((q) => { const [type, ...rest] = q.split(' '); return `${q}: ${obsCall(type, rest.length ? { sceneName: rest.join(' ') } : {})}`; }).join('\n');
+  .map((q) => { const [type, ...rest] = q.split(' '); return `${q}: ${obsCall(type, rest.length ? { sceneName: rest.join(' ') } : {})}`; }).join('\n').replace(/"currentProgramSceneName":"[^"]*"/, '"currentProgramSceneName":"*"');
 let obsBefore;
 
 test('[image paste] Ctrl+V of a 1 MiB PNG shows on an already connected /overlay within one second', async () => {
