@@ -3,6 +3,9 @@
 import { loadState, saveState } from './host.js';
 import { DEFAULT_FELT, feltId } from '../../public/xylem/poker-felt.js';
 
+// a preset holds rules; the test switch is never one of them
+const rules = (v) => { const { friendTest, ...r } = clean(v); return r; };
+
 export const DEFAULTS = {
   betting: 'fixed',       // 'fixed' (fixed limit) | 'nolimit' (no limit with preset sizes: 2배, 팟, 올인)
   maxRaises: 4,           // fixed limit: raises per street, 1-6
@@ -59,8 +62,8 @@ export function clean(input, old = DEFAULTS) {
 }
 
 const BUILTIN = () => ({
-  '정석': clean(DEFAULTS),
-  '빠른 판': clean({ ...DEFAULTS, stack: 400, sb: 20, bb: 40, voteSec: 10, hands: 5 }),
+  '정석': rules(DEFAULTS),
+  '빠른 판': rules({ ...DEFAULTS, stack: 400, sb: 20, bb: 40, voteSec: 10, hands: 5 }),
 });
 const cleanName = (n) => String(n ?? '').trim().slice(0, NAME_MAX);
 
@@ -79,12 +82,12 @@ export class PokerStore {
     if (st.presets && typeof st.presets === 'object') {
       for (const [name, v] of Object.entries(st.presets).slice(0, MAX_PRESETS)) {
         const n = cleanName(name);
-        if (n && !(n in presets)) presets[n] = clean(v);
+        if (n && !(n in presets)) presets[n] = rules(v);
       }
     }
     this.presets = Object.keys(presets).length ? presets : BUILTIN();
     this.defaultName = cleanName(st.defaultName) in this.presets ? cleanName(st.defaultName) : Object.keys(this.presets)[0];
-    this.settings = st.settings ? clean(st.settings) : clean(this.presets[this.defaultName]);
+    this.settings = { ...clean(st.settings ?? this.presets[this.defaultName]), friendTest: false }; // the test switch never comes back from a file or a preset
     this.activeName = cleanName(st.activeName) in this.presets ? cleanName(st.activeName) : this.defaultName;
     this.publicUrl = cleanPublicUrl(st.publicUrl);
   }
@@ -100,7 +103,7 @@ export class PokerStore {
     const n = cleanName(name);
     if (!n) throw new Error('프리셋 이름을 적어 주세요');
     if (!(n in this.presets) && Object.keys(this.presets).length >= MAX_PRESETS) throw new Error(`프리셋은 ${MAX_PRESETS}개까지 만들 수 있어요`);
-    this.presets[n] = clean(this.settings);
+    this.presets[n] = rules(this.settings);
     this.activeName = n;
     this._save();
     return n;

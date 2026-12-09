@@ -51,7 +51,8 @@ test('first run: two built-in presets exist, 「정석」 is the default and equ
   const st = new PokerStore();
   assert.deepEqual(st.presetNames(), ['정석', '빠른 판']);
   assert.equal(st.defaultName, '정석');
-  assert.deepEqual(st.preset('정석'), DEFAULTS);
+  const { friendTest, ...rules } = DEFAULTS;
+  assert.deepEqual(st.preset('정석'), rules, 'a preset holds the rules only, not the test switch');
   assert.deepEqual(st.settings, DEFAULTS);
   assert.ok(st.preset('빠른 판').voteSec < 20);
 });

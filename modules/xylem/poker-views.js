@@ -59,6 +59,7 @@ export function teamView(s) {
   v.feltVars = feltVars(s.felt);
   v.me = s.hand ? holeCards(s.hand, 'team') : null;
   v.friend = !!s.friend;
+  v.voteId = s.friend && s.vote ? s.vote.id : null; // the friend's POST must carry the id of the window it votes in
   v.link = null; // viewers are already on the page
   return v;
 }

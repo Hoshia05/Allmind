@@ -257,6 +257,7 @@ body > .rule { display: none; }
 .friend-btn.fold { background: linear-gradient(180deg, #a8242c, #6f151b); }
 .friend-btn:active { transform: translateY(1px); filter: brightness(0.92); }
 .friend-btn.picked { outline: 3px solid var(--gold-bright); outline-offset: 1px; }
+.friend-notice { color: var(--gold-bright); font-weight: 800; }
 .vote-hint { font-size: 12px; color: var(--text-sub); text-align: center; padding-top: 2px; }
 
 .status-banner { padding: 11px 14px; text-align: center; font-size: 14px; font-weight: 800; color: var(--gold-bright); }

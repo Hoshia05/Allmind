@@ -120,8 +120,8 @@ test('public page POST: a handler may answer 400, a throwing handler is 400 (no 
   mode = 'ok';
   now += 2000; // a fresh window
   const statuses = [];
-  for (let i = 0; i < 9; i++) statuses.push((await postJson(port, `${base}vote`, {})).status);
-  assert.deepEqual(statuses, [204, 204, 204, 204, 204, 429, 429, 429, 429], '5 per second, then 429');
+  for (let i = 0; i < 24; i++) statuses.push((await postJson(port, `${base}vote`, {})).status);
+  assert.deepEqual(statuses, [...Array(20).fill(204), 429, 429, 429, 429], '20 well-formed per second, then 429');
   now += 1000;
   assert.equal((await postJson(port, `${base}vote`, {})).status, 204, 'the next second is free again');
   // rate-limited or not, requests that are not the action never use it up
@@ -185,7 +185,7 @@ test('mode off: no POST route is registered and the team view looks as today', a
   await p.startSession();
   p.stanAct('call');
   assert.equal(pg.post, null);
-  assert.equal(pg.send({ action: 'call' }), 404);
+  assert.equal(pg.send({ action: 'call', id: p.teamView().voteId }), 404);
   assert.equal(p.teamView().friend, false);
   assert.equal(p.vote.box.total, 0);
   await p.stopSession();
@@ -217,12 +217,12 @@ test('toggling the mode mid-session adds and removes the route at once, with the
   assert.equal(pg.starts, 1, 'the listener was not reopened');
   p.stanAct('call');
   clock.advance(1);
-  assert.equal(pg.send({ action: 'check' }), 204);
+  assert.equal(pg.send({ action: 'check', id: p.teamView().voteId }), 204);
   assert.equal(p.vote.box.total, 1);
   p.updateSettings({ friendTest: false });
   await p.pageIdle();
   assert.equal(pg.post, null);
-  assert.equal(pg.send({ action: 'check' }), 404);
+  assert.equal(pg.send({ action: 'check', id: p.teamView().voteId }), 404);
   assert.equal(p.pageInfo.token, token);
   assert.equal(p.teamView().friend, false);
   await p.stopSession();
@@ -244,10 +244,10 @@ test('a friend vote is counted as one voter, replaces its own earlier vote, and 
   await p.startSession();
   p.stanAct('call'); // team is BB: check or raise or fold
   assert.equal(p.vote.legal.includes('check'), true);
-  assert.equal(pg.send({ action: 'raise' }), 204);
+  assert.equal(pg.send({ action: 'raise', id: p.teamView().voteId }), 204);
   assert.equal(p.teamView().vote.counts.raise, 1);
   assert.equal(p.teamView().vote.total, 1);
-  pg.send({ action: 'fold' });
+  pg.send({ action: 'fold', id: p.teamView().voteId });
   assert.deepEqual(p.teamView().vote.counts, { fold: 1 }, 'replaced, not added');
   assert.equal(p.teamView().vote.total, 1);
   chat.say('u1', '!체크');
@@ -265,10 +265,10 @@ test('friend alone decides when nobody else votes; the timer and the fallback ar
   const { p, pg, clock } = setup({ settings: { friendTest: true } });
   await p.startSession();
   p.stanAct('call');
-  pg.send({ action: 'raise' });
+  pg.send({ action: 'raise', id: p.teamView().voteId });
   const ends = p.vote.endsAt;
   clock.advance(5000);
-  pg.send({ action: 'raise' });
+  pg.send({ action: 'raise', id: p.teamView().voteId });
   assert.equal(p.vote.endsAt, ends, 'a vote never extends the window');
   clock.advance(5001);
   assert.equal(p.last.actor, 'team');
@@ -286,14 +286,14 @@ test('illegal action, malformed body, no open vote, Stan\'s turn, after the wind
   assert.equal(p.vote, null);
   const snap = () => JSON.stringify([p.teamView().vote, p.actionNo, p.phase, p.overlayView().pot]);
   const before = snap();
-  assert.equal(pg.send({ action: 'call' }), 204, 'Stan\'s turn: ignored');
+  assert.equal(pg.send({ action: 'call', id: p.teamView().voteId }), 204, 'Stan\'s turn: ignored');
   assert.equal(snap(), before);
   p.stanAct('call');
   const open = snap();
-  assert.equal(pg.send({ action: 'call' }), 204, 'call is not legal when the bet is matched');
-  assert.equal(pg.send({ action: 'allin' }), 204, 'fixed limit has no all-in');
-  assert.equal(pg.send({ action: 'raise2x' }), 204);
-  assert.equal(pg.send({ action: 'bogus' }), 204);
+  assert.equal(pg.send({ action: 'call', id: p.teamView().voteId }), 204, 'call is not legal when the bet is matched');
+  assert.equal(pg.send({ action: 'allin', id: p.teamView().voteId }), 204, 'fixed limit has no all-in');
+  assert.equal(pg.send({ action: 'raise2x', id: p.teamView().voteId }), 204);
+  assert.equal(pg.send({ action: 'bogus', id: p.teamView().voteId }), 204);
   assert.equal(snap(), open);
   for (const bad of [{}, { action: 5 }, { action: null }, { action: ['check'] }, { action: { x: 1 } }, { action: '__proto__' }, { action: 'constructor' }, { act: 'check' }]) {
     const st = pg.send(bad);
@@ -307,7 +307,7 @@ test('illegal action, malformed body, no open vote, Stan\'s turn, after the wind
   clock.advance(10_001); // flop window over: team checked; now it is Stan's turn
   assert.equal(p.vote, null);
   const after = snap();
-  assert.equal(pg.send({ action: 'check' }), 204);
+  assert.equal(pg.send({ action: 'check', id: p.teamView().voteId }), 204);
   assert.equal(snap(), after, "Stan's turn after a vote: ignored");
   assert.deepEqual(logs, []);
   await p.stopSession();
@@ -320,10 +320,10 @@ test('a vote that arrives in the closing moment (after endsAt, before the timer)
   const v = p.vote;
   const realNow = clock.now;
   clock.now = () => v.endsAt; // the clock reached the end but the close timer has not run yet
-  assert.equal(pg.send({ action: 'raise' }), 204);
+  assert.equal(pg.send({ action: 'raise', id: p.teamView().voteId }), 204);
   assert.equal(v.box.total, 0, 'too late: not counted');
   clock.now = realNow;
-  assert.equal(pg.send({ action: 'raise' }), 204);
+  assert.equal(pg.send({ action: 'raise', id: p.teamView().voteId }), 204);
   assert.equal(v.box.total, 1, 'in time: counted');
   await p.stopSession();
 });
@@ -334,7 +334,7 @@ test('no-limit: the friend can use the size actions the vote offers', async () =
   p.stanAct('call');
   const opts = p.teamView().vote.options;
   for (const a of ['check', 'raise', 'raise2x', 'raisepot', 'allin', 'fold']) assert.ok(opts.includes(a), a);
-  pg.send({ action: 'raisepot' });
+  pg.send({ action: 'raisepot', id: p.teamView().voteId });
   assert.deepEqual(p.teamView().vote.counts, { raisepot: 1 });
   clock.advance(10_001);
   assert.equal(p.last.action, 'raisepot');
@@ -353,7 +353,7 @@ test('a full hand: friend votes against Stan\'s panel actions, with chat silent'
       log.push(`stan ${a}`);
     } else if (p.vote) {
       const a = p.vote.legal.includes('check') ? 'check' : 'call';
-      assert.equal(pg.send({ action: a }), 204);
+      assert.equal(pg.send({ action: a, id: p.teamView().voteId }), 204);
       assert.equal(p.teamView().vote.counts[a], 1);
       clock.advance(p.cfg.voteSec * 1000 - 1000); // early: still open
       assert.ok(p.vote, 'the vote stays open until its timer');
@@ -374,12 +374,12 @@ test('privacy with the mode on: the team feed, the team view and the vote answer
   assert.ok(!has(p.teamView(), STAN) && has(p.teamView(), TEAM));
   assert.ok(!has(pg.routes.events.live(), STAN));
   p.stanAct('call');
-  pg.send({ action: 'check' });
+  pg.send({ action: 'check', id: p.teamView().voteId });
   clock.advance(10_001);
   for (const x of [p.teamView(), pg.routes.events.live(), pg.events]) assert.ok(!has(x, STAN), 'no Stan cards');
   assert.ok(!has(p.overlayView(), [...TEAM, ...STAN]));
   assert.ok(!has(p.status(), [...TEAM, ...STAN]));
-  assert.equal(typeof pg.send({ action: 'check' }), 'number', 'the handler returns a status only, never a view');
+  assert.equal(typeof pg.send({ action: 'check', id: p.teamView().voteId }), 'number', 'the handler returns a status only, never a view');
   assert.deepEqual(Object.keys(pg.routes).sort(), ['', 'app.css', 'app.js', 'events']);
   await p.stopSession();
 });
@@ -392,7 +392,7 @@ test('session end: the page and the friend route are gone', async () => {
   await p.pageIdle();
   assert.equal(p.phase, 'ended');
   assert.equal(pg.running, false);
-  assert.equal(pg.send({ action: 'check' }), 404);
+  assert.equal(pg.send({ action: 'check', id: p.teamView().voteId }), 404);
   await p.stopSession();
 });
 
@@ -410,10 +410,10 @@ test('end to end over HTTP: friend POSTs vote on the real listener; chat counts 
   await p.startSession();
   const base = p.pageInfo.base;
   p.stanAct('call');
-  const r = await postJson(port, `${base}vote`, { action: 'raise' });
+  const r = await postJson(port, `${base}vote`, { action: 'raise', id: p.teamView().voteId });
   assert.equal(r.status, 204);
   assert.equal(p.teamView().vote.counts.raise, 1);
-  assert.equal((await postJson(port, `${base}vote`, { action: 'check' })).status, 204);
+  assert.equal((await postJson(port, `${base}vote`, { action: 'check', id: p.teamView().voteId })).status, 204);
   assert.deepEqual(p.teamView().vote.counts, { check: 1 });
   chat.say('u1', '!레이즈');
   assert.deepEqual(p.teamView().vote.counts, { check: 1, raise: 1 });
@@ -436,4 +436,151 @@ test('end to end over HTTP: friend POSTs vote on the real listener; chat counts 
   assert.equal((await postJson(port, `${base}vote`, { action: 'check' })).status, 404, 'switched off at once');
   await p.stopSession();
   assert.equal(await canConnect(port), false, 'listener closed after the session');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Review fixes: vote identity, fair rate limit, bounded slow bodies, presets never carry the switch
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const closed = (sock) => new Promise((res) => { if (sock.destroyed) res(true); sock.once('close', () => res(true)); });
+function slowPost(port, path, head = '{"a') {
+  const s = net.connect(port, '127.0.0.1');
+  s.on('error', () => {});
+  s.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n${head}`);
+  return s;
+}
+const readStatus = (sock) => new Promise((res) => { let b = ''; sock.on('data', (c) => { b += c; const m = /^HTTP\/1\.1 (\d{3})/.exec(b); if (m) res(Number(m[1])); }); });
+
+test('vote id: the team view carries a fresh id per vote window, only with the mode on, never in the other views', async () => {
+  const { p, clock } = setup({ settings: { friendTest: true } });
+  await p.startSession();
+  assert.equal(p.teamView().voteId, null, 'no open vote, no id');
+  p.stanAct('call');
+  const first = p.teamView().voteId;
+  assert.equal(typeof first, 'string');
+  assert.ok(first.length >= 8);
+  assert.equal(p.teamView().voteId, first, 'stable inside one window');
+  clock.advance(10_001); // the flop vote opens
+  const second = p.teamView().voteId;
+  assert.equal(typeof second, 'string');
+  assert.notEqual(second, first, 'a new window has a new id');
+  assert.ok(!JSON.stringify(p.overlayView()).includes(second) && !JSON.stringify(p.stanView()).includes(second));
+  p.updateSettings({ friendTest: false });
+  assert.equal(p.teamView().voteId, null, 'mode off: no id in the view');
+  await p.stopSession();
+});
+
+test('vote id: a missing or stale id is a 400 and counts nothing; the current id counts', async () => {
+  const { p, pg, clock } = setup({ settings: { friendTest: true } });
+  await p.startSession();
+  p.stanAct('call');
+  const old = p.teamView().voteId;
+  assert.equal(pg.send({ action: 'raise' }), 400, 'no id');
+  assert.equal(pg.send({ action: 'raise', id: 5 }), 400, 'id is not text');
+  assert.equal(pg.send({ action: 'raise', id: 'nope' }), 400, 'wrong id');
+  assert.equal(p.vote.box.total, 0);
+  assert.equal(pg.send({ action: 'check', id: old }), 204);
+  assert.equal(p.vote.box.total, 1);
+  clock.advance(10_001); // team checks, the flop window opens
+  assert.ok(p.vote, 'the next window is open');
+  assert.equal(pg.send({ action: 'raise', id: old }), 400, 'the old window id is stale');
+  assert.equal(p.vote.box.total, 0);
+  assert.equal(pg.send({ action: 'raise', id: p.teamView().voteId }), 204);
+  assert.equal(p.vote.box.total, 1);
+  await p.stopSession();
+});
+
+test('vote id, over HTTP: a body started in one vote window and finished in the next does not count', async () => {
+  fakeHost();
+  const port = await freePort();
+  const page = createPublicPage({ port, log: () => {} });
+  const clock = fakeClock();
+  const p = new Poker({ chat: fakeChat(), pack: fakePack(), chatSender: null, publicPage: page, clock, deal: () => DECK, firstButton: 'stan', delays: DELAYS, log: () => {} });
+  p.updateSettings({ voteSec: 10, friendTest: true });
+  p.setPublicUrl('https://poker.example.com');
+  await p.startSession();
+  const base = p.pageInfo.base;
+  p.stanAct('call');
+  const old = p.teamView().voteId;
+  const sock = net.connect(port, '127.0.0.1');
+  sock.on('error', () => {});
+  const status = readStatus(sock);
+  const chunk = (s) => `${Buffer.byteLength(s).toString(16)}\r\n${s}\r\n`;
+  sock.write(`POST ${base}vote HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${chunk('{"action":"raise",')}`);
+  await sleep(50);
+  clock.advance(10_001); // window one closes (fallback), window two opens
+  const fresh = p.teamView().voteId;
+  assert.notEqual(fresh, old);
+  assert.ok(p.vote.legal.includes('raise'), 'the delayed action would be legal in the new window');
+  sock.write(`${chunk(`"id":"${old}"}`)}0\r\n\r\n`);
+  assert.equal(await status, 400);
+  assert.equal(p.vote.box.total, 0, 'the delayed body was not counted');
+  sock.destroy();
+  assert.equal((await postJson(port, `${base}vote`, { action: 'raise', id: fresh })).status, 204);
+  assert.equal(p.vote.box.total, 1);
+  await p.stopSession();
+});
+
+test('rate limit: malformed and wrong-type requests never use up the budget, so a friend still gets through', async () => {
+  const now = 7_000_000;
+  const { page, port, base } = await openPage({ now: () => now });
+  page.setPost('vote', () => {});
+  for (let i = 0; i < 60; i++) assert.equal((await postJson(port, `${base}vote`, '{bad')).status, 400);
+  for (let i = 0; i < 30; i++) assert.equal((await raw(port, `${base}vote`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 404);
+  assert.equal((await postJson(port, `${base}vote`, { action: 'call' })).status, 204, 'a friend request still passes');
+  await page.stop();
+});
+
+test('slow POSTs: in-flight bodies are capped (extra get 503), each is cut at its deadline, and GET and the live feed keep answering', async () => {
+  const { page, port, base } = await openPage({ postBodyMs: 400, maxPostInflight: 4 });
+  page.setPost('vote', () => {});
+  const slow = [1, 2, 3, 4].map(() => slowPost(port, `${base}vote`));
+  await sleep(100);
+  assert.equal((await postJson(port, `${base}vote`, { action: 'call' })).status, 503, 'the cap is full');
+  assert.equal((await raw(port, base)).status, 200, 'GET answers');
+  const feed = await new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: `${base}events`, agent: false }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; if (buf.includes('event: state')) { resolve(buf); req.destroy(); } });
+    });
+    req.on('error', (e) => { if (e.code !== 'ECONNRESET') reject(e); });
+    req.setTimeout(2000, () => req.destroy(new Error('feed timeout')));
+  });
+  assert.ok(feed.includes('"hello":1'), 'the live feed answers');
+  await Promise.all(slow.map(closed)); // every slow body was cut at its deadline
+  assert.equal((await postJson(port, `${base}vote`, { action: 'call' })).status, 204, 'slots are free again');
+  await page.stop();
+});
+
+test('slow POSTs: a body that never finishes has its socket destroyed after the deadline, a finished one is untouched', async () => {
+  const { page, port, base } = await openPage({ postBodyMs: 300 });
+  page.setPost('vote', () => {});
+  const t0 = Date.now();
+  const s = slowPost(port, `${base}vote`);
+  await closed(s);
+  const ms = Date.now() - t0;
+  assert.ok(ms >= 250 && ms < 2500, `cut at about the deadline (${ms} ms)`);
+  assert.equal((await postJson(port, `${base}vote`, { action: 'call' })).status, 204);
+  await page.stop();
+});
+
+test('presets never hold the test switch: saving strips it, loading and stored files ignore it, a partial import starts with it off', async () => {
+  const { p } = setup();
+  p.updateSettings({ friendTest: true });
+  const name = p.store.savePreset('에이');
+  assert.ok(!('friendTest' in p.store.presets[name]), 'not stored in the preset');
+  assert.equal(p.settings.friendTest, true, 'the live switch is untouched');
+
+  // a stored file whose presets carry the switch (older build or hand-edited) and whose settings are missing: the partial import
+  fakeHost({ poker: { presets: { 'x': { friendTest: true, stack: 500 }, 'y': { friendTest: true } }, defaultName: 'x', activeName: 'x' } });
+  const q = new Poker({ chat: fakeChat(), pack: fakePack(), chatSender: null, publicPage: fakePublicPage(), clock: fakeClock(), deal: () => DECK, delays: DELAYS, log: () => {} });
+  assert.equal(q.settings.friendTest, false, 'fell back to a preset: switch off');
+  assert.ok(!('friendTest' in q.store.presets.x) && !('friendTest' in q.store.presets.y), 'stripped on load');
+  q.loadPreset('y');
+  assert.equal(q.settings.friendTest, false, 'loading a preset keeps the (off) switch');
+
+  // settings present but with the switch on in the file: it still starts off
+  fakeHost({ poker: { settings: { friendTest: true, stack: 700 }, presets: {} } });
+  const r = new Poker({ chat: fakeChat(), pack: fakePack(), chatSender: null, publicPage: fakePublicPage(), clock: fakeClock(), deal: () => DECK, delays: DELAYS, log: () => {} });
+  assert.equal(r.settings.stack, 700);
+  assert.equal(r.settings.friendTest, false, 'never switched on by a file');
 });

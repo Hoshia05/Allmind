@@ -20,6 +20,9 @@
   let picked = null;      // friend test mode: the button this viewer last tapped in the open vote
   let pickedFor = 0;      // the vote (its endsAt) that choice belongs to
   let sending = false;
+  let notice = '';        // short feedback under the buttons when a tap was not accepted (too many requests, busy, stale vote)
+  let noticeTimer = null;
+  const RETRY = '잠시 후 다시 눌러 주세요';
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -201,6 +204,7 @@
           btns.append(b);
         }
         vc.append(btns, el('div', 'vote-hint', '버튼을 눌러 투표해요. 다시 누르면 바꿀 수 있어요.'));
+        if (notice) { const n = el('div', 'vote-hint friend-notice', notice); n.setAttribute('role', 'status'); vc.append(n); }
       } else {
         vc.append(el('div', 'vote-hint', '채팅창에 위 명령어를 쳐서 투표해요.'));
       }
@@ -235,10 +239,17 @@
     if (sending || ended) return;
     sending = true;
     try {
-      const r = await fetch(`${base}vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
-      if (r.ok) { picked = action; draw(); }
-    } catch {}
+      const r = await fetch(`${base}vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id: view?.voteId }) });
+      if (r.ok) { picked = action; say(''); } else say(RETRY);
+    } catch { say(RETRY); }
     sending = false;
+    draw();
+  }
+
+  function say(text) {
+    notice = text;
+    clearTimeout(noticeTimer);
+    if (text) noticeTimer = setTimeout(() => { notice = ''; draw(); }, 3000);
   }
 
   function sync() {

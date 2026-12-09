@@ -37,8 +37,10 @@ ctx.publicPage.running; .token; .live; .address
 - one POST route at a time (a second name throws); the name is `[A-Za-z0-9_-]{1,32}`; `stop()` clears it, and a new `start()` has none;
 - the token gates it like every route; any other path, method or a missing route is the same `404`;
 - `Content-Type: application/json` only (else `404`); body at most **256 bytes** (`413`, checked on `Content-Length` and while reading); must parse to a JSON object (else `400`);
-- **5 requests per second** for the whole listener, counted only for requests that reached the action (`429` beyond, `Retry-After: 1`);
+- **20 requests per second** for the whole listener, counted only for requests that passed the token, path and content-type gate **and** parsed to a JSON object (`429` beyond, `Retry-After: 1`). Malformed bodies (`400`), wrong types and every other path never use it up;
+- **at most 4 POST bodies are read at once** (a fifth gets `503`, `Retry-After: 1`) and each body must finish within **3 seconds** or its socket is destroyed. This is the listener's own deadline, independent of Node's server timeouts, so slow bodies cannot hold the connection pool GET and the live feed share;
 - the handler gets the parsed object and may return `400` (bad input); anything else, including `undefined`, is `204`; a throw is `400`. No body is ever returned, no cookies, no log line per request.
+- **Trade-off (global limit):** through a tunnel every peer looks like 127.0.0.1, so the limit cannot be per client. Someone who holds the link can still send 20 well-formed requests a second and make the friend's taps answer `429`. The page tells the friend to try again; a valid vote id is also needed for a vote to count, so spam changes nothing in the game, it only costs availability. Revoking the link (stop the session) is the remedy.
 
 Poker registers `''`, `app.js`, `app.css` and `events` only (plus `POST vote` through `setPost` while 친구 테스트 모드 is on); its one update route is the SSE feed (instant votes and timer, one light connection per viewer, and an explicit `end` event when the session closes, after which the page stops reconnecting). `stop()` closes the listener and every connection, so the link is dead at once.
 

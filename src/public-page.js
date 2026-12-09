@@ -7,7 +7,8 @@
 //     Everything else, and every malformed or tricky path, is the same empty 404.
 //   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
 //   - Live connections are capped; when the cap is hit, new ones get 503 and one log line per minute says so.
-// setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 5 requests/second for the whole listener).
+// setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 20 well-formed requests/second for the whole listener,
+//   at most 4 bodies being read at once, each cut off after 3 seconds).
 //   handler(body) → optional status (204 default, 400 = the visitor's input was bad); a throw is a 400. Nothing but this exact path and method.
 // Routes (path under the token → what to serve):  '' | 'app.js' | …: { body, type }   state: { json: () => value }   events: { live: () => [[event, data], …] }
 import http from 'node:http';
@@ -17,11 +18,13 @@ const DEFAULT_PORT = 8788;
 const MAX_URL = 200;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY = 256;
-const POST_PER_SEC = 5;
+const POST_PER_SEC = 20;
+const POST_INFLIGHT = 4;
+const POST_BODY_MS = 3000;
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
-export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, log = () => {}, now = Date.now } = {}) {
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
   let server = null;
   let token = '';
   let routes = new Map();
@@ -31,6 +34,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
   let post = null;          // { name, handler } while a module has asked for its one POST route
   let postWindow = -1;      // the whole-second bucket the rate limit counts in
   let postCount = 0;
+  let postBusy = 0;         // POST bodies being read right now
 
   const headers = (extra = {}) => ({
     'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', ...extra,
@@ -58,34 +62,44 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     return ++postCount <= POST_PER_SEC;
   };
 
-  // the one POST action: checked in order (path/token, content type, rate), then the body is read with a hard size cap
+  // the one POST action: checked in order (path/token, content type, free slot), then the body is read with a hard size cap and a short deadline;
+  // only a well-formed JSON object counts toward the rate limit, so junk from a link holder cannot use up the friend's budget
   function handlePost(req, res, sub) {
     const cur = post;
     if (!cur || sub !== cur.name || !/^application\/json(\s*;|$)/i.test(req.headers['content-type'] || '')) return notFound(res);
-    if (!rateOk()) { res.writeHead(429, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1', Connection: 'close' })); return res.end('Too many requests'); }
+    if (postBusy >= maxPostInflight) { res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1', Connection: 'close' })); return res.end('Busy'); }
     const declared = Number(req.headers['content-length']);
     if (declared > MAX_BODY) { res.writeHead(413, headers({ 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' })); return res.end('Too large'); }
     const chunks = [];
     let size = 0;
     let done = false;
+    postBusy++;
+    const release = () => { if (postBusy > 0 && !released) { released = true; postBusy--; } clearTimeout(deadline); };
+    let released = false;
+    const deadline = setTimeout(() => { if (done) return; done = true; release(); req.socket.destroy(); }, postBodyMs);
+    deadline.unref?.();
+    req.on('close', release);
     req.on('data', (c) => {
       if (done) return;
       size += c.length;
       if (size > MAX_BODY) {
         done = true;
+        release();
         res.writeHead(413, headers({ 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }));
         res.end('Too large');
         return;
       }
       chunks.push(c);
     });
-    req.on('error', () => { done = true; });
+    req.on('error', () => { done = true; release(); });
     req.on('end', () => {
       if (done) return;
       done = true;
+      release();
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(res, 400); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(res, 400);
+      if (!rateOk()) { res.writeHead(429, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1', Connection: 'close' })); return res.end('Too many requests'); }
       let status = 204;
       try { if (post === cur) status = cur.handler(body) || 204; } catch { status = 400; }
       reply(res, status === 400 ? 400 : 204);

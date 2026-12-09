@@ -7,6 +7,7 @@ import { Session, makeDeck, shuffle } from './poker-engine.js';
 import { parseVote, VoteBox, resolveVote } from './poker-votes.js';
 import { PokerStore, clean } from './poker-settings.js';
 import { overlayView, teamView, stanView, actionLabel, whoLabel } from './poker-views.js';
+import crypto from 'node:crypto';
 import { readAsset } from './host.js';
 
 const DELAYS = { between: 8000, runout: 1800, end: 20000, notice: 3000, state: 120 };
@@ -34,7 +35,7 @@ export class Poker {
     this.hand = null;
     this.handNo = 0;
     this.cfg = null;          // the settings the running hand was dealt with
-    this.vote = null;         // { box, legal, endsAt }
+    this.vote = null;         // { id, box, legal, endsAt }
     this.last = null;         // the last action, for the overlay
     this.actionNo = 0;        // public actions this session: the overlay tells a new action from a missed one
     this.sessionEnd = null;   // { reason, winner } once the session is over
@@ -173,6 +174,7 @@ export class Poker {
     if (typeof body?.action !== 'string') return 400;
     const v = this.vote;
     if (!this.friendOn || !v || this.clock.now() >= v.endsAt || this.hand?.status !== 'betting' || this.hand.toAct !== 'team') return 204;
+    if (typeof body.id !== 'string' || body.id !== v.id) return 400; // the id of the window that is open now, checked when the body has finished
     if (v.box.cast(FRIEND_UID, body.action)) this._changed();
     return 204;
   }
@@ -286,7 +288,7 @@ export class Poker {
   _openVote() {
     const legal = this.hand.legal().actions;
     const ms = this.cfg.voteSec * 1000;
-    this.vote = { box: new VoteBox(legal), legal, endsAt: this.clock.now() + ms };
+    this.vote = { id: crypto.randomBytes(9).toString('base64url'), box: new VoteBox(legal), legal, endsAt: this.clock.now() + ms };
     this._timer('vote', ms, () => this._closeVote());
   }
 

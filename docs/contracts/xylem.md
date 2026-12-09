@@ -49,9 +49,9 @@ Heads-up hold'em, chat (one team, deciding by vote) against Stan. Three audience
 - **Stan's panel** (PIN-protected `/api/poker/*`): public info + Stan's own two cards and his legal actions.
 Each feed is built for its audience on the server; nothing is filtered in the browser.
 
-**친구 테스트 모드** (setting `friendTest`, default off, applies at once, not part of a preset): lets one friend vote from the team page without a live chat.
-- While it is on (and the page is open) poker registers the platform's one POST route, `POST /<token>/vote`, body `{"action": "<check|call|raise|raise2x|raisepot|allin|fold>"}`.
-  Answers: `204` (counted, or quietly ignored: illegal action, no open vote, Stan's turn, mode off in between), `400` (not a JSON object / no text `action`), `404` (mode off, wrong path/method/content type/token), `413` (over 256 bytes), `429` (more than 5 requests per second on the listener).
+**친구 테스트 모드** (setting `friendTest`, default off, applies at once, never stored in a preset and always off after a restart or a settings import): lets one friend vote from the team page without a live chat.
+- While it is on (and the page is open) poker registers the platform's one POST route, `POST /<token>/vote`, body `{"action": "<check|call|raise|raise2x|raisepot|allin|fold>", "id": "<the open vote's id>"}`. The team view carries `voteId` (fresh per vote window, `null` when no vote is open or the mode is off); the handler compares it with the window that is open when the body has finished, so a delayed or replayed body never counts in a later vote.
+  Answers: `204` (counted, or quietly ignored: illegal action, no open vote, Stan's turn, mode off in between), `400` (not a JSON object / no text `action` / missing or stale `id`), `404` (mode off, wrong path/method/content type/token), `413` (over 256 bytes), `429` (more than 20 well-formed requests per second on the listener), `503` (4 slow bodies already being read).
 - The friend is **one** voter with a fixed id no chat user can have; a new tap replaces its earlier vote; Chzzk chat votes count alongside; the vote window, timer and fallback are unchanged.
 - The route returns a status only, never a view; the team feed is the same as without the mode (never Stan's cards). Turning the mode off or ending the session removes the route (404) without changing the link.
 
