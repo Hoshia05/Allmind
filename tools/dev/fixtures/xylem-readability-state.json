@@ -1,0 +1,240 @@
+{
+  "ok": true,
+  "allmind": "test",
+  "pack": {
+    "version": "2.2.2",
+    "rollback": [],
+    "modules": [
+      {
+        "id": "roulette",
+        "name": "치즈 룰렛",
+        "icon": "🎡",
+        "overlay": "/roulette",
+        "panel": "roulette.panel.js",
+        "layers": [
+          {
+            "type": "roulette",
+            "name": "치즈 룰렛",
+            "icon": "🎡",
+            "script": "roulette.layer.js",
+            "topic": "roulette",
+            "defaultRect": {
+              "x": 560,
+              "y": 90,
+              "w": 800,
+              "h": 900,
+              "z": 50
+            },
+            "defaultVisible": true,
+            "minSize": {
+              "w": 240,
+              "h": 270
+            },
+            "fit": "native",
+            "aspect": null,
+            "hasAudio": true,
+            "interactive": false,
+            "multi": false,
+            "fitable": false
+          },
+          {
+            "type": "roulette-board",
+            "name": "룰렛 안내판",
+            "icon": "📋",
+            "script": "roulette-board.layer.js",
+            "topic": "roulette-board",
+            "defaultRect": {
+              "x": 1360,
+              "y": 40,
+              "w": 520,
+              "h": 760,
+              "z": 40
+            },
+            "defaultVisible": true,
+            "minSize": {
+              "w": 260,
+              "h": 200
+            },
+            "fit": "contain",
+            "aspect": null,
+            "hasAudio": false,
+            "interactive": false,
+            "multi": false,
+            "fitable": false
+          }
+        ]
+      },
+      {
+        "id": "text",
+        "name": "텍스트",
+        "icon": "🔤",
+        "overlay": "/text",
+        "panel": "text.panel.js",
+        "layers": [
+          {
+            "type": "text",
+            "name": "텍스트",
+            "icon": "🔤",
+            "script": "text.layer.js",
+            "topic": "text",
+            "defaultRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1920,
+              "h": 1080,
+              "z": 30
+            },
+            "defaultVisible": true,
+            "minSize": {
+              "w": 320,
+              "h": 180
+            },
+            "fit": "native",
+            "aspect": null,
+            "hasAudio": false,
+            "interactive": false,
+            "multi": true,
+            "fitable": true
+          }
+        ]
+      }
+    ]
+  },
+  "overlays": {
+    "text": 0,
+    "roulette": 0
+  },
+  "text": {
+    "boxes": [
+      {
+        "id": "1",
+        "layoutKey": "box-1",
+        "name": "텍스트 1",
+        "text": "",
+        "visible": true,
+        "style": {
+          "font": "Noto Sans KR",
+          "size": 64,
+          "weight": 700,
+          "italic": false,
+          "color": "#ffffff",
+          "gradient": false,
+          "color2": "#2fd8c8",
+          "outlineWidth": 0,
+          "outlineColor": "#000000",
+          "shadow": 8,
+          "shadowColor": "#000000",
+          "shadowAlpha": 70,
+          "bgColor": "#000000",
+          "bgAlpha": 0,
+          "padX": 24,
+          "padY": 12,
+          "radius": 12,
+          "borderWidth": 0,
+          "borderColor": "#ffffff",
+          "align": "center",
+          "letterSpacing": 0,
+          "lineHeight": 1.25,
+          "maxWidth": 1600,
+          "anchor": "bc",
+          "offsetX": 0,
+          "offsetY": 80
+        },
+        "anim": {
+          "in": "fade",
+          "loop": "none",
+          "change": "fade",
+          "speed": 1
+        },
+        "recent": [],
+        "rev": 0
+      }
+    ],
+    "presets": [],
+    "overlays": 0
+  },
+  "roulette": {
+    "overlays": 0,
+    "boards": 0,
+    "pending": 0,
+    "log": [],
+    "settings": {
+      "enabled": true,
+      "maxSpins": 10,
+      "kinds": {
+        "CHAT": true,
+        "VIDEO": false,
+        "MISSION": false
+      },
+      "spinSec": 6,
+      "holdSec": 5,
+      "fastFrom": 3,
+      "sound": true,
+      "volume": 80,
+      "roulettes": [
+        {
+          "id": "main",
+          "title": "치즈 룰렛",
+          "price": 1000,
+          "enabled": true,
+          "items": [
+            {
+              "id": "a",
+              "name": "꽝",
+              "weight": 40,
+              "color": "#ff6b6b",
+              "tier": "auto"
+            },
+            {
+              "id": "b",
+              "name": "애교 한 번",
+              "weight": 25,
+              "color": "#ffd34d",
+              "tier": "auto"
+            },
+            {
+              "id": "c",
+              "name": "노래 한 소절",
+              "weight": 20,
+              "color": "#5be37d",
+              "tier": "auto"
+            },
+            {
+              "id": "d",
+              "name": "벌칙 게임",
+              "weight": 10,
+              "color": "#4fc3f7",
+              "tier": "auto"
+            },
+            {
+              "id": "e",
+              "name": "소원 들어주기",
+              "weight": 5,
+              "color": "#b388ff",
+              "tier": "auto"
+            }
+          ]
+        }
+      ],
+      "wheels": [],
+      "board": {
+        "mode": "every",
+        "everyMin": 10,
+        "showSec": 15,
+        "onCommand": true,
+        "hideWhileSpinning": true
+      },
+      "chat": {
+        "enabled": true,
+        "command": "!룰렛",
+        "cooldownSec": 30
+      }
+    },
+    "overlaps": [],
+    "chatLines": [
+      "🎡 치즈 룰렛 1,000치즈: 꽝 40% · 애교 한 번 25% · 노래 한 소절 20% · ✦벌칙 게임 10% · ★소원 들어주기 5%",
+      "정확히 그 금액(또는 2배·3배… 최대 10배)으로 후원하면 돌아가요. 다른 금액은 일반 후원이에요."
+    ],
+    "canChat": false
+  }
+}
