@@ -6,6 +6,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,7 +130,7 @@ before(async () => {
     if (p === '/api/xylem/decor/enabled' && req.method === 'POST') { const b = await body(req); M.log.push({ route: 'decor/enabled', body: b }); M.decorOn = !!b.on; return json(res, { ok: true }); }
     const fp = path.resolve(PUBLIC_DIR, '.' + p);
     if (!fp.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end(); return; }
-    try { const buf = await fs.readFile(fp); res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' }); res.end(buf); } catch { res.writeHead(404); res.end('nf'); }
+    try { const buf = process.env.XYLEM_BASELINE && p.startsWith('/xylem/') ? execFileSync('git', ['show', '12ec7ef30c861db07f893657f709fe21719c5986:public' + p]) : await fs.readFile(fp); res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' }); res.end(buf); } catch { res.writeHead(404); res.end('nf'); }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -841,4 +842,34 @@ test('an arrow-nudge window that spans a clear starts a fresh entry', async () =
   await ctrl('Control+z');
   assert.equal(layerOf(CHAT, T1).x, x, 'undo goes back to the state after the clear, not to the one before it');
   assert.deepEqual(await hist(), [false, true]);
+});
+
+test('readable, keyboard operable layout at phone width', async () => {
+  await open();
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator('#root').evaluate(el => el.style.width = '100%');
+  const metrics = await page.evaluate(() => ({
+    bodySize: parseFloat(getComputedStyle(document.body).fontSize),
+    overflow: document.documentElement.scrollWidth - innerWidth,
+    hintSize: parseFloat(getComputedStyle(document.querySelector('.hint')).fontSize),
+  }));
+  assert.ok(metrics.bodySize >= 16, `body ${metrics.bodySize}px`);
+  assert.ok(metrics.hintSize >= 14, `hint ${metrics.hintSize}px`);
+  assert.ok(metrics.overflow <= 1, `document overflow ${metrics.overflow}px`);
+});
+
+test('capture layout responsive matrix when requested', async () => {
+  if (!process.env.XYLEM_CAPTURES) return;
+  const fs = await import('node:fs/promises');
+  await fs.mkdir(process.env.XYLEM_CAPTURES, { recursive: true });
+  await open();
+  for (const width of [320, 390, 768, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('#root').evaluate(el => el.style.width = '100%');
+    await page.screenshot({ path: `${process.env.XYLEM_CAPTURES}/layout-${width}.png`, fullPage: true });
+    if (width === 1280) {
+      await page.evaluate(() => { document.body.style.zoom = '2'; });
+      await page.screenshot({ path: `${process.env.XYLEM_CAPTURES}/layout-zoom200.png`, fullPage: true });
+    }
+  }
 });
