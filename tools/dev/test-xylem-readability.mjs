@@ -244,3 +244,71 @@ test('Poker form control boundaries contrast with green and charcoal felt', asyn
   const r=ratio(edge,section); console.log(`${name} control edge ${r.toFixed(2)}:1`); assert.ok(r>=3, `${name} boundary ${r.toFixed(2)}:1`);
  }
 });
+
+// Computed contrast on the rendered Poker panel: text is hidden and the real composited pixels behind it are sampled, so gradients,
+// translucent surfaces and the felt are measured, not assumed. Text needs 4.5:1, meaningful control edges 3:1 (worst pixel wins).
+test('rendered Poker text and control edges keep contrast on every felt in active states', async () => {
+  const { FELTS } = await import('../../public/xylem/poker-felt.js');
+  const browser = await chromium.launch();
+  const failures = [];
+  try {
+    for (const felt of Object.keys(FELTS)) {
+      const page = await browser.newPage({ viewport: { width: 480, height: 3200 } });
+      const poker = { settings: { betting:'fixed',maxRaises:4,stack:100,sb:1,bb:2,voteSec:20,hands:10,fallback:'passive',endMode:'either',reward:'none',rewardText:'',rewardSound:'',felt,sound:{on:false,volume:35} },
+        view: { phase:'playing',felt,handNo:1,hands:10,street:'flop',hasHand:true,button:'team',toAct:'stan',me:['As','Kh'],board:['2c','3d','4s'],pot:10,stacks:{stan:90,team:90},bets:{team:4},rebuys:{team:1},
+          legal:{actions:['check','call','raise2x','raisepot','allin','fold'],callAmount:4,raiseTo:{raise2x:8,raisepot:12}}, vote:{endsAt:Date.now()+60000,options:['call'],counts:{call:3},total:3} }, presets:{} };
+      const state = { ok:true, allmind:'test', pack:{ version:'1', rollback:[], modules:[{id:'poker',name:'포커',panel:'poker.panel.js'}] }, overlays:{poker:1} };
+      await page.route('**/*', async route => {
+        const p = new URL(route.request().url()).pathname;
+        if (p === '/api/xylem/state') return route.fulfill({ json: state });
+        if (p === '/api/poker/stan') return route.fulfill({ json: { ok:true, poker } });
+        if (p.endsWith('events')) return route.fulfill({ contentType:'text/event-stream', body:'' });
+        if (p.startsWith('/xylem/')) { try { return route.fulfill({ contentType:p.endsWith('.css')?'text/css':p.endsWith('.js')?'text/javascript':'text/html', body: await readFile('public'+p) }); } catch {} }
+        return route.fulfill({ status:404, body:'' });
+      });
+      await page.goto('http://test.local/xylem/index.html#poker');
+      await page.waitForSelector('#pkTable [data-act=call]');
+      await page.evaluate(() => { document.querySelector('#pkWarn').textContent = '경고 문구 확인'; document.querySelector('.pk-intro').open = true; });
+      const lum = c => c.map(v => v/255).map(v => v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+      const ratio = (a,b) => { const [x,y] = [lum(a),lum(b)].sort((x,y)=>x-y); return (y+.05)/(x+.05); };
+      const targets = [
+        ['text','.pk-sec-head small'],['text','.pk-field'],['text','.pk-label'],['text','.pk-help'],['text','.pk-warn'],['text','.pk-status-pill'],
+        ['text','.pk-badge'],['text','.pk-badge.rebuy'],['text','.pk-seat-r .bet'],['text','.pk-vpill'],['text','.pk-btn.call'],['text','.pk-btn.fold'],['text','.pk-btn.raise'],['text','.pk-btn.leather'],
+        ['edge','.pk-btn.call'],['edge','.pk-btn.fold'],['edge','.pk-btn.raise'],['edge','.pk-btn.leather'],['edge','.pk-badge.rebuy'],['edge','.pk-in'],
+      ];
+      for (const [kind, sel] of targets) {
+        const n = await page.locator(sel).count(); assert.ok(n > 0, `${sel} is rendered`);
+        for (let i = 0; i < n; i++) {
+          const loc = page.locator(sel).nth(i);
+          if (!(await loc.isVisible())) continue;
+          const info = await loc.evaluate((el, kind) => {
+            const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+            if (kind === 'text' && !el.textContent.trim()) return null;
+            const parse = s => (s.match(/[\d.]+/g) || []).map(Number);
+            const col = parse(kind === 'text' ? cs.color : cs.borderTopColor);
+            let box = r;
+            if (kind === 'text') { // measure only the element's own text, not nested controls such as the select inside a field label
+              const rects = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim()).flatMap(n => { const g = document.createRange(); g.selectNodeContents(n); return [...g.getClientRects()]; });
+              if (rects.length) { const x1 = Math.min(...rects.map(q => q.left)), y1 = Math.min(...rects.map(q => q.top)), x2 = Math.max(...rects.map(q => q.right)), y2 = Math.max(...rects.map(q => q.bottom)); box = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }; }
+            }
+            const inset = kind === 'text' && box === r ? Math.min(5, r.height/3, r.width/3) : 0;
+            el.dataset.pkSaved = el.getAttribute('style') || '';
+            if (kind === 'text') { el.style.setProperty('color', 'transparent', 'important'); el.style.setProperty('text-shadow', 'none', 'important'); for (const c of el.querySelectorAll('*')) c.style.setProperty('color', 'transparent', 'important'); }
+            else el.style.setProperty('visibility', 'hidden', 'important');
+            return { col, dopacity: cs.opacity, clip: { x: box.x + inset + scrollX, y: box.y + inset + scrollY, width: Math.max(1, box.width - 2*inset), height: Math.max(1, box.height - 2*inset) } };
+          }, kind);
+          if (!info) continue;
+          const png = await page.screenshot({ clip: info.clip });
+          const px = await page.evaluate(async b64 => { const bmp = await createImageBitmap(await (await fetch('data:image/png;base64,'+b64)).blob()); const c = new OffscreenCanvas(bmp.width,bmp.height).getContext('2d'); c.drawImage(bmp,0,0); return [...c.getImageData(0,0,bmp.width,bmp.height).data]; }, png.toString('base64'));
+          await loc.evaluate(el => { el.setAttribute('style', el.dataset.pkSaved); delete el.dataset.pkSaved; });
+          const [r,g,b,a=1] = info.col; let worst = Infinity;
+          for (let k = 0; k < px.length; k += 4) { const bg = [px[k],px[k+1],px[k+2]]; const fg = [r,g,b].map((v,j) => v*a + bg[j]*(1-a)); worst = Math.min(worst, ratio(fg, bg)); }
+          const need = kind === 'text' ? 4.5 : 3;
+          if (worst < need) failures.push(`${felt} ${kind} ${sel}[${i}] ${worst.toFixed(2)}:1 < ${need}`);
+        }
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+  assert.deepEqual(failures, []);
+});

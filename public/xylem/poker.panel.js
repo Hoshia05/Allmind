@@ -49,14 +49,14 @@ const CSS = `
   .pk-sec.leather { background: var(--leather-bg); }
   .pk-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(232, 196, 106, 0.22); }
   .pk-sec-head h2 { margin: 0; font-size: 15px; font-weight: 900; color: var(--gold-bright); letter-spacing: 0.2px; }
-  .pk-sec-head small { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+  .pk-sec-head small { font-size: 12px; color: var(--text-main); font-weight: 600; }
 
   .pk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .pk-in-row { display: flex; align-items: center; gap: 8px; }
   .pk-in-row .pk-in { flex: 1; min-width: 0; }
   .pk-help { font-size: 14px; line-height: 1.5; color: var(--text-sub); }
   .pk-help b { color: var(--gold-bright); }
-  .pk-warn { font-size: 12px; font-weight: 700; color: #ff9f7f; }
+  .pk-warn { font-size: 12px; font-weight: 700; color: #ffc2ad; }
   .pk-warn:empty { display: none; }
 
   .pk-in, .pk-sel {
@@ -67,7 +67,7 @@ const CSS = `
   .pk-in.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
   .pk-rules { display: grid; grid-template-columns: 1fr; gap: 10px; }
   @container (min-width: 720px) { .pk-rules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
-  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 14px; font-weight: 700; color: var(--gold); }
+  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 14px; font-weight: 700; color: var(--gold-bright); }
   .pk-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-main); cursor: pointer; }
   .pk-check input { width: 16px; height: 16px; accent-color: var(--gold); }
 
@@ -81,13 +81,13 @@ const CSS = `
   }
   .pk-btn:disabled { opacity: 0.42; cursor: default; box-shadow: none; }
   .pk-btn.sm { padding: 6px 10px; font-size: 1rem; border-radius: 7px; }
-  .pk-btn.call { background: linear-gradient(180deg, #23915a 0%, #13603a 100%); border-color: #50c283; }
-  .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #e46b71; }
+  .pk-btn.call { background: linear-gradient(180deg, #1b7b4a 0%, #0f5230 100%); border-color: #7be0a8; }
+  .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #ffc2c5; }
   .pk-btn.raise { background: linear-gradient(180deg, #efd07e 0%, #b98829 100%); border-color: #fff0bd; color: #211504; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); }
-  .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold-dark); color: var(--gold-bright); }
+  .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold); color: var(--gold-bright); }
 
   /* Live Hand */
-  .pk-label { font-size: 14px; font-weight: 700; color: var(--gold); margin: 8px 0 5px; }
+  .pk-label { font-size: 14px; font-weight: 700; color: var(--gold-bright); margin: 8px 0 5px; }
   .pk-label:first-child { margin-top: 0; }
   .pk-cards { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .pk-card {
