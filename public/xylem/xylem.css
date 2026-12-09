@@ -190,3 +190,13 @@ body { word-break: keep-all; }
 
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-scroll table { min-width: 560px; }
+
+/* Insets for displays with cutouts and home indicators. */
+.x-top { padding-top: max(10px, env(safe-area-inset-top)); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+body.embed .x-top { padding-top: max(8px, env(safe-area-inset-top)); padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+.x-body { padding-bottom: max(60px, env(safe-area-inset-bottom)); padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); }
+#rsBar { padding: 10px max(0px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(0px, env(safe-area-inset-left)); }
+.x-pack-options select { max-width: 100%; }
+@media (min-width: 761px) { .x-pack-options > .row { left: auto; right: 0; } }
+.t-range input[type=range] { min-width: 0; }
+.t-color { flex-wrap: wrap; }

@@ -61,7 +61,7 @@ const CSS = `
 
   .pk-in, .pk-sel {
     width: 100%; padding: 8px 11px; border-radius: 8px; background: #120e0b;
-    border: 1px solid rgba(232, 196, 106, 0.35); color: #f7f4ec; font-family: var(--font-ui); font-size: 1rem; font-weight: 600; outline: none;
+    border: 1px solid #f7df96; color: #f7f4ec; font-family: var(--font-ui); font-size: 1rem; font-weight: 600; outline: none;
   }
   .pk-in.mono { font-family: 'Consolas', monospace; font-size: 1rem; }
   .pk-in.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
@@ -164,7 +164,7 @@ export function mount(el, x) {
             <input class="pk-in mono" id="pkLink" type="text" readonly>
             <button class="pk-btn leather sm" id="pkCopy" style="flex-shrink:0">복사</button>
           </div>
-          <p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p>
+          <details class="pk-intro"><summary>세션 안내</summary><p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p></details>
         </section>
 
         <section class="pk-sec">
@@ -298,16 +298,17 @@ export function mount(el, x) {
         + `<div class="pk-seat-r">${num(v.stacks?.[side])}${v.bets?.[side] ? ` <span class="bet">· 베팅 ${num(v.bets[side])}</span>` : ''}</div></div>`;
     };
 
-    let html = `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2, 'md', v) : cardRow([], 2, 'md', v)}`
-      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5, '', v)}`
-      + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
-
+    let html = '';
     if (v.legal) {
       html += `<div class="pk-label">내 차례</div><div class="pk-act-bar">${v.legal.actions.map((a) => {
         const extra = a === 'call' ? ` ${num(v.legal.callAmount)}` : v.legal.raiseTo?.[a] ? ` → ${num(v.legal.raiseTo[a])}` : '';
         return `<button class="pk-btn ${actBtnCls(a)}" data-act="${esc(a)}">${esc(LABEL[a] || a)}${extra}</button>`;
       }).join('')}</div>`;
     }
+    html += `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2, 'md', v) : cardRow([], 2, 'md', v)}`
+      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5, '', v)}`
+      + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
+
     if (v.vote) {
       const left = Math.max(0, Math.ceil(((v.vote.endsAt || 0) - Date.now()) / 1000));
       const top = Math.max(0, ...Object.values(v.vote.counts || {}));
