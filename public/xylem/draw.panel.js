@@ -89,6 +89,13 @@ export function mount(el, x) {
       <div class="row" style="margin-top:8px"><button class="btn ghost sm" id="dwClearPast">목록 지우기</button><span class="hint">지우면 "지난 당첨자 제외"에서도 다시 뽑힐 수 있어요.</span></div>
     </section>`;
 
+  // Keep participation beside the live controls; setup instructions follow the entrants.
+  const entrants = el.querySelector('#dwEnts').closest('section');
+  const overview = el.querySelector('.grid2');
+  const overlaySetup = overview.querySelectorAll(':scope > section')[1];
+  const winners = el.querySelector('#dwWinBox');
+  overview.after(entrants, winners, overlaySetup);
+
   const $ = (id) => el.querySelector('#' + id);
   const fmtLeft = (sec) => { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
   const durText = (s) => (s ? (s >= 60 && s % 60 === 0 ? `${s / 60}분` : `${s}초`) : '제한 없음');

@@ -71,15 +71,25 @@ function renderHeader() {
   const parts = [`<span>팩 <b class="mono">v${esc(p.version)}</b>${p.active ? '' : ' (내장)'}</span>`];
   if (p.available) parts.push(`<span class="new">새 팩 v${esc(p.remote.version)}</span><button class="btn accent sm" data-act="apply">지금 적용</button>`);
   else if (p.needsAllmind) parts.push(`<span class="pill warn">새 팩 v${esc(p.remote.version)} — Allmind ${esc(p.needsAllmind)} 필요</span>`);
-  parts.push(`<button class="btn ghost sm" data-act="check" ${p.checking ? 'disabled' : ''}>${p.checking ? '확인 중…' : '팩 확인'}</button>`);
+  const controls = [];
+  controls.push(`<button class="btn ghost sm" data-act="check" ${p.checking ? 'disabled' : ''}>${p.checking ? '확인 중…' : '팩 확인'}</button>`);
   if (p.active || p.rollback.length) {
     const opts = [`<option value="">되돌리기…</option>`, ...p.rollback.map((v) => `<option value="${esc(v)}">v${esc(v)}</option>`), p.active ? `<option value="builtin">내장 팩 v${esc(p.builtin)}</option>` : ''].join('');
-    parts.push(`<select class="in" data-act="use" style="padding:3px 6px">${opts}</select>`);
+    controls.push(`<select class="in" data-act="use" style="padding:3px 6px">${opts}</select>`);
   }
+  parts.push(`<details class="x-pack-options"><summary>\ud329 \uad00\ub9ac</summary><div class="row">${controls.join('')}</div></details>`);
   if (p.error) parts.push(`<span class="pill warn" title="${esc(p.error)}">확인 실패</span>`);
   parts.push(`<span class="small">Allmind ${esc(state.allmind)}</span>`);
   const html = parts.join('');
-  if ($('xPack').dataset.html !== html) { $('xPack').innerHTML = html; $('xPack').dataset.html = html; }
+  if ($('xPack').dataset.html !== html) {
+    const opened = $('xPack').querySelector('details')?.open;
+    const active = document.activeElement?.closest('#xPack [data-act]')?.dataset.act;
+    const summaryFocused = document.activeElement === $('xPack').querySelector('summary');
+    $('xPack').innerHTML = html; $('xPack').dataset.html = html;
+    if (opened) $('xPack').querySelector('details').open = true;
+    if (active) [...$('xPack').querySelectorAll('[data-act]')].find(el => el.dataset.act === active)?.focus({ preventScroll: true });
+    else if (summaryFocused) $('xPack').querySelector('summary')?.focus({ preventScroll: true });
+  }
 }
 
 $('xPack').addEventListener('click', async (ev) => {
@@ -103,8 +113,14 @@ function renderNav() {
   const mods = state.pack.modules || [];
   // the dot is green while an OBS overlay for the feature is connected: its old page or the unified overlay (both count in state.overlays)
   const live = (m) => (m.id === 'layout' ? state.overlay?.unified : state.overlays?.[m.id]) || 0;
-  const html = mods.map((m) => `<button data-id="${esc(m.id)}" class="${current?.id === m.id ? 'on' : ''}"><span>${esc(m.icon || '•')}</span>${esc(m.name)}<span class="dot ${live(m) ? 'live' : ''}" title="${live(m) ? (m.id === 'layout' ? `통합 오버레이 ${live(m)}개 연결됨` : `오버레이 ${live(m)}개 연결됨`) : '연결된 오버레이 없음'}"></span></button>`).join('');
-  if ($('xNav').dataset.html !== html) { $('xNav').innerHTML = html; $('xNav').dataset.html = html; }
+  const html = mods.map((m) => `<button data-id="${esc(m.id)}" ${current?.id === m.id ? 'class="on" aria-current="page"' : ''}><span aria-hidden="true">${esc(m.icon || '')}</span><span>${esc(m.name)}</span>${live(m) ? '<span class="live-label">연결됨</span>' : ''}<span class="dot ${live(m) ? 'live' : ''}" aria-hidden="true"></span></button>`).join('');
+  if ($('xNav').dataset.html !== html) {
+    const focused = document.activeElement?.closest('#xNav button')?.dataset.id;
+    const scroll = $('xNav').scrollLeft;
+    $('xNav').innerHTML = html; $('xNav').dataset.html = html;
+    $('xNav').scrollLeft = scroll;
+    if (focused) [...$('xNav').querySelectorAll('button')].find(b => b.dataset.id === focused)?.focus({ preventScroll: true });
+  }
   if (!current && mods.length) {
     const [hid, hq] = location.hash.slice(1).split('?');
     if (hid && mods.some((m) => m.id === hid)) open(hid, Object.fromEntries(new URLSearchParams(hq || '')));
@@ -137,6 +153,12 @@ async function open(id, params = {}) {
   const q = new URLSearchParams(params).toString();
   history.replaceState(null, '', `#${id}${q ? `?${q}` : ''}`);
   renderNav();
+  const selected = [...$('xNav').querySelectorAll('button')].find(b => b.dataset.id === id);
+  if (selected && $('xNav').scrollWidth > $('xNav').clientWidth) {
+    const nav = $('xNav').getBoundingClientRect(), rect = selected.getBoundingClientRect();
+    if (rect.left < nav.left) $('xNav').scrollLeft += rect.left - nav.left;
+    else if (rect.right > nav.right) $('xNav').scrollLeft += rect.right - nav.right;
+  }
   $('xBody').innerHTML = '<p class="muted">불러오는 중…</p>';
   try {
     const mod = await import(`/xylem/${m.panel}?v=${encodeURIComponent(state.pack.version)}`);
@@ -195,3 +217,8 @@ if (!EMBED && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) {
   taskbar();
   addEventListener('focus', taskbar);
 }
+
+addEventListener('hashchange', () => {
+  const [id, query] = location.hash.slice(1).split('?');
+  if (state?.pack.modules?.some(m => m.id === id)) open(id, Object.fromEntries(new URLSearchParams(query || '')));
+});

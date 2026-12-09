@@ -521,6 +521,10 @@ export function mount(el, x) {
 
   // ---------- layer list ----------
   function buildList() {
+    const active = document.activeElement;
+    const focusedRow = active?.closest?.('.lay-row');
+    const focusId = $('lyList').contains(active) ? focusedRow?.dataset.id : null;
+    const focusAct = active?.dataset?.act || (active?.classList?.contains('nm') ? 'name' : null);
     const list = front();
     const ro2 = readonly();
     $('lyList').innerHTML = list.map((l, i) => {
@@ -529,12 +533,17 @@ export function mount(el, x) {
       <div class="lay-row ${l.id === sel ? 'sel' : ''} ${l.visible && !gh ? '' : 'hid'}" data-id="${esc(l.id)}">
         <button data-act="vis" title="${l.visible ? '이 배치에서 숨기기' : '이 배치에서 보이기'}" ${ro2 ? 'disabled' : ''}>${l.visible ? '👁' : '🚫'}</button>
         <button data-act="lock" title="${l.locked ? '잠금 해제' : '잠그기'}" ${ro2 ? 'disabled' : ''}>${l.locked ? '🔒' : '🔓'}</button>
-        <span class="nm">${esc(defOf(l)?.icon || moduleOf(l)?.icon || '▫')} ${esc(nameOf(l))}${gh ? ' <span class="muted small">(전체 숨김)</span>' : ''}</span>
+        <button type="button" class="nm" title="${esc(nameOf(l))}">${esc(defOf(l)?.icon || moduleOf(l)?.icon || '▫')} ${esc(nameOf(l))}${gh ? ' <span class="muted small">(전체 숨김)</span>' : ''}</button>
         <button data-act="up" title="앞으로" ${i === 0 || ro2 ? 'disabled' : ''}>▲</button>
         <button data-act="down" title="뒤로" ${i === list.length - 1 || ro2 ? 'disabled' : ''}>▼</button>
         ${moduleOf(l) ? '<button data-act="open" title="이 기능의 설정">설정 →</button>' : ''}
       </div>`;
     }).join('') || '<p class="muted">레이어가 없어요.</p>';
+    for (const row of $('lyList').querySelectorAll('.lay-row')) for (const button of row.querySelectorAll('button[data-act]')) button.setAttribute('aria-label', `${button.title}: ${row.querySelector('.nm')?.textContent?.trim() || ''}`);
+    if (focusId && focusAct) {
+      const row = [...$('lyList').querySelectorAll('.lay-row')].find(el => el.dataset.id === focusId);
+      (focusAct === 'name' ? row?.querySelector('.nm') : row?.querySelector(`[data-act="${focusAct}"]`))?.focus({preventScroll:true});
+    }
   }
   $('lyList').addEventListener('click', async (ev) => {
     const row = ev.target.closest('.lay-row');
@@ -564,6 +573,8 @@ export function mount(el, x) {
   function buildInspector() {
     const l = byId(sel);
     const box = $('lyInsp');
+    const focused = box.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = focused?.dataset?.q || focused?.id;
     if (!l) { box.innerHTML = '<h2>선택한 레이어</h2><p class="muted">목록이나 캔버스에서 레이어를 골라 주세요.</p>'; return; }
     const d = defOf(l);
     const fitable = !!d?.fitable;
@@ -603,6 +614,7 @@ export function mount(el, x) {
         <button class="btn ${gh ? '' : 'ghost'} sm" data-q="gvis" style="margin-top:6px">${gh ? '모든 장면에서 보이기' : '모든 장면에서 숨기기'}</button>
         <div class="hint">${isText ? '글상자 설정의 표시 스위치와 같아요.' : l.type === 'decor' ? '시즌 장식의 "장식 켜기"와 같아요.' : '장면마다 켜 둔 눈 설정은 그대로 남아요.'} 숨겨도 배치 상자는 여기서 계속 고칠 수 있어요.</div>
       </div>`;
+    if (focusKey) [...box.querySelectorAll('[data-q], [id]')].find(el => (el.dataset.q || el.id) === focusKey)?.focus({preventScroll:true});
   }
   function fillNumbers() {
     const l = byId(sel);

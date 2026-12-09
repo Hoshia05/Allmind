@@ -13,6 +13,7 @@ const isRed = (c) => c[1] === 'd' || c[1] === 'h';
 
 const CSS = `
   .pk-panel {
+    container-type: inline-size; min-width: 0; overflow-wrap: anywhere;
     --gold: #e8c46a; --gold-bright: #f7df96; --gold-dark: #9c7426;
     --leather-bg: linear-gradient(180deg, #251b15 0%, #16100c 100%);
     --text-main: #f8f5ec; --text-sub: #d7cfb8; --text-muted: #a69c82;
@@ -33,10 +34,10 @@ const CSS = `
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px;
     background: rgba(15, 11, 8, 0.65); border: 1px solid rgba(232, 196, 106, 0.35); color: var(--text-sub); font-size: 12px; font-weight: 800;
   }
-  .pk-status-pill.live { background: rgba(35, 145, 90, 0.35); border-color: #48c982; color: #b7ffda; }
+  .pk-status-pill.live { background: rgba(15, 45, 27, 0.95); border-color: #48c982; color: #b7ffda; }
   .pk-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
-  .pk-col { display: flex; flex-direction: column; gap: 14px; }
-  @media (min-width: 768px) { .pk-grid { grid-template-columns: 1.05fr 0.95fr; gap: 16px; } }
+  .pk-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  @container (min-width: 720px) { .pk-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; } }
 
   .pk-sec {
     border-radius: 14px; padding: 15px 15px 16px;
@@ -48,45 +49,45 @@ const CSS = `
   .pk-sec.leather { background: var(--leather-bg); }
   .pk-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(232, 196, 106, 0.22); }
   .pk-sec-head h2 { margin: 0; font-size: 15px; font-weight: 900; color: var(--gold-bright); letter-spacing: 0.2px; }
-  .pk-sec-head small { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+  .pk-sec-head small { font-size: 12px; color: var(--text-main); font-weight: 600; }
 
   .pk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .pk-in-row { display: flex; align-items: center; gap: 8px; }
   .pk-in-row .pk-in { flex: 1; min-width: 0; }
-  .pk-help { font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+  .pk-help { font-size: 14px; line-height: 1.5; color: var(--text-sub); }
   .pk-help b { color: var(--gold-bright); }
-  .pk-warn { font-size: 12px; font-weight: 700; color: #ff9f7f; }
+  .pk-warn { font-size: 12px; font-weight: 700; color: #ffc2ad; }
   .pk-warn:empty { display: none; }
 
   .pk-in, .pk-sel {
     width: 100%; padding: 8px 11px; border-radius: 8px; background: #120e0b;
-    border: 1px solid rgba(232, 196, 106, 0.35); color: #f7f4ec; font-family: var(--font-ui); font-size: 13.5px; font-weight: 600; outline: none;
+    border: 1px solid #f7df96; color: #f7f4ec; font-family: var(--font-ui); font-size: 1rem; font-weight: 600; outline: none;
   }
-  .pk-in.mono { font-family: 'Consolas', monospace; font-size: 12.5px; }
+  .pk-in.mono { font-family: 'Consolas', monospace; font-size: 1rem; }
   .pk-in.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
   .pk-rules { display: grid; grid-template-columns: 1fr; gap: 10px; }
-  @media (min-width: 768px) { .pk-rules { grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
-  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; color: var(--gold); }
+  @container (min-width: 720px) { .pk-rules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
+  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 14px; font-weight: 700; color: var(--gold-bright); }
   .pk-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-main); cursor: pointer; }
   .pk-check input { width: 16px; height: 16px; accent-color: var(--gold); }
 
   /* Casino Buttons */
   .pk-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; border-radius: 9px;
-    font-family: var(--font-ui); font-weight: 800; font-size: 14px; cursor: pointer;
+    font-family: var(--font-ui); font-weight: 800; font-size: 1rem; cursor: pointer;
     border: 1.5px solid rgba(255, 255, 255, 0.22);
     box-shadow: 0 3px 0 rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
     color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   }
   .pk-btn:disabled { opacity: 0.42; cursor: default; box-shadow: none; }
-  .pk-btn.sm { padding: 6px 10px; font-size: 13px; border-radius: 7px; }
-  .pk-btn.call { background: linear-gradient(180deg, #23915a 0%, #13603a 100%); border-color: #50c283; }
-  .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #e46b71; }
+  .pk-btn.sm { padding: 6px 10px; font-size: 1rem; border-radius: 7px; }
+  .pk-btn.call { background: linear-gradient(180deg, #1b7b4a 0%, #0f5230 100%); border-color: #7be0a8; }
+  .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #ffc2c5; }
   .pk-btn.raise { background: linear-gradient(180deg, #efd07e 0%, #b98829 100%); border-color: #fff0bd; color: #211504; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); }
-  .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold-dark); color: var(--gold-bright); }
+  .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold); color: var(--gold-bright); }
 
   /* Live Hand */
-  .pk-label { font-size: 12px; font-weight: 700; color: var(--gold); margin: 8px 0 5px; }
+  .pk-label { font-size: 14px; font-weight: 700; color: var(--gold-bright); margin: 8px 0 5px; }
   .pk-label:first-child { margin-top: 0; }
   .pk-cards { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .pk-card {
@@ -125,10 +126,10 @@ const CSS = `
   }
   .pk-badge {
     display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 11px; font-weight: 700;
+    background: rgba(40, 29, 10, 0.95); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 14px; font-weight: 700;
   }
   .pk-badge.rebuy { background: rgba(200, 50, 58, 0.25); border-color: #d95b62; color: #ffd5d8; }
-  .pk-act-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .pk-act-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px; margin-top: 8px; }
   .pk-act-bar .pk-btn { width: 100%; padding: 10px 6px; }
   .pk-vote-pills { display: flex; flex-wrap: wrap; gap: 6px; }
   .pk-vpill {
@@ -163,7 +164,7 @@ export function mount(el, x) {
             <input class="pk-in mono" id="pkLink" type="text" readonly>
             <button class="pk-btn leather sm" id="pkCopy" style="flex-shrink:0">복사</button>
           </div>
-          <p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p>
+          <details class="pk-intro"><summary>세션 안내</summary><p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p></details>
         </section>
 
         <section class="pk-sec">
@@ -226,6 +227,11 @@ export function mount(el, x) {
       </div>
     </div>
   </div>`;
+
+  // Put the current hand before the infrequently used tunnel setup.
+  const primary = el.querySelector('.pk-col');
+  const sections = primary.querySelectorAll(':scope > section');
+  primary.insertBefore(sections[2], sections[1]);
 
   const $ = (id) => el.querySelector(`#${id}`);
   const FIELDS = ['betting', 'maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'fallback', 'endMode', 'hands', 'reward', 'rewardText', 'rewardSound', 'felt'];
@@ -292,16 +298,17 @@ export function mount(el, x) {
         + `<div class="pk-seat-r">${num(v.stacks?.[side])}${v.bets?.[side] ? ` <span class="bet">· 베팅 ${num(v.bets[side])}</span>` : ''}</div></div>`;
     };
 
-    let html = `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2, 'md', v) : cardRow([], 2, 'md', v)}`
-      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5, '', v)}`
-      + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
-
+    let html = '';
     if (v.legal) {
       html += `<div class="pk-label">내 차례</div><div class="pk-act-bar">${v.legal.actions.map((a) => {
         const extra = a === 'call' ? ` ${num(v.legal.callAmount)}` : v.legal.raiseTo?.[a] ? ` → ${num(v.legal.raiseTo[a])}` : '';
         return `<button class="pk-btn ${actBtnCls(a)}" data-act="${esc(a)}">${esc(LABEL[a] || a)}${extra}</button>`;
       }).join('')}</div>`;
     }
+    html += `<div class="pk-label">내 카드</div>${v.me ? cardRow(v.me, 2, 'md', v) : cardRow([], 2, 'md', v)}`
+      + `<div class="pk-label">보드 · 팟 ${num(v.pot)}</div>${cardRow(v.board || [], 5, '', v)}`
+      + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
+
     if (v.vote) {
       const left = Math.max(0, Math.ceil(((v.vote.endsAt || 0) - Date.now()) / 1000));
       const top = Math.max(0, ...Object.values(v.vote.counts || {}));
@@ -316,7 +323,9 @@ export function mount(el, x) {
       html += `<p class="pk-result">${who} · 팟 ${num(v.result.pot)}${v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : ''}</p>`;
     } else if (v.last?.label) html += `<p class="pk-help" style="margin-top:6px">${esc(v.last.label)}</p>`;
     if (v.session?.over) html += `<p class="pk-result">세션 끝${v.session.reason === 'error' ? ' (오류로 멈췄어요)' : ''} — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
+    const focusedAction = $('pkTable').contains(document.activeElement) ? document.activeElement?.dataset?.act : null;
     $('pkTable').innerHTML = html;
+    if (focusedAction) [...$('pkTable').querySelectorAll('button[data-act]')].find(b => b.dataset.act === focusedAction)?.focus({preventScroll:true});
   }
 
   function fillSounds(selected) {

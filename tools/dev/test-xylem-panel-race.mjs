@@ -5,6 +5,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { readFile } from 'node:fs/promises';
 
 const B = process.env.ALLMIND_URL || 'http://127.0.0.1:8080';
 let browser;
@@ -20,10 +21,20 @@ test('a delayed panel import that resolves after navigation neither replaces the
     window.clearInterval = (id) => { live.delete(id); return ci(id); };
     window.__liveIntervals = () => live.size;
   });
+  if (process.env.XYLEM_ISOLATED) {
+    await page.route('**/*', async (route) => {
+      const p = new URL(route.request().url()).pathname;
+      if (p === '/api/xylem/state') return route.fulfill({ json: { ok:true, allmind:'test', pack:{ version:'1', rollback:[], modules:[{id:'roulette',name:'Roulette',panel:'race-empty.js'},{id:'text',name:'Text',panel:'text.panel.js'},{id:'draw',name:'Draw',panel:'draw.panel.js'}] }, overlays:{} } });
+      if (p.endsWith('events')) return route.fulfill({ contentType:'text/event-stream', body:'' });
+      if (p === '/xylem/race-empty.js') return route.fulfill({contentType:'text/javascript',body:'export function mount() {}'});
+      if (p.startsWith('/xylem/')) { try { return route.fulfill({contentType:p.endsWith('.css')?'text/css':p.endsWith('.js')?'text/javascript':'text/html',body:await readFile('public'+p)}); } catch {} }
+      return route.fulfill({status:404,body:''});
+    });
+  }
   let release;
   const gate = new Promise((r) => { release = r; });
   let held = 0;
-  await page.route('**/xylem/text.panel.js*', async (route) => { held++; await gate; await route.continue(); });
+  await page.route('**/xylem/text.panel.js*', async (route) => { held++; await gate; if (process.env.XYLEM_ISOLATED) await route.fulfill({contentType:'text/javascript',body:await readFile('public/xylem/text.panel.js')}); else await route.continue(); });
   try {
     await page.goto(`${B}/xylem/index.html#roulette`);
     await page.waitForSelector('#xNav [data-id="draw"]');

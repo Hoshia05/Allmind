@@ -90,7 +90,7 @@ export function mount(el, x) {
       </div>
       <div class="hint" style="margin-top:8px">항목의 가중치는 비율이에요 (합이 100일 필요 없어요). 0이면 룰렛에서 빠져요. 등급 <b>자동</b>: 확률 5% 이하 = 전설, 15% 이하 = 희귀. 희귀는 금빛, 전설은 화면 번쩍 + 꽃가루로 축하하고, 안내판에도 등급이 표시돼요.</div>
     </section>
-    <div class="row" id="rsBar" style="position:sticky;bottom:0;margin:0;padding:10px 0;background:var(--bg);z-index:2">
+    <div class="row" id="rsBar" style="position:sticky;bottom:0;margin:0;background:var(--bg);z-index:2">
       <button class="btn accent" id="rsSave">저장</button>
       <button class="btn ghost" id="rsReset">되돌리기</button>
       <span class="hint" id="rsDirty"></span>
@@ -177,7 +177,7 @@ export function mount(el, x) {
         <button class="btn ghost sm" data-ra="del" title="이 후원 룰렛 삭제">삭제</button>
       </div>
       <div class="hint" style="margin:0 0 6px" data-rex>${example(r)}</div>
-      <table>${TABLE_HEAD}<tbody data-list="r${ri}">${itemRows(r.items)}</tbody></table>
+      <div class="table-scroll"><table>${TABLE_HEAD}<tbody data-list="r${ri}">${itemRows(r.items)}</tbody></table></div>
       <div class="row" style="margin-top:6px"><button class="btn sm" data-ra="add">＋ 항목</button><button class="btn ghost sm" data-ra="even">확률 똑같이</button></div>
     </div>`).join('');
     overlapHint();
@@ -206,7 +206,7 @@ export function mount(el, x) {
         <button class="btn sm" data-wa="spin3">3회</button>
         <button class="btn ghost sm" data-wa="del" title="이 무료 룰렛 삭제">삭제</button>
       </div>
-      <table>${TABLE_HEAD}<tbody data-list="w${wi}">${itemRows(w.items)}</tbody></table>
+      <div class="table-scroll"><table>${TABLE_HEAD}<tbody data-list="w${wi}">${itemRows(w.items)}</tbody></table></div>
       <div class="row" style="margin-top:6px"><button class="btn sm" data-wa="add">＋ 항목</button><button class="btn ghost sm" data-wa="even">확률 똑같이</button></div>
     </div>`).join('') || '<div class="muted">아직 없어요. ＋ 무료 룰렛 추가로 만들어 보세요.</div>';
   }

@@ -73,6 +73,9 @@ before(async () => {
   server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const p = u.pathname;
+    if (p === '/embed.html') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<iframe width="600" height="850" src="/xylem/index.html?embed=1#layout"></iframe>'); return; }
+    if (p === '/api/xylem/state') { const st = pollState(); st.allmind = 'test'; st.pack.version = '1'; st.pack.rollback = []; st.pack.modules.push({ id:'layout', name:'Layout', panel:'layout.panel.js' }); st.overlays = {}; return json(res, st); }
+    if (p === '/api/xylem/events') { res.writeHead(200, {'content-type':'text/event-stream'}); res.end(); return; }
     if (p === '/harness.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(HARNESS); return; }
     if (p === '/xylem/overlay.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><title>stub</title>'); return; }
     if (p === '/api/xylem/overlay/layout' && req.method === 'GET') {
@@ -129,7 +132,7 @@ before(async () => {
     if (p === '/api/xylem/decor/enabled' && req.method === 'POST') { const b = await body(req); M.log.push({ route: 'decor/enabled', body: b }); M.decorOn = !!b.on; return json(res, { ok: true }); }
     const fp = path.resolve(PUBLIC_DIR, '.' + p);
     if (!fp.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end(); return; }
-    try { const buf = await fs.readFile(fp); res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' }); res.end(buf); } catch { res.writeHead(404); res.end('nf'); }
+    try { const buf = process.env.XYLEM_BASELINE_DIR && p.startsWith('/xylem/') ? await fs.readFile(path.join(process.env.XYLEM_BASELINE_DIR, p)) : await fs.readFile(fp); res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' }); res.end(buf); } catch { res.writeHead(404); res.end('nf'); }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -841,4 +844,81 @@ test('an arrow-nudge window that spans a clear starts a fresh entry', async () =
   await ctrl('Control+z');
   assert.equal(layerOf(CHAT, T1).x, x, 'undo goes back to the state after the clear, not to the one before it');
   assert.deepEqual(await hist(), [false, true]);
+});
+
+test('readable, keyboard operable layout at phone width', async () => {
+  await open();
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator('#root').evaluate(el => el.style.width = '100%');
+  const metrics = await page.evaluate(() => ({
+    bodySize: parseFloat(getComputedStyle(document.body).fontSize),
+    overflow: document.documentElement.scrollWidth - innerWidth,
+    hintSize: parseFloat(getComputedStyle(document.querySelector('.hint')).fontSize),
+  }));
+  assert.ok(metrics.bodySize >= 16, `body ${metrics.bodySize}px`);
+  assert.ok(metrics.hintSize >= 14, `hint ${metrics.hintSize}px`);
+  assert.ok(metrics.overflow <= 1, `document overflow ${metrics.overflow}px`);
+});
+
+test('capture layout responsive matrix when requested', async () => {
+  if (!process.env.XYLEM_CAPTURES) return;
+  const fs = await import('node:fs/promises');
+  await fs.mkdir(process.env.XYLEM_CAPTURES, { recursive: true });
+  await open();
+  for (const width of [320, 390, 768, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('#root').evaluate(el => el.style.width = '100%');
+    await page.screenshot({ path: `${process.env.XYLEM_CAPTURES}/layout-${width}.png`, fullPage: true });
+    if (width === 1280) {
+      await page.setViewportSize({width:640,height:900});
+      await page.screenshot({ path: `${process.env.XYLEM_CAPTURES}/layout-zoom200.png`, fullPage: true });
+    }
+  }
+});
+
+
+test('embedded Layout keeps the selected layer and controls usable', async () => {
+  await page.goto(`${base}/embed.html`);
+  const frame = page.frameLocator('iframe');
+  await frame.locator('#lyCanvas .lay-box').first().waitFor();
+  assert.equal(await frame.locator('body').evaluate(el => el.classList.contains('embed')), true);
+  assert.equal(await frame.locator('html').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  assert.ok(await frame.locator('#lyList .nm').count());
+  if (process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/layout-embedded.png`});
+});
+
+test('Layout layer selection and precision controls work with keyboard and coarse touch', async () => {
+  await page.context().close();
+  const ctx = await browser.newContext({viewport:{width:320,height:900},hasTouch:true,isMobile:true});
+  page = await ctx.newPage();
+  await page.goto(`${base}/harness.html`); await page.waitForFunction(() => window.__ok); await push();
+  await page.locator('#root').evaluate(el => el.style.width='100%');
+  const names = page.locator('#lyList .nm'); await names.first().waitFor();
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true);
+  assert.ok(await names.first().evaluate(el => { const r=el.getBoundingClientRect(); return r.width>=44 && r.height>=44; }));
+  await names.nth(1).focus();
+  assert.equal(await names.nth(1).evaluate(el => el.matches(':focus-visible')), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#lyList .sel .nm').innerText(), await names.nth(1).innerText());
+  const num = page.locator('#lyInsp input[data-k=x]'); await num.fill('123'); await num.press('Tab');
+  await page.waitForTimeout(500);
+  assert.ok(M.log.some(e => e.route==='layer' && e.body.patch.x===123));
+  await page.locator('#lyList .nm').first().tap();
+  assert.equal(await page.locator('#lyList .sel .nm').innerText(), await names.first().innerText());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('narrow layer names and repeated row actions retain focus', async () => {
+ await page.setViewportSize({width:320,height:900}); await page.locator('#root').evaluate(e=>e.style.width='100%');
+ const name=page.locator('#lyList .nm').first(); assert.equal(await name.evaluate(e=>getComputedStyle(e).whiteSpace), 'normal');
+ const eye=page.locator('#lyList [data-act=vis]').first(); await eye.focus(); await page.keyboard.press('Enter');
+ assert.equal(await page.locator('#lyList [data-act=vis]').first().evaluate(e=>e===document.activeElement),true);
+ await page.waitForTimeout(150); await page.keyboard.press('Enter'); await page.waitForTimeout(150); assert.equal(M.log.filter(e=>e.route==='layer').length,2);
+});
+
+test('inspector precision action keeps keyboard focus across repeated edits', async () => {
+ const button=page.locator('#lyInsp [data-q="rot+15"]'); await button.focus(); await page.keyboard.press('Enter');
+ assert.equal(await page.locator('#lyInsp [data-q="rot+15"]').evaluate(e=>e===document.activeElement),true);
+ await page.waitForTimeout(150); await page.keyboard.press('Enter'); await page.waitForTimeout(150);
+ assert.equal(M.log.filter(e=>e.route==='layer').length,2);
 });
