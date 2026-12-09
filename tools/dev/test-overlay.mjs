@@ -3,6 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { setHost } from '../../modules/xylem/host.js';
 import { Channel } from '../../modules/xylem/pack.js';
@@ -420,4 +426,746 @@ test('setLayers and reset save at once (spec §3.4), a layer patch is debounced'
   delete store['overlay-layout'];
   hub.reset('roulette');
   assert.ok(store['overlay-layout'], 'reset saved at once');
+});
+
+// =====================================================================================================================
+// 이미지 띄우기 (Xylem image paste): one picture per OBS Program scene, shown through the unified overlay as a runtime layer.
+// Written before modules/xylem/image-paste.js existed (red first); the module is imported lazily so the older tests above stay independent.
+// =====================================================================================================================
+const imagePasteModule = () => import('../../modules/xylem/image-paste.js');
+const MiB = 1024 * 1024;
+const PNG_SIG = Buffer.from('89504e470d0a1a0a', 'hex');
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(body) >>> 0);
+  return Buffer.concat([len, body, crc]);
+}
+// an 8-bit RGB PNG; `idat` skips building the pixels (for header-only size checks)
+function makePng({ w = 4, h = 4, noise = false, level = 6, before = [], idat } = {}) {
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  let data = idat;
+  if (!data) {
+    const row = 1 + w * 3, raw = Buffer.alloc(row * h);
+    if (noise) crypto.randomFillSync(raw);
+    for (let y = 0; y < h; y++) raw[y * row] = 0;
+    data = zlib.deflateSync(raw, { level });
+  }
+  return Buffer.concat([PNG_SIG, pngChunk('IHDR', ihdr), ...before, pngChunk('IDAT', data), pngChunk('IEND', Buffer.alloc(0))]);
+}
+let jpegCache;
+function makeJpeg() {
+  if (jpegCache !== undefined) return jpegCache;
+  const f = path.join(os.tmpdir(), `allmind-ip-test-${process.pid}.jpg`);
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x48', '-frames:v', '1', f]);
+  jpegCache = r.status === 0 ? fs.readFileSync(f) : null;
+  fs.rmSync(f, { force: true });
+  return jpegCache;
+}
+
+function fakeClock() {
+  let t = 1_000_000, n = 0;
+  const timers = new Map();
+  return {
+    now: () => t,
+    setTimeout(fn, ms) { const id = ++n; timers.set(id, { at: t + ms, fn }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, x] of timers) if (x.at <= end && (!next || x.at < next.x.at)) next = { id, x };
+        if (!next) break;
+        timers.delete(next.id); t = next.x.at; next.x.fn();
+      }
+      t = end;
+    },
+    pending: () => timers.size,
+  };
+}
+class FakeObserver extends EventEmitter {
+  constructor(scenes = ['A', 'B', 'C']) { super(); this.connected = true; this.programScene = scenes[0]; this.scenes = [...scenes]; }
+  snapshot() { return { connected: this.connected, programScene: this.programScene, scenes: [...this.scenes] }; }
+  cut(scene) { this.programScene = scene; this.emit('program', scene); this.emit('change', this.snapshot()); }
+  setScenes(list) { this.scenes = [...list]; this.emit('change', this.snapshot()); }
+  rename(oldName, newName) {
+    if (this.programScene === oldName) this.programScene = newName;
+    this.scenes = this.scenes.map((s) => (s === oldName ? newName : s));
+    this.emit('rename', { oldSceneName: oldName, sceneName: newName });
+    this.emit('change', this.snapshot());
+  }
+  disconnect() { this.connected = false; this.programScene = null; this.scenes = []; this.emit('program', null); this.emit('change', this.snapshot()); }
+  reconnect(scene, scenes) { this.connected = true; this.scenes = [...scenes]; this.programScene = scene; this.emit('change', this.snapshot()); this.emit('program', scene); }
+}
+// an OBS client that records every request: image paste must only listen, never call
+const fakeObs = () => Object.assign(new EventEmitter(), { connected: true, calls: [], call(type) { this.calls.push(type); return Promise.reject(new Error('image paste never calls OBS')); } });
+
+async function mkIp(scenes) {
+  const { ImagePaste } = await imagePasteModule();
+  const clock = fakeClock(), observer = new FakeObserver(scenes), obs = fakeObs();
+  const ip = new ImagePaste({ observer, obs, clock });
+  return { ip, clock, observer, obs };
+}
+const IMG = () => ({ bytes: Buffer.alloc(1000, 7), mime: 'image/png', w: 100, h: 50 });
+const base = (ip) => { const s = ip.status(); return { scene: s.scene, epoch: s.epoch, rev: s.rev }; };
+const upload = (ip, over = {}, img = IMG()) => ip.commit(ip.begin({ ...base(ip), ...over }), img);
+const act = (ip, action, value, over = {}) => ip.act({ ...base(ip), action, value, ...over });
+const fails = (status, code) => (e) => e.status === status && (code === undefined || e.code === code) && /[가-힣]/.test(e.message);
+const idOf = (ip) => ip.runtimeLayer().opts.src.split('/').pop();
+
+// ---------- inspection: bounded, structural, specific Korean errors ----------
+test('image paste: a valid PNG passes inspection with its real size', async () => {
+  const { inspectImage } = await imagePasteModule();
+  assert.deepEqual(await inspectImage(makePng({ w: 7, h: 5 }), 'image/png'), { mime: 'image/png', w: 7, h: 5 });
+  assert.deepEqual(await inspectImage(makePng({ w: 8192, h: 1 }), 'image/png'), { mime: 'image/png', w: 8192, h: 1 }, '8192 px is the edge limit');
+});
+test('image paste: a valid JPEG passes inspection, a truncated one does not', { skip: !makeJpeg() && 'no ffmpeg to make a JPEG' }, async () => {
+  const { inspectImage } = await imagePasteModule();
+  assert.deepEqual(await inspectImage(makeJpeg(), 'image/jpeg'), { mime: 'image/jpeg', w: 64, h: 48 });
+  const cut = makeJpeg().subarray(0, makeJpeg().length - 40);
+  await assert.rejects(inspectImage(cut, 'image/jpeg'), fails(400, 'corrupt'), 'a truncated JPEG has no end marker');
+  await assert.rejects(inspectImage(makeJpeg(), 'image/png'), fails(415, 'mismatch'));
+});
+
+test('image paste: SVG, animation, WebP, wrong or corrupt files are refused with their own message', async () => {
+  const { inspectImage } = await imagePasteModule();
+  const good = makePng({ w: 20, h: 10 });
+  const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><script>alert(1)</script></svg>');
+  const flip = Buffer.from(good); flip[flip.length - 20] ^= 0xff; // inside IDAT: the chunk CRC no longer matches
+  const wrongIhdr = Buffer.from(good); wrongIhdr.writeUInt32BE(0, 16); // width 0
+  const messages = new Set();
+  const cases = [
+    ['svg declared as svg', svg, 'image/svg+xml', 415, 'svg'],
+    ['svg declared as png', svg, 'image/png', 415, 'svg'],
+    ['gif', Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1'), 'image/gif', 415, 'animated'],
+    ['apng', makePng({ before: [pngChunk('acTL', Buffer.alloc(8, 1))] }), 'image/png', 415, 'animated'],
+    ['webp', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(30)]), 'image/webp', 415, 'webp'],
+    ['text', Buffer.from('hello'), 'image/png', 415, 'type'],
+    ['empty', Buffer.alloc(0), 'image/png', 415, 'type'],
+    ['png as jpeg', good, 'image/jpeg', 415, 'mismatch'],
+    ['png as octet-stream', good, 'application/octet-stream', 415, 'mismatch'],
+    ['bad crc', flip, 'image/png', 400, 'corrupt'],
+    ['truncated', good.subarray(0, good.length - 20), 'image/png', 400, 'corrupt'],
+    ['trailing garbage', Buffer.concat([good, Buffer.from('xx')]), 'image/png', 400, 'corrupt'],
+    ['zero width', wrongIhdr, 'image/png', 400, 'corrupt'],
+    ['decompression bomb', makePng({ w: 10, h: 10, idat: zlib.deflateSync(Buffer.alloc(10 * MiB)) }), 'image/png', 400, 'corrupt'],
+    ['too short pixels', makePng({ w: 10, h: 10, idat: zlib.deflateSync(Buffer.alloc(30)) }), 'image/png', 400, 'corrupt'],
+    ['9000 px wide', makePng({ w: 9000, h: 2, idat: Buffer.alloc(8) }), 'image/png', 413, 'dimensions'],
+    ['too many pixels', makePng({ w: 4001, h: 4000, idat: Buffer.alloc(8) }), 'image/png', 413, 'dimensions'],
+  ];
+  for (const [name, bytes, declared, status, code] of cases) {
+    await assert.rejects(inspectImage(bytes, declared), (e) => { messages.add(e.message); return fails(status, code)(e); }, name);
+  }
+  assert.ok(messages.size >= 8, 'the messages differ per problem: ' + [...messages].join(' | '));
+});
+
+test('image paste: inspection has a finite deadline', async () => {
+  const { inspectImage } = await imagePasteModule();
+  const big = makePng({ w: 4000, h: 4000 }); // ~48 MB of zeros to inflate
+  await assert.rejects(inspectImage(big, 'image/png', { deadlineMs: 1 }), fails(408, 'timeout'));
+});
+
+// ---------- one slot per Program scene ----------
+test('image paste: an upload shows at once, centered in a 50% x 50% box, on the current Program scene only', async () => {
+  const { ip, obs } = await mkIp();
+  assert.equal(ip.runtimeLayer(), null);
+  assert.equal(ip.status().canUse, true);
+  const v = upload(ip);
+  assert.equal(v.state, 'shown');
+  assert.deepEqual([v.size, v.anchor, v.x, v.y, v.duration], [50, 'mc', 480, 270, 0]);
+  const l = ip.runtimeLayer();
+  assert.deepEqual([l.id, l.type, l.visible, l.x, l.y, l.w, l.h, l.fit], ['image-paste', 'image-paste', true, 480, 270, 960, 540, 'contain']);
+  assert.match(l.opts.src, /^\/api\/xylem\/image-paste\/asset\/[0-9a-f]{24,}$/);
+  assert.equal(ip.runtimeLayer(90).z, 90);
+  assert.deepEqual(ip.status().usage, { count: 1, bytes: 1000 });
+  assert.deepEqual(obs.calls, [], 'never calls OBS');
+});
+
+test('image paste: hide keeps the picture, show brings it back, clear frees it and its address', async () => {
+  const { ip } = await mkIp();
+  upload(ip);
+  const id = idOf(ip);
+  assert.ok(ip.asset(id));
+  assert.equal(act(ip, 'hide').state, 'hidden');
+  assert.equal(ip.runtimeLayer(), null); assert.equal(ip.asset(id), null, 'hidden: the file is not served');
+  assert.equal(ip.status().usage.count, 1, 'hide keeps the bytes');
+  assert.equal(act(ip, 'show').state, 'shown');
+  assert.equal(ip.asset(id).mime, 'image/png');
+  assert.equal(act(ip, 'clear'), null);
+  assert.equal(ip.asset(id), null); assert.equal(ip.runtimeLayer(), null);
+  assert.deepEqual(ip.status().usage, { count: 0, bytes: 0 });
+  assert.equal(ip.status().entry, null);
+});
+
+test('image paste: a replacement gets a fresh address and the old one is gone', async () => {
+  const { ip, clock } = await mkIp();
+  upload(ip); act(ip, 'duration', 5);
+  const first = idOf(ip);
+  upload(ip, {}, { bytes: Buffer.alloc(2500), mime: 'image/png', w: 10, h: 10 });
+  const second = idOf(ip);
+  assert.notEqual(first, second);
+  assert.equal(ip.asset(first), null); assert.ok(ip.asset(second));
+  assert.deepEqual(ip.status().usage, { count: 1, bytes: 2500 }, 'the old bytes are freed');
+  assert.equal(clock.pending(), 1, 'one live timer: the replaced picture kept none of its own');
+  assert.equal(ip.status().entry.duration, 5, 'the scene keeps its duration choice');
+});
+
+test('image paste: show, hide, clear and the timer follow a fake clock', async () => {
+  const { ip, clock } = await mkIp();
+  const changes = []; ip.on('change', () => changes.push(1));
+  upload(ip);
+  assert.equal(act(ip, 'duration', 5).duration, 5);
+  assert.equal(ip.status().entry.remainingMs, 5000);
+  clock.advance(4999);
+  assert.equal(ip.status().entry.state, 'shown');
+  clock.advance(1);
+  assert.equal(ip.status().entry.state, 'expired'); assert.equal(ip.runtimeLayer(), null);
+  assert.ok(changes.length >= 3, 'expiry announces itself');
+  assert.equal(act(ip, 'show').state, 'shown', 'show clears expired and starts a fresh duration');
+  clock.advance(4000);
+  assert.equal(ip.status().entry.state, 'shown');
+  clock.advance(1000);
+  assert.equal(ip.status().entry.state, 'expired');
+  act(ip, 'show'); clock.advance(2000);
+  assert.equal(act(ip, 'hide').state, 'hidden');
+  assert.equal(clock.pending(), 0, 'hide cancels the timer');
+  clock.advance(60000);
+  assert.equal(ip.status().entry.state, 'hidden', 'a hidden picture never expires');
+  act(ip, 'show');
+  clock.advance(3000);
+  assert.equal(act(ip, 'duration', 15).remainingMs, 15000, 'a new duration while shown restarts the timer');
+  clock.advance(10000);
+  assert.equal(act(ip, 'geometry', { size: 30 }).remainingMs, 5000, 'geometry keeps the remaining time');
+  assert.equal(act(ip, 'duration', 0).remainingMs, null, 'continuous: no deadline');
+  assert.equal(clock.pending(), 0);
+  clock.advance(10 * 60000);
+  assert.equal(ip.status().entry.state, 'shown');
+  assert.throws(() => act(ip, 'duration', 7), fails(400));
+  assert.throws(() => act(ip, 'duration', 'abc'), fails(400));
+});
+
+test('image paste: the box clamps to the 1920 x 1080 canvas and presets place it', async () => {
+  const { ip } = await mkIp();
+  upload(ip);
+  const lay = () => { const l = ip.runtimeLayer(); return [l.x, l.y, l.w, l.h]; };
+  act(ip, 'geometry', { size: 100 });
+  assert.deepEqual(lay(), [0, 0, 1920, 1080]);
+  act(ip, 'geometry', { size: 30 });
+  assert.deepEqual(lay(), [672, 378, 576, 324], 'the preset stays centered when the size changes');
+  act(ip, 'geometry', { anchor: 'br' });
+  assert.deepEqual(lay(), [1344, 756, 576, 324]);
+  act(ip, 'geometry', { anchor: 'tl' }); assert.deepEqual(lay(), [0, 0, 576, 324]);
+  act(ip, 'geometry', { anchor: 'tr' }); assert.deepEqual(lay(), [1344, 0, 576, 324]);
+  act(ip, 'geometry', { anchor: 'bl' }); assert.deepEqual(lay(), [0, 756, 576, 324]);
+  const v = act(ip, 'geometry', { x: 5000, y: -40 });
+  assert.deepEqual(lay(), [1344, 0, 576, 324], 'numeric X/Y are clamped inside the canvas');
+  assert.equal(v.anchor, null, 'typing a number leaves the preset');
+  act(ip, 'geometry', { size: 60 });
+  assert.deepEqual(lay(), [768, 0, 1152, 648], 'a custom box is clamped again when it grows');
+  assert.equal(act(ip, 'geometry', { size: 1 }).size, 10, 'size is at least 10%');
+  assert.equal(act(ip, 'geometry', { size: 999 }).size, 100);
+  for (const bad of [{ size: 'big' }, { x: NaN }, { anchor: 'zz' }, {}, null, 'x']) assert.throws(() => act(ip, 'geometry', bad), fails(400), JSON.stringify(bad));
+});
+
+test('image paste: scenes are separate slots, even when they share a layout, and a timed picture keeps running off scene', async () => {
+  const { ip, clock, observer } = await mkIp();
+  upload(ip);
+  const a = idOf(ip);
+  observer.cut('B');
+  assert.equal(ip.runtimeLayer(), null, 'B has no picture of its own');
+  assert.equal(ip.status().entry, null);
+  assert.equal(ip.asset(a), null, 'A\'s file is not served while B is on air');
+  upload(ip);
+  const b = idOf(ip);
+  assert.notEqual(a, b);
+  act(ip, 'duration', 5);
+  observer.cut('A');
+  assert.equal(idOf(ip), a, 'an unexpired picture returns when A is revisited');
+  assert.equal(ip.asset(b), null);
+  observer.cut('B');
+  clock.advance(6000);
+  observer.cut('A');
+  observer.cut('B');
+  assert.equal(ip.status().entry.state, 'expired', 'the deadline ran while B was off air');
+  assert.equal(ip.runtimeLayer(), null);
+});
+
+// ---------- the riskiest assumption: nothing lands in the wrong scene or over a newer picture ----------
+test('image paste: stale scene, epoch, revision and unknown scene are refused', async () => {
+  const { ip } = await mkIp();
+  const b = base(ip);
+  assert.throws(() => ip.begin({ ...b, epoch: 'x' }), fails(409, 'stale'));
+  upload(ip);
+  assert.throws(() => ip.begin(b), fails(409, 'stale'), 'revision 0 is old once the scene changed');
+  assert.throws(() => ip.begin({ ...base(ip), scene: 'B' }), fails(409, 'wrong-scene'), 'B exists but is not on air');
+  assert.throws(() => ip.begin({ ...base(ip), scene: 'Nope' }), fails(404, 'no-scene'));
+  assert.throws(() => ip.begin({ ...base(ip), scene: '' }), fails(400));
+  assert.throws(() => act(ip, 'hide', undefined, { rev: 99 }), fails(409, 'stale'));
+  assert.throws(() => act(ip, 'hide', undefined, { scene: 'B' }), fails(409, 'wrong-scene'));
+  assert.throws(() => act(ip, 'explode'), fails(400));
+  assert.equal(ip.status().entry.state, 'shown', 'refused writes leave the state alone');
+});
+
+test('image paste: a cut during a slow read or decode is a conflict, even when the scene comes back', async () => {
+  const { ip, observer } = await mkIp();
+  const t1 = ip.begin(base(ip));
+  observer.cut('B');
+  assert.throws(() => ip.commit(t1, IMG()), fails(409), 'scene changed while validating');
+  assert.equal(ip.status().entry, null);
+  observer.cut('A');
+  const t2 = ip.begin(base(ip));
+  observer.cut('B'); observer.cut('A');
+  assert.throws(() => ip.commit(t2, IMG()), fails(409), 'A → B → A is still a different moment');
+  assert.equal(ip.status().usage.count, 0);
+  assert.doesNotThrow(() => ip.commit(ip.begin(base(ip)), IMG()), 'the slot was freed by both conflicts');
+});
+
+test('image paste: a second device that changed the slot during validation wins', async () => {
+  const { ip } = await mkIp();
+  upload(ip);
+  const t = ip.begin(base(ip));
+  act(ip, 'geometry', { size: 20 }); // another device
+  assert.throws(() => ip.commit(t, { ...IMG(), bytes: Buffer.alloc(77) }), fails(409, 'stale'));
+  assert.equal(ip.status().entry.size, 20, 'the newer change stays');
+  assert.equal(ip.status().usage.bytes, 1000, 'the old picture stays');
+});
+
+test('image paste: only one upload at a time; a disconnect or collection change invalidates it', async () => {
+  const { ip, observer, obs } = await mkIp();
+  const t = ip.begin(base(ip));
+  assert.throws(() => ip.begin(base(ip)), fails(429, 'busy'));
+  ip.end(t);
+  const t2 = ip.begin(base(ip));
+  assert.doesNotThrow(() => ip.commit(t2, IMG()));
+  assert.throws(() => ip.commit(t2, IMG()), fails(409), 'a ticket is single use');
+  const t3 = ip.begin(base(ip));
+  observer.disconnect();
+  assert.throws(() => ip.commit(t3, IMG()), fails(409));
+  observer.reconnect('A', ['A', 'B', 'C']);
+  const t4 = ip.begin(base(ip));
+  obs.emit('CurrentSceneCollectionChanging');
+  assert.throws(() => ip.commit(t4, IMG()), fails(409));
+  assert.doesNotThrow(() => ip.begin(base(ip)), 'busy was released by the invalidation');
+});
+
+test('image paste: no confirmed Program scene disables everything', async () => {
+  const { ip, observer } = await mkIp();
+  upload(ip);
+  observer.disconnect();
+  const s = ip.status();
+  assert.deepEqual([s.connected, s.scene, s.canUse], [false, null, false]);
+  assert.throws(() => ip.begin({ scene: 'A', epoch: s.epoch, rev: 0 }), fails(503, 'no-program'));
+  assert.throws(() => ip.act({ scene: 'A', epoch: s.epoch, rev: 0, action: 'show' }), fails(503, 'no-program'));
+  assert.equal(ip.runtimeLayer(), null);
+  assert.equal(ip.status().entry, null);
+});
+
+test('image paste: a disconnect hides, so the picture does not return by itself after a reconnect', async () => {
+  const { ip, observer, clock } = await mkIp();
+  upload(ip); act(ip, 'duration', 30);
+  const epoch = ip.status().epoch;
+  const id = idOf(ip);
+  observer.disconnect();
+  assert.equal(ip.asset(id), null);
+  observer.reconnect('A', ['A', 'B', 'C']);
+  assert.notEqual(ip.status().epoch, epoch, 'in-flight writes of the old connection are void');
+  assert.equal(ip.status().entry.state, 'hidden'); assert.equal(ip.runtimeLayer(), null);
+  assert.equal(clock.pending(), 0);
+  assert.equal(act(ip, 'show').state, 'shown');
+});
+
+test('image paste: byte and picture-count limits include hidden and expired entries', async () => {
+  const { ip, observer } = await mkIp(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']);
+  const big = (n = 8 * MiB) => ({ bytes: Buffer.alloc(n), mime: 'image/png', w: 10, h: 10 });
+  assert.throws(() => upload(ip, {}, big(8 * MiB + 1)), fails(413, 'too-big'));
+  for (const s of ['A', 'B', 'C', 'D']) { observer.cut(s); upload(ip, {}, big()); }
+  act(ip, 'hide');
+  observer.cut('E');
+  assert.throws(() => upload(ip, {}, big(1)), fails(413, 'capacity'), '32 MiB is full (a hidden one still counts)');
+  assert.equal(ip.status().usage.bytes, 32 * MiB);
+  observer.cut('D');
+  assert.doesNotThrow(() => upload(ip, {}, big(10)), 'a replacement only needs the difference');
+  assert.equal(ip.status().usage.bytes, 24 * MiB + 10);
+  act(ip, 'clear');
+  for (const s of ['A', 'B', 'C']) { observer.cut(s); act(ip, 'clear'); }
+  for (const s of ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']) { observer.cut(s); upload(ip, {}, big(10)); }
+  observer.cut('I');
+  assert.throws(() => upload(ip, {}, big(10)), fails(413, 'capacity'), 'eight pictures at most');
+  observer.cut('H'); act(ip, 'clear');
+  observer.cut('I');
+  assert.doesNotThrow(() => upload(ip, {}, big(10)));
+});
+
+test('image paste: a rename moves the picture, a deleted scene drops it, a collection change clears everything', async () => {
+  const { ip, observer, obs, clock } = await mkIp();
+  upload(ip);
+  const id = idOf(ip);
+  observer.rename('A', 'A2');
+  assert.equal(ip.status().scene, 'A2');
+  assert.equal(ip.status().entry.state, 'shown'); assert.ok(ip.asset(id), 'same picture, same address');
+  observer.cut('C'); upload(ip);
+  observer.cut('B');
+  observer.setScenes(['A2', 'B']); // C was deleted in OBS
+  clock.advance(2000);
+  assert.equal(ip.status().usage.count, 1, 'C\'s picture is dropped');
+  observer.setScenes(['A3', 'B']); // the list with the new name can arrive before the rename event
+  observer.rename('A2', 'A3');
+  clock.advance(2000);
+  assert.equal(ip.status().usage.count, 1, 'the rename won against the list update');
+  observer.cut('A3');
+  assert.equal(ip.status().entry.state, 'shown');
+  const epoch = ip.status().epoch;
+  obs.emit('CurrentSceneCollectionChanging');
+  assert.equal(ip.status().usage.count, 0); assert.equal(ip.asset(id), null);
+  assert.notEqual(ip.status().epoch, epoch);
+  assert.equal(clock.pending(), 0);
+});
+
+test('image paste: a restart starts empty with a new epoch', async () => {
+  const a = await mkIp(), b = await mkIp();
+  upload(a.ip);
+  assert.equal(b.ip.status().entry, null);
+  assert.notEqual(a.ip.status().epoch, b.ip.status().epoch);
+  a.ip.dispose();
+  assert.equal(a.ip.status().usage.count, 0);
+  assert.equal(a.clock.pending(), 0);
+});
+
+// ---------- the unified overlay: a runtime rectangle on each eligible Program stream ----------
+const IP_MANIFEST = {
+  ...MANIFEST,
+  modules: [...MANIFEST.modules, { id: 'image-paste', name: '이미지 띄우기', layers: [L('image-paste', { name: '이미지 띄우기', topic: undefined, runtime: true, defaultVisible: false, defaultRect: { x: 480, y: 270, w: 960, h: 540, z: 80 } })] }],
+};
+test('runtime manifest layers are excluded from editable default layouts', () => {
+  assert.ok(!defaultLayoutFromManifest(IP_MANIFEST).profiles.default.layers.some((layer) => layer.id === 'image-paste'));
+});
+
+function sseFrom(hub, { query = '', remote = '127.0.0.1', headers = {} } = {}) {
+  const req = new EventEmitter();
+  req.socket = { remoteAddress: remote }; req.headers = headers;
+  const chunks = [];
+  const res = { writeHead(code) { this.code = code; }, write(s) { chunks.push(String(s)); return true; }, end() {} };
+  hub.attach(req, res, new URL(`http://x/api/xylem/overlay/events${query}`));
+  const layouts = () => chunks.join('').split('\n\n').filter((b) => b.startsWith('event: layout')).map((b) => JSON.parse(b.split('\n')[1].slice(6)));
+  const image = () => layouts().at(-1)?.layers.find((l) => l.id === 'image-paste') || null;
+  return { req, layouts, image, close: () => req.emit('close') };
+}
+async function hubEnv(manifest = IP_MANIFEST) {
+  const env = setup();
+  env.pack.manifest = () => manifest;
+  const observer = new FakeObserver(), clock = fakeClock(), obs = fakeObs();
+  const store = {};
+  const hub = new OverlayHub(env.pack, { load: (k, d) => (k in store ? store[k] : d), save: (k, v) => { store[k] = JSON.parse(JSON.stringify(v)); }, saveDelay: 0, observer });
+  const { ImagePaste } = await imagePasteModule();
+  const ip = new ImagePaste({ observer, obs, clock });
+  hub.setImagePaste(ip);
+  return { ...env, hub, ip, observer, clock, obs, store };
+}
+
+test('image paste layer: a connected loopback overlay gets the rectangle on upload, cut, hide and expiry', async () => {
+  const { hub, ip, observer, clock } = await hubEnv();
+  const c = sseFrom(hub);
+  assert.equal(c.image(), null);
+  const n0 = c.layouts().length;
+  upload(ip);
+  assert.equal(c.layouts().length, n0 + 1, 'one layout event for the paste');
+  const l = c.image();
+  assert.deepEqual([l.x, l.y, l.w, l.h, l.z, l.visible, l.type], [480, 270, 960, 540, 80, true, 'image-paste']);
+  const src1 = l.opts.src;
+  upload(ip, {}, { bytes: Buffer.alloc(10), mime: 'image/png', w: 5, h: 5 });
+  assert.notEqual(c.image().opts.src, src1, 'a replacement is a fresh opaque address');
+  observer.cut('B');
+  assert.equal(c.image(), null, 'B is on air: no image-paste layer');
+  observer.cut('A');
+  assert.ok(c.image(), 'back on A: the picture returns');
+  act(ip, 'hide'); assert.equal(c.image(), null);
+  act(ip, 'show'); act(ip, 'duration', 5); assert.ok(c.image());
+  const n = c.layouts().length;
+  clock.advance(5000);
+  assert.equal(c.image(), null); assert.equal(c.layouts().length, n + 1);
+  act(ip, 'geometry', { anchor: 'tl' });
+  assert.equal(c.layouts().length, n + 1, 'a hidden picture sends nothing for geometry');
+  c.close();
+});
+
+test('image paste layer: a new overlay connection resumes, a disconnect removes it', async () => {
+  const { hub, ip, observer } = await hubEnv();
+  upload(ip);
+  const first = sseFrom(hub);
+  assert.ok(first.image(), 'first layout of a fresh connection already has it');
+  first.close();
+  const second = sseFrom(hub, { remote: '::ffff:127.0.0.1' });
+  assert.equal(second.image().opts.src, ip.runtimeLayer().opts.src);
+  observer.disconnect();
+  assert.equal(second.image(), null);
+  second.close();
+});
+
+test('image paste layer: never for previews, demos, profile previews, remote clients, proxies or ?only without it', async () => {
+  const { hub, ip } = await hubEnv();
+  upload(ip);
+  const live = sseFrom(hub);
+  assert.ok(live.image());
+  for (const [name, c] of [
+    ['preview', sseFrom(hub, { query: '?preview=1' })],
+    ['LAN device', sseFrom(hub, { remote: '192.168.0.9' })],
+    ['tailnet device', sseFrom(hub, { remote: '100.64.1.2' })],
+    ['no socket', sseFrom(hub, { remote: null })],
+    ['forwarded', sseFrom(hub, { headers: { 'x-forwarded-for': '1.2.3.4' } })],
+    ['tailscale serve', sseFrom(hub, { headers: { 'tailscale-user-login': 'a@b' } })],
+    ['only=pets', sseFrom(hub, { query: '?only=pets' })],
+  ]) assert.equal(c.image(), null, name);
+  assert.ok(sseFrom(hub, { query: '?only=image-paste' }).image(), '?only that names it keeps it');
+  const preview = { req: new EventEmitter(), chunks: [] };
+  preview.req.socket = { remoteAddress: '127.0.0.1' }; preview.req.headers = {};
+  hub.attachPreview(preview.req, { writeHead() {}, write: (s) => preview.chunks.push(String(s)), end() {} }, new URL('http://x/api/xylem/overlay/preview-events?profile=default'));
+  assert.ok(!preview.chunks.join('').includes('image-paste'), 'the pinned profile preview');
+});
+
+test('image paste layer: never part of a saved or editable layout, and old packs ignore it', async () => {
+  const { hub, ip, store } = await hubEnv();
+  upload(ip);
+  hub.patchLayer('roulette', { x: 9 });
+  hub.reset(); // 전체 되돌리기 rebuilds a profile from the manifest
+  hub.flush();
+  const ids = (layers) => layers.map((l) => l.id);
+  assert.ok(!ids(store['overlay-layout'].profiles.default.layers).includes('image-paste'), 'saved profile');
+  assert.ok(!ids(hub.view().layout.profiles.default.layers).includes('image-paste'), 'editable profile');
+  assert.ok(!hub.view().defaults.some((d) => d.id === 'image-paste'), 'reset defaults');
+  assert.ok(!ids(hub.activeLayout().layers).includes('image-paste'));
+  assert.ok(!ids(defaultLayoutFromManifest(IP_MANIFEST).profiles.default.layers).includes('image-paste'));
+  const saved = defaultLayoutFromManifest(MANIFEST);
+  saved.profiles.default.layers.push({ id: 'image-paste', type: 'image-paste', x: 1, y: 1, w: 200, h: 200, z: 1, visible: true });
+  assert.ok(!ids(cleanLayout(saved, IP_MANIFEST).profiles.default.layers).includes('image-paste'), 'a hand-edited file cannot persist it');
+  assert.ok(!ids(reconcileLayout(defaultLayoutFromManifest(MANIFEST), IP_MANIFEST).profiles.default.layers).includes('image-paste'));
+  const old = await hubEnv(MANIFEST); // a pack without the layer type
+  upload(old.ip);
+  assert.equal(sseFrom(old.hub).image(), null);
+  const v1 = await hubEnv({ ...IP_MANIFEST, overlayLayoutVersion: 1 });
+  upload(v1.ip);
+  assert.equal(sseFrom(v1.hub).image(), null, 'legacy layout packs');
+});
+
+test('image paste layer: scenes that share a layout profile do not share media', async () => {
+  const { hub, ip, observer } = await hubEnv();
+  const c = sseFrom(hub);
+  upload(ip);
+  const a = c.image().opts.src;
+  observer.cut('B');
+  assert.equal(hub.programProfile(), 'default'); assert.equal(c.image(), null);
+  upload(ip);
+  const b = c.image().opts.src;
+  assert.notEqual(a, b);
+  assert.equal(ip.asset(a.split('/').pop()), null);
+  observer.cut('A');
+  assert.equal(c.image().opts.src, a);
+});
+
+// ---------- routes: access, limits, streaming ----------
+async function routeEnv(options) {
+  const { registerImagePasteRoutes } = await imagePasteModule();
+  const env = await mkIp();
+  const routes = new Map();
+  const add = (method, p, fn, opts = {}) => routes.set(`${method} ${p}`, { method, p, fn, opts });
+  const ctx = { route: add, sse: (p, fn, opts) => add('GET', p, fn, { ...opts, raw: true }), log() {}, toast() {} };
+  registerImagePasteRoutes(ctx, env.ip, options);
+  const find = (method, p) => routes.get(`${method} ${p}`)
+    || [...routes.values()].filter((r) => r.opts.prefix && r.method === method && p.startsWith(r.p)).sort((a, b) => b.p.length - a.p.length)[0];
+  function call(method, p, { addr = '127.0.0.1', headers = {}, body = null, stream = null } = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(p, 'http://localhost:8080');
+      const r = find(method, url.pathname);
+      if (!r) return resolve({ status: 404, routeMissing: true });
+      const source = stream || Readable.from(body ? [body] : [], { objectMode: false });
+      const req = Object.assign(source, { method, url: p, headers: { host: 'localhost:8080', ...headers }, socket: { remoteAddress: addr } });
+      const out = { status: 0, headers: {}, chunks: [] };
+      const done = () => { const buf = Buffer.concat(out.chunks); let json = null; try { json = JSON.parse(buf.toString('utf8')); } catch {} resolve({ ...out, body: buf, json }); };
+      const res = {
+        writeHead(code, h = {}) { out.status = code; for (const [k, v] of Object.entries(h)) out.headers[k.toLowerCase()] = v; },
+        setHeader(k, v) { out.headers[k.toLowerCase()] = v; },
+        write(b) { out.chunks.push(Buffer.from(b)); return true; },
+        end(b) { if (b) out.chunks.push(Buffer.from(b)); done(); },
+        get headersSent() { return out.status !== 0; },
+      };
+      Promise.resolve(r.fn(req, res, url)).catch(reject);
+    });
+  }
+  const BASE = '/api/xylem/image-paste';
+  const q = (over = {}) => new URLSearchParams({ scene: env.ip.status().scene, epoch: env.ip.status().epoch, rev: String(env.ip.status().rev), ...over }).toString();
+  const put = (bytes, { type = 'image/png', over = {}, headers = {}, ...rest } = {}) => call('POST', `${BASE}/upload?${q(over)}`, { body: bytes, headers: { 'content-type': type, 'content-length': String(bytes.length), ...headers }, ...rest });
+  const post = (body, { raw, ...rest } = {}) => {
+    const buf = Buffer.from(raw ?? JSON.stringify({ scene: env.ip.status().scene, epoch: env.ip.status().epoch, rev: env.ip.status().rev, ...body }));
+    return call('POST', `${BASE}/action`, { body: buf, headers: { 'content-type': 'application/json', 'content-length': String(buf.length) }, ...rest });
+  };
+  return { ...env, routes, call, BASE, q, put, post };
+}
+
+test('image paste routes: one module namespace, only the asset is PIN-free, nothing is public', async () => {
+  const { routes } = await routeEnv();
+  assert.ok(routes.size >= 4);
+  for (const [key, r] of routes) {
+    assert.ok(r.p.startsWith('/api/xylem/image-paste'), key);
+    assert.ok(!r.p.startsWith('/api/v1'), 'never on the assistant API');
+    assert.equal(!!r.opts.raw, true, key + ' answers its own status codes');
+    assert.equal(!!r.opts.pinFree, r.p.startsWith('/api/xylem/image-paste/asset'), key);
+  }
+});
+
+test('image paste routes: panel routes serve only direct loopback and private LAN clients', async () => {
+  const e = await routeEnv();
+  const png = makePng();
+  const codes = {};
+  for (const [name, opts] of [
+    ['loopback', { addr: '127.0.0.1' }], ['loopback v6', { addr: '::1' }], ['mapped loopback', { addr: '::ffff:127.0.0.1' }],
+    ['private 192', { addr: '192.168.0.9' }], ['private 10', { addr: '10.1.2.3' }], ['mapped private', { addr: '::ffff:172.16.5.5' }],
+    ['tailnet', { addr: '100.64.1.2' }], ['public', { addr: '8.8.8.8' }], ['garbage', { addr: 'nope' }], ['none', { addr: null }],
+    ['proxied loopback', { addr: '127.0.0.1', headers: { 'x-forwarded-for': '1.1.1.1' } }],
+    ['tailscale serve', { addr: '127.0.0.1', headers: { 'tailscale-funnel-request': '?1' } }],
+  ]) codes[name] = (await e.call('GET', `${e.BASE}/state`, opts)).status;
+  assert.deepEqual(codes, {
+    loopback: 200, 'loopback v6': 200, 'mapped loopback': 200, 'private 192': 200, 'private 10': 200, 'mapped private': 200,
+    tailnet: 403, public: 403, garbage: 403, none: 403, 'proxied loopback': 403, 'tailscale serve': 403,
+  });
+  assert.equal((await e.put(png, { addr: '8.8.8.8' })).status, 403);
+  assert.equal((await e.put(png, { addr: '100.64.1.2' })).status, 403);
+  assert.equal((await e.post({ action: 'show' }, { addr: '8.8.8.8' })).status, 403);
+  assert.equal((await e.put(png, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403, 'cross-site fetch');
+  assert.equal((await e.put(png, { addr: '192.168.0.9' })).status, 200, 'a private LAN device (iPad) may upload');
+  const state = await e.call('GET', `${e.BASE}/state`);
+  assert.match(state.headers['cache-control'], /no-store/);
+});
+
+test('image paste routes: upload happy path answers the new state without any address or bytes', async () => {
+  const e = await routeEnv();
+  const r = await e.put(makePng({ w: 30, h: 20 }));
+  assert.equal(r.status, 200, r.body?.toString());
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.entry.state, 'shown');
+  assert.deepEqual([r.json.entry.w, r.json.entry.h], [30, 20]);
+  assert.ok(r.json.epoch && r.json.rev > 0, 'the panel gets the next revision');
+  assert.ok(!/asset|src|bytes"/.test(JSON.stringify(r.json)), 'no address in panel answers');
+  assert.equal(e.ip.runtimeLayer().visible, true);
+});
+
+test('image paste routes: wrong declared type, bad content, oversize and streaming without Content-Length', async () => {
+  const e = await routeEnv();
+  const png = makePng();
+  for (const type of ['image/svg+xml', 'image/gif', 'image/webp', 'text/plain', 'application/json', '']) {
+    const r = await e.put(png, { type });
+    assert.equal(r.status, 415, type); assert.match(r.json.error, /[가-힣]/);
+  }
+  assert.equal((await e.put(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), { type: 'image/png' })).status, 415);
+  assert.equal((await e.put(Buffer.concat([png, Buffer.from('x')]))).status, 400, 'corrupt');
+  assert.equal(e.ip.status().usage.count, 0, 'nothing stored by refused uploads');
+  // Content-Length too large: refused before reading anything
+  let pulled = 0;
+  const lazy = (n) => Readable.from((function* () { for (let i = 0; i < n; i++) { pulled++; yield Buffer.alloc(MiB, 1); } })(), { objectMode: false });
+  let r = await e.call('POST', `${e.BASE}/upload?${e.q()}`, { stream: lazy(40), headers: { 'content-type': 'image/png', 'content-length': String(40 * MiB) } });
+  assert.equal(r.status, 413); assert.equal(pulled, 0);
+  // no Content-Length (chunked): the stream is cut off at the cap
+  pulled = 0;
+  r = await e.call('POST', `${e.BASE}/upload?${e.q()}`, { stream: lazy(40), headers: { 'content-type': 'image/png' } });
+  assert.equal(r.status, 413); assert.match(r.json.error, /8MB/);
+  assert.ok(pulled <= 12, `stopped reading after ${pulled} MiB`);
+  // a lying small Content-Length does not let more through
+  pulled = 0;
+  r = await e.call('POST', `${e.BASE}/upload?${e.q()}`, { stream: lazy(40), headers: { 'content-type': 'image/png', 'content-length': '1000' } });
+  assert.equal(r.status, 413); assert.ok(pulled <= 12);
+  assert.equal((await e.put(makePng())).status, 200, 'the in-flight slot was released every time');
+});
+
+test('image paste routes: conflicts, no Program scene, unknown scene and busy', async () => {
+  const e = await routeEnv();
+  const png = makePng();
+  let r = await e.put(png, { over: { epoch: 'old' } });
+  assert.equal(r.status, 409); assert.equal(r.json.conflict, true); assert.equal(r.json.ok, false);
+  assert.equal((await e.put(png, { over: { scene: 'B' } })).status, 409);
+  assert.equal((await e.put(png, { over: { scene: 'Nope' } })).status, 404);
+  assert.equal((await e.put(png, { over: { scene: '' } })).status, 400);
+  assert.equal((await e.put(png, { over: { rev: 'abc' } })).status, 400);
+  // a cut while the body is still arriving
+  let release;
+  const gate = new Promise((ok) => { release = ok; });
+  const slow = Readable.from((async function* () { yield png.subarray(0, 30); await gate; yield png.subarray(30); })(), { objectMode: false });
+  const slowCall = e.call('POST', `${e.BASE}/upload?${e.q()}`, { stream: slow, headers: { 'content-type': 'image/png' } });
+  await new Promise((ok) => setTimeout(ok, 20));
+  assert.equal((await e.put(png)).status, 429, 'a second upload while one is in flight');
+  e.observer.cut('B');
+  release();
+  r = await slowCall;
+  assert.equal(r.status, 409, 'cut during the read');
+  assert.equal(e.ip.status().usage.count, 0);
+  e.observer.disconnect();
+  assert.equal((await e.put(png, { over: { scene: 'A' } })).status, 503);
+  assert.equal((await e.post({ action: 'show', scene: 'A' })).status, 503);
+});
+
+test('image paste routes: a stalled upload hits a deadline and an aborted one frees the slot', async () => {
+  const e = await routeEnv({ readDeadlineMs: 60 });
+  const png = makePng();
+  const stuck = new Readable({ read() {} });
+  stuck.push(png.subarray(0, 10));
+  const r = await e.call('POST', `${e.BASE}/upload?${e.q()}`, { stream: stuck, headers: { 'content-type': 'image/png' } });
+  assert.equal(r.status, 408); assert.match(r.json.error, /[가-힣]/);
+  const e2 = await routeEnv();
+  const aborted = new Readable({ read() {} });
+  aborted.push(png.subarray(0, 10));
+  const pending = e2.call('POST', `${e2.BASE}/upload?${e2.q()}`, { stream: aborted, headers: { 'content-type': 'image/png' } }).catch(() => ({ status: 0 }));
+  await new Promise((ok) => setTimeout(ok, 20));
+  aborted.destroy(new Error('aborted'));
+  await Promise.race([pending, new Promise((ok) => setTimeout(ok, 100))]);
+  assert.equal((await e2.put(png)).status, 200, 'the client went away: the single upload slot is free again');
+});
+
+test('image paste routes: show, hide, duration, geometry and clear need the current revision', async () => {
+  const e = await routeEnv();
+  await e.put(makePng());
+  assert.equal((await e.post({ action: 'duration', value: 15 })).json.entry.duration, 15);
+  assert.equal((await e.post({ action: 'geometry', value: { anchor: 'tl', size: 25 } })).json.entry.size, 25);
+  assert.equal((await e.post({ action: 'hide' })).json.entry.state, 'hidden');
+  assert.equal((await e.post({ action: 'show' })).json.entry.state, 'shown');
+  const stale = await e.post({ action: 'hide', rev: 1 });
+  assert.equal(stale.status, 409); assert.equal(stale.json.conflict, true);
+  assert.equal((await e.post({ action: 'explode' })).status, 400);
+  assert.equal((await e.post({ action: 'duration', value: 7 })).status, 400);
+  assert.equal((await e.post({}, { raw: '{nope' })).status, 400);
+  assert.equal((await e.post({}, { raw: JSON.stringify({ pad: 'x'.repeat(10000) }) })).status, 413);
+  const cleared = await e.post({ action: 'clear' });
+  assert.equal(cleared.status, 200); assert.equal(cleared.json.entry, null);
+  assert.equal(e.ip.status().usage.count, 0);
+});
+
+test('image paste routes: the picture file is only for a loopback Browser Source and only while visible on Program', async () => {
+  const e = await routeEnv();
+  const png = makePng({ w: 12, h: 9 });
+  await e.put(png);
+  const src = e.ip.runtimeLayer().opts.src;
+  const ok = await e.call('GET', src);
+  assert.equal(ok.status, 200);
+  assert.deepEqual([ok.headers['content-type'], ok.headers['x-content-type-options']], ['image/png', 'nosniff']);
+  assert.match(ok.headers['cache-control'], /no-store/);
+  assert.equal(String(ok.headers['content-length']), String(png.length));
+  assert.ok(ok.body.equals(png));
+  assert.equal((await e.call('GET', src, { addr: '192.168.0.9' })).status, 403, 'a LAN device never gets the file');
+  assert.equal((await e.call('GET', src, { addr: '100.64.1.2' })).status, 403);
+  assert.equal((await e.call('GET', src, { headers: { 'x-forwarded-host': 'x' } })).status, 403, 'proxy guard');
+  assert.equal((await e.call('GET', src, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await e.call('GET', src, { headers: { 'sec-fetch-site': 'same-origin' } })).status, 200);
+  assert.equal((await e.call('GET', `${e.BASE}/asset/${'0'.repeat(24)}`)).status, 404);
+  assert.equal((await e.call('GET', `${e.BASE}/asset/..%2Fstate`)).status, 404);
+  assert.equal((await e.call('GET', `${e.BASE}/asset/`)).status, 404);
+  await e.post({ action: 'hide' });
+  assert.equal((await e.call('GET', src)).status, 404, 'hidden');
+  await e.post({ action: 'show' });
+  e.observer.cut('B');
+  assert.equal((await e.call('GET', src)).status, 404, 'another scene is on air');
+  e.observer.cut('A');
+  assert.equal((await e.call('GET', src)).status, 200);
+  await e.put(makePng({ w: 3, h: 3 }));
+  assert.equal((await e.call('GET', src)).status, 404, 'replaced');
+  const next = e.ip.runtimeLayer().opts.src;
+  await e.post({ action: 'clear' });
+  assert.equal((await e.call('GET', next)).status, 404, 'cleared');
+  assert.deepEqual(e.obs.calls, [], 'the whole feature never touched OBS');
 });

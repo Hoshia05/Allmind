@@ -326,6 +326,39 @@
           "fitable": true
         }
       ]
+    },
+    {
+      "id": "image-paste",
+      "name": "이미지 띄우기",
+      "icon": "🖼️",
+      "panel": "image-paste.panel.js",
+      "layers": [
+        {
+          "type": "image-paste",
+          "name": "이미지 띄우기",
+          "icon": "🖼️",
+          "script": "image-paste.layer.js",
+          "defaultRect": {
+            "x": 480,
+            "y": 270,
+            "w": 960,
+            "h": 540,
+            "z": 80
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 96,
+            "h": 54
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": false,
+          "runtime": true
+        }
+      ]
     }
   ],
   "files": {
@@ -340,6 +373,8 @@
     "draw.html": "ab6cc20352af99a4724f8155e4ed277081bfbecb9e5073df24dc6d999b2886ce",
     "draw.layer.js": "9fc79d2c0674b59d6b6cc9988daf0d6f626e26172b8996d2c252db3db5d492a3",
     "draw.panel.js": "5be4e7470ccb40f878f97c54abc85c1c13ab1ddd09a8f496a45a7c542f9a0228",
+    "image-paste.layer.js": "eb85bb7d339b2a4359609645bd84a2819d12e727bed7383f4529df95f3b093d7",
+    "image-paste.panel.js": "4d3456b4dad648e495755b9efde9d8e3b3ae9487fee57372a68632aa356655fb",
     "index.html": "4d25a0d686b47dee0cf5996a3c7c9677ba5d6b6d925c731ef71a1efaf6aaa0d5",
     "layer-kit.js": "00378f960fd7245c10167a9039daa9106f90a726f49a2d764247d28362edde90",
     "layout.panel.js": "8ef48c662240dad8387156440c206600fddeab0e22cb29d5d60471969f69c783",

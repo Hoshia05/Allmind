@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { loadState, saveState } from './host.js';
+import { isDirectLoopback } from './image-paste.js';
 
 const ID_RE = /^[a-z0-9][a-z0-9:_-]{0,47}$/i;
 const FITS = ['contain', 'cover', 'stretch', 'native'];
@@ -120,7 +121,7 @@ export function cleanLayer(input, def = null, old = null) {
 }
 
 export function defaultLayoutFromManifest(manifest) {
-  const layers = [...layerDefs(manifest).values()].filter((d) => !d.multi).map(defaultLayer);
+  const layers = [...layerDefs(manifest).values()].filter((d) => !d.multi && !d.runtime).map(defaultLayer);
   return {
     schemaVersion: SCHEMA,
     canvas: { ...CANVAS },
@@ -139,7 +140,8 @@ export function reconcileLayout(doc, manifest) {
   const defs = layerDefs(manifest);
   for (const p of Object.values(out.profiles)) {
     const have = new Set(p.layers.map((l) => l.id));
-    for (const def of defs.values()) if (!def.multi && !have.has(def.type)) p.layers.push(defaultLayer(def));
+    p.layers = p.layers.filter((l) => !defs.get(l.type)?.runtime);
+    for (const def of defs.values()) if (!def.multi && !def.runtime && !have.has(def.type)) p.layers.push(defaultLayer(def));
   }
   return out;
 }
@@ -158,6 +160,7 @@ export function cleanLayout(input, manifest) {
       const layers = [];
       for (const item of p.layers) {
         if (!isObj(item)) continue;
+        if (defs.get(item.type)?.runtime) continue;
         let l;
         try { l = cleanLayer(item, defs.get(item.type) || null); } catch { continue; }
         if (seen.has(l.id)) continue;
@@ -446,6 +449,7 @@ export class OverlayHub {
     this._revSeq = 1;
     this._usedTextKeys = new Set();
 
+    this._ip = null; // ImagePaste: a runtime layer that is never part of a saved layout (setImagePaste)
     this.observer = observer || new ObsSceneObserver(obs);
     this.observer.on('program', () => this._onProgramChange());
     this.observer.on('rename', ({ oldSceneName, sceneName }) => this._onSceneRename(oldSceneName, sceneName));
@@ -783,7 +787,7 @@ export class OverlayHub {
         prof.layers[i] = { ...defaultLayer(def), id };
       }
     } else {
-      const next = [...defs.values()].filter((d) => !d.multi).map(defaultLayer);
+      const next = [...defs.values()].filter((d) => !d.multi && !d.runtime).map(defaultLayer);
       const textDef = defs.get('text');
       for (const cur of prof.layers) {
         if (cur.type === 'text-box' && textDef) {
@@ -972,7 +976,34 @@ export class OverlayHub {
     for (const [res, c] of this.clients) if (this._visibleTopics(c).has(name)) res.write(payload);
   }
 
+  // 이미지 띄우기: one runtime rectangle for the Program scene's picture, only on a live overlay of the stream PC itself that shows the
+  // Program layout (never a preview, a pinned profile preview, a LAN/proxied client or an ?only list that leaves it out)
+  setImagePaste(ip) {
+    this._ip?.off?.('change', this._ipListener);
+    this._ip = ip || null;
+    this._ipListener = () => this._pushImagePaste();
+    this._ip?.on?.('change', this._ipListener);
+  }
+  _runtimeLayers(c) {
+    if (!this._ip || c.preview || c.profile !== null || !c.loopback || !this._isV2Pack()) return [];
+    const def = layerDefs(this.pack.manifest()).get('image-paste');
+    if (!def?.runtime || (c.only && !c.only.has('image-paste'))) return [];
+    const layer = this._ip.runtimeLayer(def.defaultRect?.z ?? 80);
+    return layer ? [layer] : [];
+  }
+  _pushImagePaste() {
+    if (!this.clients.size) return;
+    const active = this.activeLayout();
+    for (const [res, c] of this.clients) {
+      if (c.profile !== null || JSON.stringify(this._runtimeLayers(c)) === c.sentRuntime) continue;
+      this._syncClient(res, c, active);
+    }
+  }
+
   _syncClient(res, c, layoutPayload) {
+    const extra = c.profile === null ? this._runtimeLayers(c) : [];
+    c.sentRuntime = JSON.stringify(extra);
+    if (extra.length) layoutPayload = { ...layoutPayload, layers: [...layoutPayload.layers, ...extra] };
     this._write(res, 'layout', layoutPayload);
     const { topics, layerIds } = this._wantedForClient(c, layoutPayload.layers);
     for (const l of layoutPayload.layers) {
@@ -1032,7 +1063,7 @@ export class OverlayHub {
   attach(req, res, url) {
     const preview = url?.searchParams.get('preview') === '1';
     const onlyIds = String(url?.searchParams.get('only') || '').split(',').map((s) => s.trim()).filter((s) => ID_RE.test(s));
-    const c = { preview, profile: null, only: onlyIds.length ? new Set(onlyIds) : null, sentTopics: new Set(), sentLayers: new Set() };
+    const c = { preview, profile: null, only: onlyIds.length ? new Set(onlyIds) : null, sentTopics: new Set(), sentLayers: new Set(), sentRuntime: '[]', loopback: isDirectLoopback(req) };
     this._attachClient(req, res, c, this.activeLayout());
   }
 

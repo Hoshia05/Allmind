@@ -7,7 +7,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -1061,5 +1064,389 @@ test('[v2 per-scene] Program cuts snap layout, preserve DOM identity & rotation,
     }
     await api('POST', '/api/xylem/overlay/reset', {});
     await ctx.close();
+  }
+});
+
+// =====================================================================================================================
+// 이미지 띄우기 (Xylem image paste) against the mock OBS stack: panel → server → the real /overlay Browser Source page.
+// Written before the feature existed (red first). Mock only: real OBS, a real clipboard on the stream PC and Safari are on the
+// Next Stream Checklist.
+// =====================================================================================================================
+const IP = '/api/xylem/image-paste';
+const ipErrors = [];
+const crc32 = (b) => zlib.crc32(b) >>> 0;
+function pngBytes({ w = 8, h = 8, noise = false, level = 6 } = {}) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const row = 1 + w * 3, raw = Buffer.alloc(row * h);
+  if (noise) crypto.randomFillSync(raw);
+  for (let y = 0; y < h; y++) raw[y * row] = 0;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0))]);
+}
+const obsCall = (type, data = {}) => spawnSync(process.execPath, ['tools/dev/obs.mjs', type, JSON.stringify(data)], { cwd: ROOT, encoding: 'utf8', timeout: 8000 }).stdout || '';
+const goScene = async (name) => {
+  assert.match(obsCall('SetCurrentProgramScene', { sceneName: name }), /ok/);
+  for (let i = 0; i < 40; i++) { if ((await ipState()).scene === name) return; await sleep(100); }
+  assert.fail(`Xylem never saw Program scene ${name}`);
+};
+const ipState = async () => (await api('GET', `${IP}/state`)).json;
+const layerInfo = (page) => page.evaluate(() => {
+  const el = document.querySelector('[data-layer-id="image-paste"]');
+  if (!el) return null;
+  const img = el.shadowRoot?.querySelector('img');
+  return { src: img?.getAttribute('src') || null, loaded: !!(img && img.complete && img.naturalWidth > 0), natural: img?.naturalWidth || 0, left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height };
+});
+const waitLayer = (page, loaded = true, timeout = 3000) => page.waitForFunction((want) => {
+  const el = document.querySelector('[data-layer-id="image-paste"]');
+  const img = el?.shadowRoot?.querySelector('img');
+  return want ? !!(img && img.complete && img.naturalWidth > 0) : !el;
+}, loaded, { timeout, polling: 25 });
+const assetStatus = async (src) => (await fetch(BASE + src)).status;
+const panelErrors = (page) => page.on('pageerror', (err) => ipErrors.push(`pageerror: ${err.message}`));
+async function openPanel(ctx) {
+  const page = await ctx.newPage();
+  panelErrors(page);
+  await page.goto(`${BASE}/xylem#image-paste`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-ip="root"]', { timeout: 8000 });
+  return page;
+}
+const pasteFile = (page, bytes, { target = 'body', type = 'image/png', name = 'shot.png' } = {}) => page.evaluate(({ b64, target, type, name }) => {
+  const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const dt = new DataTransfer();
+  dt.items.add(new File([data], name, { type }));
+  const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+  document.querySelector(target).dispatchEvent(ev);
+  return ev.defaultPrevented;
+}, { b64: bytes.toString('base64'), target, type, name });
+const stateChip = (page) => page.locator('[data-ip="state"]');
+const waitChip = (page, value, timeout = 5000) => page.waitForSelector(`[data-ip="state"][data-state="${value}"]`, { timeout });
+
+let ipCtx, ipPanel, ipOverlay, ipFirst;
+const obsSnapshot = () => ['GetInputList', 'GetSceneList', ...['Main', 'Just Chatting', 'BRB', 'Ending'].map((s) => `GetSceneItemList ${s}`)]
+  .map((q) => { const [type, ...rest] = q.split(' '); return `${q}: ${obsCall(type, rest.length ? { sceneName: rest.join(' ') } : {})}`; }).join('\n');
+let obsBefore;
+
+test('[image paste] Ctrl+V of a 1 MiB PNG shows on an already connected /overlay within one second', async () => {
+  await goScene('Main');
+  obsBefore = obsSnapshot();
+  ipCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
+  ipOverlay = await ipCtx.newPage();
+  panelErrors(ipOverlay);
+  await ipOverlay.goto(`${BASE}/overlay`, { waitUntil: 'domcontentloaded' });
+  await ipOverlay.waitForSelector('#stage');
+  ipPanel = await openPanel(ipCtx);
+  await waitChip(ipPanel, 'empty');
+  assert.match(await ipPanel.locator('[data-ip="scene"]').innerText(), /Main/);
+  assert.match(await ipPanel.locator('[data-ip="surface"]').innerText(), /Ctrl\+V|⌘V/);
+  assert.equal(await layerInfo(ipOverlay), null, 'nothing before the paste');
+
+  const big = pngBytes({ w: 600, h: 600, noise: true, level: 0 });
+  assert.ok(big.length >= 1024 * 1024, `fixture is ${big.length} bytes`);
+  await ipPanel.bringToFront();
+  await ipPanel.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })]);
+  }, big.toString('base64'));
+  const responded = ipPanel.waitForResponse((r) => r.url().includes(`${IP}/upload`) && r.request().method() === 'POST', { timeout: 10000 });
+  await ipPanel.keyboard.press('Control+V'); // the real keyboard path: a native paste event with a clipboard file
+  const resp = await responded;
+  assert.equal(resp.status(), 200);
+  const t0 = Date.now();
+  await waitLayer(ipOverlay, true, 1000);
+  const ms = Date.now() - t0;
+  console.log(`[image paste] upload answered → picture on /overlay after ${ms} ms`);
+  assert.ok(ms < 1000);
+  const info = await layerInfo(ipOverlay);
+  assert.equal(info.natural, 600);
+  assert.deepEqual([info.left, info.top, info.width, info.height], ['480px', '270px', '960px', '540px'], 'centered 50% x 50% box');
+  await waitChip(ipPanel, 'shown');
+  ipFirst = info.src;
+  assert.match(ipFirst, /^\/api\/xylem\/image-paste\/asset\/[0-9a-f]{24,}$/);
+  assert.equal(await assetStatus(ipFirst), 200);
+});
+
+test('[image paste] a paste event with a file is handled; plain text, editable fields and URL-only clipboards are not', async () => {
+  const rev = async () => (await ipState()).rev;
+  const before = await rev();
+  await ipPanel.evaluate(() => { document.querySelector('[data-ip="msg"]').textContent = ''; }); // the confirmation of the earlier upload
+  // text paste stays the browser's own
+  const prevented = await ipPanel.evaluate(() => {
+    const dt = new DataTransfer(); dt.setData('text/plain', 'hello 안녕');
+    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  assert.equal(prevented, false);
+  assert.equal(await ipPanel.locator('[data-ip="msg"]').innerText(), '', 'no message for a text paste');
+  // an image pasted while an input has focus belongs to that input
+  assert.equal(await pasteFile(ipPanel, pngBytes(), { target: '[data-ip="x"]' }), false);
+  await sleep(300);
+  assert.equal(await rev(), before, 'nothing uploaded');
+  // URL-only / HTML clipboards: Korean guidance, no upload
+  for (const fill of [(dt) => dt.setData('text/uri-list', 'https://example.com/a.png'), (dt) => dt.setData('text/html', '<img src="https://example.com/a.png">'), (dt) => dt.setData('text/plain', 'https://example.com/a.png')]) {
+    await ipPanel.evaluate((src) => {
+      document.querySelector('[data-ip="msg"]').textContent = '';
+      const dt = new DataTransfer(); new Function('dt', `(${src})(dt)`)(dt);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, fill.toString());
+    assert.match(await ipPanel.locator('[data-ip="msg"]').innerText(), /이미지를 직접 복사|이미지 선택/);
+  }
+  assert.equal(await rev(), before);
+  // the file picker is the supported path on plain HTTP; its input only takes PNG and JPEG
+  assert.match(await ipPanel.locator('input[data-ip="file"]').getAttribute('accept'), /image\/png/);
+  assert.equal(await ipPanel.getByRole('button', { name: /이미지 선택/ }).count(), 1);
+});
+
+test('[image paste] drop and the file picker upload through the same path; the replaced picture is gone', async () => {
+  const first = (await layerInfo(ipOverlay)).src;
+  const dropped = await ipPanel.evaluate(async (b64) => {
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer(); dt.items.add(new File([data], 'drop.png', { type: 'image/png' }));
+    const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true });
+    document.querySelector('[data-ip="surface"]').dispatchEvent(ev);
+    return ev.defaultPrevented;
+  }, pngBytes({ w: 40, h: 20 }).toString('base64'));
+  assert.equal(dropped, true);
+  await ipOverlay.waitForFunction((old) => {
+    const img = document.querySelector('[data-layer-id="image-paste"]')?.shadowRoot?.querySelector('img');
+    return img && img.getAttribute('src') !== old && img.complete && img.naturalWidth === 40;
+  }, first, { timeout: 2000, polling: 25 });
+  const second = (await layerInfo(ipOverlay)).src;
+  assert.equal(await assetStatus(first), 404, 'the replaced picture is unavailable');
+  assert.equal(await assetStatus(second), 200);
+  await ipPanel.setInputFiles('input[data-ip="file"]', { name: 'pick.png', mimeType: 'image/png', buffer: pngBytes({ w: 30, h: 30 }) });
+  await ipOverlay.waitForFunction((old) => {
+    const img = document.querySelector('[data-layer-id="image-paste"]')?.shadowRoot?.querySelector('img');
+    return img && img.getAttribute('src') !== old && img.complete && img.naturalWidth === 30;
+  }, second, { timeout: 2000, polling: 25 });
+  const third = (await layerInfo(ipOverlay)).src;
+  assert.equal(await assetStatus(second), 404);
+  // refused files say why, in Korean, and leave the picture alone
+  await ipPanel.setInputFiles('input[data-ip="file"]', { name: 'x.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') });
+  await ipPanel.waitForFunction(() => /PNG|JPEG|SVG/.test(document.querySelector('[data-ip="msg"]')?.textContent || ''), null, { timeout: 3000 });
+  assert.equal((await layerInfo(ipOverlay)).src, third);
+  await waitChip(ipPanel, 'shown');
+  ipFirst = third;
+});
+
+test('[image paste] hide keeps, show restores, clear frees; geometry presets and numbers move the picture', async () => {
+  const src = (await layerInfo(ipOverlay)).src;
+  await ipPanel.locator('[data-ip="hide"]').click();
+  await waitLayer(ipOverlay, false, 1500);
+  await waitChip(ipPanel, 'hidden');
+  assert.equal(await assetStatus(src), 404, 'hidden pictures are not served');
+  await ipPanel.locator('[data-ip="show"]').click();
+  await waitLayer(ipOverlay, true, 1500);
+  await waitChip(ipPanel, 'shown');
+  await ipPanel.locator('[data-ip="anchor"][data-anchor="tl"]').click();
+  await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.left === '0px', null, { timeout: 1500 });
+  await ipPanel.locator('[data-ip="size"]').fill('25');
+  await ipPanel.locator('[data-ip="size"]').press('Enter');
+  await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.width === '480px', null, { timeout: 1500 });
+  await ipPanel.locator('[data-ip="x"]').fill('5000');
+  await ipPanel.locator('[data-ip="x"]').press('Enter');
+  await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.left === '1440px', null, { timeout: 1500 });
+  const info = await layerInfo(ipOverlay);
+  assert.deepEqual([info.left, info.top, info.width, info.height], ['1440px', '0px', '480px', '270px'], 'clamped inside the canvas');
+  assert.equal(info.src, src, 'geometry never reloads the picture');
+  assert.equal(await ipPanel.locator('[data-ip="show"]').getAttribute('aria-label') !== null, true, 'accessible names');
+  assert.ok(await ipPanel.locator('label', { hasText: /크기/ }).count() >= 1);
+  await ipPanel.locator('[data-ip="clear"]').click();
+  await waitLayer(ipOverlay, false, 1500);
+  await waitChip(ipPanel, 'empty');
+  assert.equal(await assetStatus(src), 404, 'a cleared picture is unavailable');
+  assert.equal((await ipState()).usage.count, 0);
+});
+
+test('[image paste] each Program scene has its own slot, even though the scenes share one layout profile', async () => {
+  await ipPanel.setInputFiles('input[data-ip="file"]', { name: 'main.png', mimeType: 'image/png', buffer: pngBytes({ w: 50, h: 10 }) });
+  await waitLayer(ipOverlay, true, 2000);
+  const mainSrc = (await layerInfo(ipOverlay)).src;
+  await goScene('BRB');
+  await waitLayer(ipOverlay, false, 1500);
+  await ipPanel.waitForFunction(() => /BRB/.test(document.querySelector('[data-ip="scene"]')?.textContent || ''), null, { timeout: 5000 });
+  await waitChip(ipPanel, 'empty');
+  assert.equal(await assetStatus(mainSrc), 404, 'Main\'s file is not served while BRB is on air');
+  await ipPanel.setInputFiles('input[data-ip="file"]', { name: 'brb.png', mimeType: 'image/png', buffer: pngBytes({ w: 20, h: 50 }) });
+  await waitLayer(ipOverlay, true, 2000);
+  const brb = await layerInfo(ipOverlay);
+  assert.equal(brb.natural, 20); assert.notEqual(brb.src, mainSrc);
+  await goScene('Main');
+  await ipOverlay.waitForFunction((src) => document.querySelector('[data-layer-id="image-paste"]')?.shadowRoot?.querySelector('img')?.getAttribute('src') === src, mainSrc, { timeout: 2000, polling: 25 });
+  assert.equal(await assetStatus(brb.src), 404);
+  assert.equal(await assetStatus(mainSrc), 200, 'Main\'s unexpired picture returns when revisited');
+  assert.equal((await ipState()).usage.count, 2);
+  await goScene('Just Chatting');
+  await waitLayer(ipOverlay, false, 1500);
+});
+
+test('[image paste] a timed picture hides itself on the server deadline', async () => {
+  await goScene('Main');
+  await ipOverlay.waitForSelector('[data-layer-id="image-paste"]', { timeout: 2000 });
+  await ipPanel.waitForFunction(() => /Main/.test(document.querySelector('[data-ip="scene"]')?.textContent || ''), null, { timeout: 5000 });
+  await ipPanel.locator('[data-ip="duration"]').selectOption('5');
+  await sleep(300);
+  const t0 = Date.now();
+  await ipPanel.locator('[data-ip="show"]').click(); // a fresh 5 s from now
+  await waitLayer(ipOverlay, true, 1500);
+  await waitLayer(ipOverlay, false, 7000);
+  const ms = Date.now() - t0;
+  assert.ok(ms >= 4000 && ms < 7500, `expired after ${ms} ms`);
+  await waitChip(ipPanel, 'expired', 4000);
+  await ipPanel.locator('[data-ip="duration"]').selectOption('0');
+  await ipPanel.locator('[data-ip="show"]').click();
+  await waitLayer(ipOverlay, true, 1500);
+});
+
+test('[image paste] stale writes, wrong scene and bad files are refused by the server and leave the picture alone', async () => {
+  const s = await ipState();
+  const q = (over = {}) => new URLSearchParams({ scene: s.scene, epoch: s.epoch, rev: String(s.rev), ...over }).toString();
+  const up = async (query, body, type = 'image/png') => { const r = await fetch(`${BASE}${IP}/upload?${query}`, { method: 'POST', headers: { 'content-type': type }, body }); return { status: r.status, json: await r.json() }; };
+  const png = pngBytes();
+  let r = await up(q({ rev: '1' }), png);
+  assert.equal(r.status, 409); assert.equal(r.json.conflict, true); assert.match(r.json.error, /[가-힣]/);
+  assert.equal((await up(q({ scene: 'Ending' }), png)).status, 409);
+  assert.equal((await up(q({ scene: 'No Such Scene' }), png)).status, 404);
+  assert.equal((await up(q({ epoch: 'old' }), png)).status, 409);
+  assert.equal((await up(q(), png, 'image/svg+xml')).status, 415);
+  assert.equal((await up(q(), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).status, 415);
+  assert.equal((await up(q(), Buffer.concat([png, Buffer.from('x')]))).status, 400);
+  assert.equal((await up(q(), Buffer.alloc(8 * 1024 * 1024 + 10, 1))).status, 413);
+  const act = async (body) => { const r = await fetch(`${BASE}${IP}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scene: s.scene, epoch: s.epoch, rev: s.rev, ...body }) }); return { status: r.status, json: await r.json() }; };
+  assert.equal((await act({ action: 'hide', rev: 1 })).status, 409);
+  assert.equal((await act({ action: 'nope' })).status, 400);
+  assert.equal((await ipState()).entry.state, 'shown');
+  assert.equal((await ipState()).rev, s.rev, 'refused writes changed nothing');
+});
+
+test('[image paste] never on ?only, ?demo, ?preview or the pinned profile preview', async () => {
+  const shown = (await layerInfo(ipOverlay)).src;
+  assert.ok(shown);
+  for (const q of ['?only=text', '?demo=1', '?preview=1']) {
+    const p = await ipCtx.newPage();
+    panelErrors(p);
+    await p.goto(`${BASE}/overlay${q}`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('#stage');
+    await sleep(800);
+    assert.equal(await p.locator('[data-layer-id="image-paste"]').count(), 0, q);
+    await p.close();
+  }
+  const only = await ipCtx.newPage();
+  await only.goto(`${BASE}/overlay?only=image-paste`, { waitUntil: 'domcontentloaded' });
+  await waitLayer(only, true, 2000);
+  await only.close();
+  const saved = await api('GET', '/api/xylem/overlay/layout');
+  const savedText = JSON.stringify(saved.json), at = savedText.indexOf('image-paste');
+  assert.ok(at < 0, `the editable layout and its defaults never list it: …${savedText.slice(Math.max(0, at - 160), at + 80)}…`);
+});
+
+test('[image paste] the feature adds no OBS sources or scene items', async () => {
+  assert.equal(obsSnapshot(), obsBefore);
+  assert.doesNotMatch(obsBefore, /image-paste|이미지/i);
+});
+
+test('[image paste] the public poker port serves none of it', async () => {
+  const shown = (await layerInfo(ipOverlay)).src;
+  const get = (port, p) => new Promise((resolve) => {
+    http.get({ host: '127.0.0.1', port, path: p, agent: false }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }).on('error', () => resolve(0));
+  });
+  await api('POST', '/api/poker/public-url', { url: 'https://poker.example.com' });
+  const started = await api('POST', '/api/poker/start', {});
+  try {
+    assert.equal(started.status, 200);
+    assert.notEqual(await get(8788, '/'), 0, 'the public listener is up for this check');
+    for (const p of [`${IP}/state`, shown, `${IP}/upload`, `${IP}/action`]) assert.equal(await get(8788, p), 404, p);
+  } finally {
+    await api('POST', '/api/poker/stop', {});
+  }
+});
+
+test('[image paste] cleanup of the browser pages', async () => {
+  await api('POST', `${IP}/action`, { ...(await ipState().then((s) => ({ scene: s.scene, epoch: s.epoch, rev: s.rev }))), action: 'clear' });
+  await goScene('Main');
+  assert.deepEqual(ipErrors, []);
+  await ipCtx.close();
+});
+
+test('[image paste] LAN device boundaries: PIN, Origin, Host, private network, no picture file, no layer on its overlay stream', async (t) => {
+  const { classify } = await import('../../src/netmode.js');
+  const lanIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal && classify(i.address) === 'private')?.address;
+  if (!lanIp) return t.skip('no private IPv4 address on this PC to act as a LAN device');
+  const env = { ...process.env, ALLMIND_SELF_LOOPBACK_ONLY: '1' }; // this PC's own LAN address acts as another device
+  assert.equal(spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit', env }).status, 0);
+  startedMock = true;
+  const req = (method, p, { host = lanIp, headers = {}, body } = {}) => new Promise((resolve) => {
+    const data = body === undefined ? null : (Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body)));
+    const r = http.request({ host, port: 8080, method, path: p, agent: false, headers: { ...(data ? { 'content-length': data.length } : {}), ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, json, text, headers: res.headers }); });
+    });
+    r.on('error', (e) => resolve({ status: 0, error: e.code }));
+    r.setTimeout(8000, () => r.destroy());
+    if (data) r.write(data);
+    r.end();
+  });
+  for (let i = 0; i < 40 && (await req('GET', '/api/ping', { host: '127.0.0.1' })).status !== 200; i++) await sleep(250);
+  // obs scene state needs a moment after a restart
+  for (let i = 0; i < 40 && !(await req('GET', `${IP}/state`, { host: '127.0.0.1' })).json?.canUse; i++) await sleep(250);
+  const local = await req('GET', `${IP}/state`, { host: '127.0.0.1' });
+  assert.equal(local.json.canUse, true);
+  const png = pngBytes({ w: 12, h: 12 });
+  const put = (host, extra = {}, query = {}) => req('POST', `${IP}/upload?${new URLSearchParams({ scene: local.json.scene, epoch: local.json.epoch, rev: String(local.json.rev), ...query })}`, { host, body: png, headers: { 'content-type': 'image/png', ...extra } });
+  // a loopback upload (the stream PC itself) puts a picture on air
+  const first = await put('127.0.0.1');
+  assert.equal(first.status, 200, first.text);
+  assert.equal((await req('POST', '/api/launcher/access-save', { host: '127.0.0.1', headers: { 'content-type': 'application/json' }, body: { enabled: true, pin: '4321' } })).status, 200);
+  try {
+    // no PIN yet: every panel route is refused for the LAN device
+    assert.equal((await req('GET', `${IP}/state`)).status, 401);
+    assert.equal((await put(lanIp, { origin: `http://${lanIp}:8080` })).status, 401);
+    assert.equal((await req('POST', `${IP}/action`, { headers: { 'content-type': 'application/json', origin: `http://${lanIp}:8080` }, body: { action: 'hide' } })).status, 401);
+    // foreign Origin or Host never reaches the module, PIN or not
+    assert.equal((await put(lanIp, { origin: 'https://evil.example' })).status, 403);
+    assert.equal((await req('GET', `${IP}/state`, { headers: { host: 'evil.example' } })).status, 403);
+    // pair, then the iPad path works: private LAN + PIN cookie + same-origin
+    const paired = await req('POST', '/api/access/pair', { headers: { 'content-type': 'application/json', origin: `http://${lanIp}:8080` }, body: { pin: '4321' } });
+    assert.equal(paired.status, 200);
+    const cookie = String(paired.headers['set-cookie']?.[0] || '').split(';')[0];
+    assert.ok(cookie);
+    const st = await req('GET', `${IP}/state`, { headers: { cookie } });
+    assert.equal(st.status, 200);
+    const lanUp = await req('POST', `${IP}/upload?${new URLSearchParams({ scene: st.json.scene, epoch: st.json.epoch, rev: String(st.json.rev) })}`, { body: pngBytes({ w: 16, h: 16 }), headers: { cookie, 'content-type': 'image/png', origin: `http://${lanIp}:8080` } });
+    assert.equal(lanUp.status, 200, lanUp.text);
+    // the picture file itself is only for the loopback Browser Source, never for a LAN device (even paired)
+    const ownSrc = await new Promise((resolve) => {
+      const r = http.get({ host: '127.0.0.1', port: 8080, path: '/api/xylem/overlay/events', agent: false }, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; const m = /"id":"image-paste"[^}]*"opts":\{"src":"([^"]+)"/.exec(buf); if (m) { res.destroy(); resolve(m[1]); } });
+      });
+      r.on('error', () => resolve(null));
+      setTimeout(() => { r.destroy(); resolve(null); }, 4000);
+    });
+    assert.ok(ownSrc, 'the loopback overlay stream carries the picture layer');
+    assert.equal((await req('GET', ownSrc, { headers: { cookie } })).status, 403, 'LAN device with a PIN cookie');
+    assert.equal((await req('GET', ownSrc)).status, 403, 'LAN device without a PIN');
+    assert.equal((await req('GET', ownSrc, { host: '127.0.0.1' })).status, 200, 'the stream PC itself');
+    // a LAN device's own overlay stream (pin-free) never gets the layer
+    const lanStream = await new Promise((resolve) => {
+      let buf = '';
+      const r = http.get({ host: lanIp, port: 8080, path: '/api/xylem/overlay/events', agent: false }, (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; if (buf.includes('event: layout')) setTimeout(() => { res.destroy(); resolve(buf); }, 400); });
+      });
+      r.on('error', () => resolve(buf));
+      setTimeout(() => { r.destroy(); resolve(buf); }, 4000);
+    });
+    assert.match(lanStream, /event: layout/);
+    assert.ok(!lanStream.includes('image-paste'), 'no runtime layer on a non-loopback stream');
+  } finally {
+    await req('POST', '/api/launcher/access-save', { host: '127.0.0.1', headers: { 'content-type': 'application/json' }, body: { enabled: false } });
   }
 });

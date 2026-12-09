@@ -16,6 +16,7 @@ import { OverlayHub } from './overlay.js';
 import { Decor, registerDecorRoutes } from './decor.js';
 import { ChristmasTree, registerChristmasTreeRoutes } from './christmas-tree.js';
 import { Poker } from './poker.js';
+import { ImagePaste, registerImagePasteRoutes } from './image-paste.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
@@ -107,6 +108,10 @@ export function register(ctx) {
   const poker = new Poker({ chat, pack: xylem, chatSender, tts, soundboard: ctx.services.soundboard, publicPage: ctx.publicPage, log: (m) => ctx.log(m) }); // 포커: chat vs Stan; the team page is on the separate public listener
   overlay.registerTopic('poker', poker.ch);
   registerChristmasTreeRoutes(ctx, christmasTree);
+  // 이미지 띄우기: one pasted picture per OBS Program scene, shown as a runtime layer of the unified overlay (RAM only, never calls OBS)
+  const imagePaste = new ImagePaste({ observer: overlay.observer, obs: ctx.services.obs });
+  overlay.setImagePaste(imagePaste);
+  registerImagePasteRoutes(ctx, imagePaste);
   ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
   ctx.events.on('live-chat', (lines) => christmasTree.handleChat(lines));
   ctx.events.on('stream', (active) => { if (active) draw.streamStarted(); }); // "지난 당첨자 제외 (이번 방송)" counts from here
