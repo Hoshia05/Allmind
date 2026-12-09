@@ -125,7 +125,21 @@ before(async () => {
   packPort = packServer.address().port;
   packServer.manifestFor = manifestFor;
 
-  port = await freePort();
+  // The free port is reserved then released before the child binds it, so another process may grab it in between.
+  // Retry with a fresh port when the child dies on start-up (it exits 1 on EADDRINUSE) or never answers /api/ping as Allmind itself.
+  const attempts = 5;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    port = await freePort();
+    serverLog = '';
+    if (await startServer(music, sounds)) return;
+    await stopServer();
+    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (last port :${port})
+${serverLog}`);
+  }
+});
+
+// true once the child we spawned answers /api/ping; false if it exited first (port taken) or never came up
+async function startServer(music, sounds) {
   const config = {
     obs: { password: 'x', url: 'ws://127.0.0.1:1', path: '' },
     bgm: { folder: music }, soundboard: { folder: sounds },
@@ -145,15 +159,14 @@ before(async () => {
   server.stdout.on('data', (d) => { serverLog += d; });
   server.stderr.on('data', (d) => { serverLog += d; });
   for (let i = 0; i < 80; i++) {
-    try { if ((await get('/api/ping')).status === 200) return; } catch {}
+    if (server.exitCode !== null || server.signalCode !== null) return false; // a ping answered now could come from whoever took the port
+    try { const r = await get('/api/ping'); if (r.status === 200 && r.json?.app === 'allmind' && server.exitCode === null) return true; } catch {}
     await sleep(250);
   }
-  throw new Error(`Allmind did not start on :${port}\n${serverLog}`);
-});
+  return false;
+}
 
-after(async () => {
-  for (const req of openStreams) req.destroy();
-  openStreams.clear();
+async function stopServer() {
   if (server && server.exitCode === null && server.signalCode === null) {
     const exited = once(server, 'exit');
     server.kill();
@@ -161,6 +174,12 @@ after(async () => {
     await exited;
     clearTimeout(hard);
   }
+}
+
+after(async () => {
+  for (const req of openStreams) req.destroy();
+  openStreams.clear();
+  await stopServer();
   if (packServer) {
     packServer.closeAllConnections?.();
     await new Promise((r) => packServer.close(r));
@@ -237,14 +256,11 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   const overlaySeen = reloads(overlay).length;
   const bad = await post('/api/xylem/apply');
   assert.notEqual(bad.status, 200, bad.text);
-  const probe = openSse('/api/xylem/events'); // a round-trip through the server after the refusal: a late reload would have been written before its hello
-  await probe.wait((e) => e.event === 'hello');
-  probe.close();
   assert.equal((await get('/api/xylem/state')).json.pack.version, NEW_VERSION);
   assert.equal((await servedManifest()).version, NEW_VERSION);
   assert.equal((await get('/xylem/roulette.html')).text, NEW_OVERLAY);
-  assert.equal(reloads(page).length, pageSeen);
-  assert.equal(reloads(overlay).length, overlaySeen);
+  // No reload assertion here: events travel on other TCP sockets, so "nothing arrived yet" proves nothing. It is checked in step 8,
+  // after the rollback's reload, which is ordered behind any stray reload on the same stream.
   assert.equal(fs.existsSync(path.join(tmp, 'data', 'xylem-pack', BROKEN_VERSION)), false);
   assert.equal(fs.existsSync(path.join(tmp, 'data', 'xylem-pack', `.${BROKEN_VERSION}.tmp`)), false);
 
@@ -253,6 +269,12 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal(rolled.status, 200, rolled.text);
   assert.equal((await page.wait((e) => e.event === 'reload' && e.data.version === builtin.version)).data.version, builtin.version);
   assert.equal((await overlay.wait((e) => e.event === 'reload' && e.data.version === builtin.version)).data.version, builtin.version);
+  // order-independent refusal check: each stream is ordered, so the refused pack's reload (if any) would sit before the rollback's
+  for (const [name, c, seen] of [['page', page, pageSeen], ['overlay', overlay, overlaySeen]]) {
+    const vs = reloads(c).map((e) => e.data.version);
+    assert.equal(vs.length, seen + 1, `${name}: exactly one reload (the rollback) after the refused pack, got ${JSON.stringify(vs)}`);
+    assert.equal(vs.includes(BROKEN_VERSION), false, `${name}: refused pack must not trigger a reload`);
+  }
   const m2 = await servedManifest();
   assert.equal(m2.version, builtin.version);
   assert.deepEqual(m2.files, builtin.files);
