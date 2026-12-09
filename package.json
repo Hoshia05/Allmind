@@ -13,7 +13,7 @@
     "mock": "node tools/mock-obs.js"
   },
   "devDependencies": {
-    "@elgato/cli": "^1.7.4",
+    "@elgato/cli": "^1.10.6",
     "esbuild": "^0.28.2",
     "postject": "^1.0.0-alpha.6",
     "resedit": "^3.1.0"
