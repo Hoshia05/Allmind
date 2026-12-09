@@ -93,7 +93,8 @@ export function mount(el, x) {
   const entrants = el.querySelector('#dwEnts').closest('section');
   const overview = el.querySelector('.grid2');
   const overlaySetup = overview.querySelectorAll(':scope > section')[1];
-  overview.after(entrants, overlaySetup);
+  const winners = el.querySelector('#dwWinBox');
+  overview.after(entrants, winners, overlaySetup);
 
   const $ = (id) => el.querySelector('#' + id);
   const fmtLeft = (sec) => { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };

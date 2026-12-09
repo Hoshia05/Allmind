@@ -35,40 +35,45 @@ test('phone navigation announces selection, keeps focus during refresh, and foll
 
 test('isolated draw and poker reflow captures', async () => {
   const fs = await import('node:fs/promises');
-  const { execFileSync } = await import('node:child_process');
   const browser = await chromium.launch();
   const draw = { phase:'ready', now:Date.now(), settings:{style:'sortie',mode:'keyword',keyword:'!참여',recentMin:10,entrySec:60,winners:1,chatSec:30,skipPast:'none',tts:{on:false,announce:false,volume:50,maxLen:60,voice:''}}, tts:{real:true}, entrants:[{uid:'1',nick:'시청자 하나'}], count:1,eligible:1,winnerList:[],chatLines:[],rejected:{subs:0,past:0,staff:0},past:[],pastCount:0 };
   const state = {ok:true,allmind:'test',pack:{version:'1',rollback:[],modules:[{id:'draw',name:'추첨',panel:'draw.panel.js'},{id:'poker',name:'포커',panel:'poker.panel.js'}]},overlays:{draw:1,poker:1},draw};
-  const poker = { settings:{betting:'fixed',maxRaises:4,stack:100,sb:1,bb:2,voteSec:20,hands:10,fallback:'passive',endMode:'either',reward:'none',rewardText:'',rewardSound:'',felt:'burgundy',sound:{on:false,volume:35}},view:{phase:'playing',handNo:1,hands:10,street:'flop',me:['As','Kh'],board:['2c','3d','4s'],pot:10,stacks:{stan:90,team:90},bets:{},legal:{actions:['check','fold']}},presets:{}};
+  const poker = { settings:{betting:'fixed',maxRaises:4,stack:100,sb:1,bb:2,voteSec:20,hands:10,fallback:'passive',endMode:'either',reward:'none',rewardText:'',rewardSound:'',felt:'burgundy',sound:{on:false,volume:35}},view:{phase:'playing',handNo:1,hands:10,street:'flop',me:['As','Kh'],board:['2c','3d','4s'],pot:10,stacks:{stan:90,team:90},bets:{},legal:{actions:['check','call','raise2x','raisepot','allin','fold']}},presets:{}};
   try {
-    for (const id of ['draw','poker']) for (const width of [320,390,768,1024,1280]) {
+    for (const id of ['poker','draw']) for (const width of [320,390,768,1024,1280]) {
       const page = await browser.newPage({viewport:{width,height:900},hasTouch:true});
       const calls = [];
+      await page.addInitScript(() => { const streams=[]; window.EventSource=class { constructor(url){this.url=url;this.listeners={};streams.push(this)} addEventListener(type,fn){this.listeners[type]=fn} close(){} }; window.__emit=(url,type,data)=>streams.filter(s=>s.url===url).forEach(s=>s.listeners[type]?.({data:JSON.stringify(data)})); });
       await page.route('**/*',async route => {
         const p = new URL(route.request().url()).pathname;
-        if(p==='/embed') return route.fulfill({contentType:'text/html',body:'<iframe style="width:600px;height:850px;border:0" src="/xylem/index.html?embed=1#'+id+'"></iframe>'});
+        if(p==='/embed') return route.fulfill({contentType:'text/html',body:'<iframe style="width:320px;height:850px;border:0" src="/xylem/index.html?embed=1#'+id+'"></iframe>'});
         if(p==='/api/xylem/state') return route.fulfill({json:state});
         if(p==='/api/poker/stan') return route.fulfill({json:{ok:true,poker}});
         if(p.endsWith('events')) return route.fulfill({contentType:'text/event-stream',body:''});
         if(p==='/api/draw/voices') return route.fulfill({json:{ok:true,real:false}});
         if(p.startsWith('/api/') && route.request().method()==='POST') { calls.push(p); return route.fulfill({json:{ok:true}}); }
-        if(p.startsWith('/xylem/')) { try { return route.fulfill({contentType:p.endsWith('.css')?'text/css':p.endsWith('.js')?'text/javascript':'text/html',body:process.env.XYLEM_BASELINE ? execFileSync('git', ['show', '12ec7ef30c861db07f893657f709fe21719c5986:public'+p]) : await fs.readFile('public'+p)}); } catch {} }
+        if(p.startsWith('/xylem/')) { try { return route.fulfill({contentType:p.endsWith('.css')?'text/css':p.endsWith('.js')?'text/javascript':'text/html',body:await fs.readFile((process.env.XYLEM_BASELINE_DIR || 'public')+p)}); } catch {} }
         return route.fulfill({status:404,body:''});
       });
       await page.goto(`http://test.local/xylem/index.html#${id}`);
       await page.waitForSelector(id==='draw'?'#dwCtl button':'#pkTable .pk-card');
-      if (!process.env.XYLEM_BASELINE && id === 'poker') {
+      if (!process.env.XYLEM_BASELINE_DIR && id === 'poker') {
         assert.equal(await page.locator('#pkLinkRow').isVisible(), false);
+        assert.ok(await page.locator('.pk-act-bar').evaluate(e=>[...e.children].every(b=>b.getBoundingClientRect().right <= e.getBoundingClientRect().right + 1 && b.scrollWidth <= b.clientWidth + 1)), 'poker actions overflow');
+        const button=page.locator('#pkTable [data-act=check]'); await button.focus();
+        await page.evaluate(view=>window.__emit('/api/poker/stan-events','state',view), {...poker.view,vote:{endsAt:Date.now()+30000,options:['call'],counts:{call:3},total:3}});
+        assert.equal(await page.locator('#pkTable [data-act=check]').evaluate(e=>e===document.activeElement),true, 'poker action lost focus on voting update');
         assert.ok(await page.locator('#pkTable').evaluate(el => !!(el.compareDocumentPosition(document.querySelector('#pkUrl')) & Node.DOCUMENT_POSITION_FOLLOWING)));
         assert.ok(await page.locator('#pkStart').evaluate(el => el.getBoundingClientRect().height >= 44));
         await page.locator('#pkUrl').fill('https://example.test');
         await page.setViewportSize({width: width + 1, height:900});
         assert.equal(await page.locator('#pkUrl').inputValue(), 'https://example.test');
-      } else if (!process.env.XYLEM_BASELINE) {
+      } else if (!process.env.XYLEM_BASELINE_DIR) {
+        assert.ok(await page.locator('#dwWinBox').evaluate(el => !!(el.compareDocumentPosition(document.querySelector('#dwUrl')) & Node.DOCUMENT_POSITION_FOLLOWING)), 'winners after setup');
         assert.ok(await page.locator('#dwEnts').evaluate(el => !!(el.compareDocumentPosition(document.querySelector('#dwUrl')) & Node.DOCUMENT_POSITION_FOLLOWING)));
       }
       if(process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/${id}-${width}.png`,fullPage:true});
-      if (width === 320 && !process.env.XYLEM_BASELINE) {
+      if (width === 320 && !process.env.XYLEM_BASELINE_DIR) {
         const action = page.locator(id === 'draw' ? '#dwCtl [data-a=draw]' : '#pkTable [data-act=check]');
         await action.focus();
         assert.equal(await action.evaluate(el => el.matches(':focus-visible')), true);
@@ -77,15 +82,24 @@ test('isolated draw and poker reflow captures', async () => {
         await page.waitForTimeout(100);
         assert.ok(calls.some(p => p.includes(id === 'draw' ? '/draw/' : '/poker/')));
       }
-      if (!process.env.XYLEM_BASELINE) assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${id} overflows at ${width}`);
-      if (width === 1280 && !process.env.XYLEM_BASELINE) {
+      if (!process.env.XYLEM_BASELINE_DIR) assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${id} overflows at ${width}`);
+      if (id === 'draw' && width === 320 && !process.env.XYLEM_BASELINE_DIR) {
+        state.draw = {...draw, phase:'winners', winnerList:[{uid:'winner',nick:'winner'}]};
+        await page.waitForFunction(() => !document.querySelector('#dwWinBox').hidden, {timeout:5000});
+        assert.equal(await page.locator('#dwWinBox [data-a=redraw]').isVisible(), true);
+        assert.ok(await page.locator('#dwWinBox').evaluate(el => !!(el.compareDocumentPosition(document.querySelector('#dwUrl')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+        state.draw = draw;
+      }
+      if (width === 1280 && !process.env.XYLEM_BASELINE_DIR) {
         await page.goto('http://test.local/embed');
         const frame = page.frameLocator('iframe');
         await frame.locator(id === 'draw' ? '#dwCtl button' : '#pkTable .pk-card').first().waitFor();
+        if (id === 'poker') assert.ok(await frame.locator('.pk-act-bar').evaluate(e=>[...e.children].every(b=>b.getBoundingClientRect().right<=e.getBoundingClientRect().right+1 && b.scrollWidth<=b.clientWidth+1)));
+
         if(process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/${id}-embedded.png`});
         await page.goto(`http://test.local/xylem/index.html#${id}`);
         await page.waitForSelector(id==='draw'?'#dwCtl button':'#pkTable .pk-card');
-        await page.evaluate(() => { document.body.style.zoom = '2'; });
+        await page.setViewportSize({width:640,height:900});
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${id} overflows at 200%`);
         if(process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/${id}-zoom200.png`,fullPage:true});
       }
@@ -142,6 +156,7 @@ test('Text and Roulette fit and respond to coarse touch and keyboard', async () 
     await page.waitForTimeout(100);
     assert.ok(requests.some(p => p.includes('/roulette/')));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await page.locator('#rsList table').first().evaluate(e => e.parentElement.scrollWidth > e.parentElement.clientWidth && getComputedStyle(e.parentElement).overflowX === 'auto'), 'roulette table needs a scroll container');
     if (process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/roulette-320.png`,fullPage:true});
   } finally { await browser.close(); }
 });
@@ -165,4 +180,21 @@ test('translucent active poker badges keep text contrast on every felt', async (
     assert.ok(ratios.every(n=>n>=4.5), `${name}: ${ratios.map(n=>n.toFixed(2)).join(', ')}`);
     console.log(`${name}: badge ${ratios[0].toFixed(2)}:1, live ${ratios[1].toFixed(2)}:1`);
   }
+});
+
+test('pack controls remain visible and focused after a changed poll', async () => {
+ const browser=await chromium.launch(); const page=await browser.newPage({viewport:{width:320,height:800}});
+ const modules=Array.from({length:12},(_,i)=>({id:`m${i}`,name:`메뉴 ${i}`,panel:'test.panel.js'}));
+ const state={ok:true,allmind:'test',pack:{version:'1',rollback:['0'],modules},overlays:{}};
+ await page.route('**/*',async r=>{const p=new URL(r.request().url()).pathname;
+  if(p==='/api/xylem/state')return r.fulfill({json:state});
+  if(p.endsWith('events'))return r.fulfill({contentType:'text/event-stream',body:''});
+  if(p==='/xylem/test.panel.js')return r.fulfill({contentType:'text/javascript',body:'export function mount(){}'});
+  if(p.startsWith('/xylem/'))try{return r.fulfill({contentType:p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html',body:await readFile('public'+p)});}catch{}
+  return r.fulfill({status:404,body:''}); });
+ try { await page.goto('http://test.local/xylem/index.html#m11'); await page.locator('[aria-current=page]').waitFor();
+  const nav=await page.locator('[aria-current=page]').boundingBox(); assert.ok(nav.x>=0 && nav.x+nav.width<=320);
+  await page.locator('.x-pack-options summary').click(); const menu=await page.locator('.x-pack-options > .row').boundingBox(); assert.ok(menu.x>=0 && menu.x+menu.width<=320,JSON.stringify(menu));
+  await page.locator('.x-pack-options summary').focus(); state.pack.error='changed'; await page.waitForTimeout(2300); assert.equal(await page.locator('.x-pack-options summary').evaluate(e=>e===document.activeElement),true);
+ } finally { await browser.close(); }
 });

@@ -84,9 +84,11 @@ function renderHeader() {
   if ($('xPack').dataset.html !== html) {
     const opened = $('xPack').querySelector('details')?.open;
     const active = document.activeElement?.closest('#xPack [data-act]')?.dataset.act;
+    const summaryFocused = document.activeElement === $('xPack').querySelector('summary');
     $('xPack').innerHTML = html; $('xPack').dataset.html = html;
     if (opened) $('xPack').querySelector('details').open = true;
     if (active) [...$('xPack').querySelectorAll('[data-act]')].find(el => el.dataset.act === active)?.focus({ preventScroll: true });
+    else if (summaryFocused) $('xPack').querySelector('summary')?.focus({ preventScroll: true });
   }
 }
 
