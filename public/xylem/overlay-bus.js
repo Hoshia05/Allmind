@@ -9,5 +9,6 @@ export function connect(url, on) {
       try { on[name]?.(data); } catch (err) { console.error(`[overlay] ${name}:`, err); }
     });
   }
+  es.addEventListener('error', () => { try { on.error?.(); } catch {} });
   return { close: () => es.close() };
 }

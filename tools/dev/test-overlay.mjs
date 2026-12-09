@@ -1169,3 +1169,78 @@ test('image paste routes: the picture file is only for a loopback Browser Source
   assert.equal((await e.call('GET', next)).status, 404, 'cleared');
   assert.deepEqual(e.obs.calls, [], 'the whole feature never touched OBS');
 });
+
+test('image paste: A -> B -> A cut before admission is refused as stale', async () => {
+  const { ip, observer } = await mkIp();
+  const captured = base(ip);
+  observer.cut('B');
+  observer.cut('A');
+  assert.throws(() => ip.begin(captured), fails(409, 'stale'));
+  assert.throws(() => ip.act({ ...captured, action: 'show' }), fails(409, 'stale'));
+});
+
+test('image paste: expiry is enforced at read even before the timer fires', async () => {
+  const { ip, clock } = await mkIp();
+  upload(ip);
+  act(ip, 'duration', 5);
+  const id = idOf(ip);
+  const origNow = clock.now;
+  clock.now = () => origNow() + 5000;
+  assert.equal(ip.asset(id), null, 'asset() enforces expiry at read');
+  assert.equal(ip.runtimeLayer(), null, 'runtimeLayer() enforces expiry at read');
+  assert.equal(ip.status().entry.state, 'expired', 'status() reflects expired at read');
+});
+
+test('image paste: in-flight upload blocks new admission until cancellation/cleanup completes', async () => {
+  const { ip, observer } = await mkIp();
+  const t1 = ip.begin(base(ip));
+  observer.cut('B'); // cut invalidates t1, but t1 is still reading/decoding until end(t1)
+  assert.throws(() => ip.begin(base(ip)), fails(429, 'busy'), 'busy while cancelled request is still cleaning up');
+  ip.end(t1);
+  const t2 = ip.begin(base(ip));
+  assert.doesNotThrow(() => ip.commit(t2, IMG()));
+});
+
+test('image paste: corrupt PNG scanlines, missing PLTE, and malformed JPEG scan data are refused', async () => {
+  const { inspectImage } = await imagePasteModule();
+  // PNG 2x2 RGB with invalid filter byte 9 on row 1 (valid IHDR/CRC/IDAT length)
+  const badFilterRaw = Buffer.from([0, 1, 2, 3, 4, 5, 6, 9, 1, 2, 3, 4, 5, 6]);
+  await assert.rejects(
+    inspectImage(makePng({ w: 2, h: 2, idat: zlib.deflateSync(badFilterRaw) }), 'image/png'),
+    fails(400, 'corrupt'),
+    'invalid PNG scanline filter byte'
+  );
+  // Indexed PNG (colorType 3) without PLTE chunk
+  const ihdrIdx = Buffer.alloc(13);
+  ihdrIdx.writeUInt32BE(2, 0); ihdrIdx.writeUInt32BE(2, 4); ihdrIdx[8] = 8; ihdrIdx[9] = 3;
+  const idxPng = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', ihdrIdx),
+    pngChunk('IDAT', zlib.deflateSync(Buffer.from([0, 0, 0, 0, 0, 0]))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  await assert.rejects(inspectImage(idxPng, 'image/png'), fails(400, 'corrupt'), 'indexed PNG without PLTE');
+
+  const realJpg = makeJpeg();
+  if (realJpg) {
+    assert.deepEqual(await inspectImage(realJpg, 'image/jpeg'), { mime: 'image/jpeg', w: 64, h: 48 });
+    // Corrupt scan data by inserting an unstuffed 0xFF 0xC0 marker right before EOI
+    const badScanJpg = Buffer.concat([realJpg.subarray(0, realJpg.length - 2), Buffer.from([0xff, 0xc0, 0x34]), Buffer.from([0xff, 0xd9])]);
+    await assert.rejects(inspectImage(badScanJpg, 'image/jpeg'), fails(400, 'corrupt'), 'corrupt marker inside JPEG scan data');
+  }
+  const seg = (m, d) => { const b = Buffer.alloc(4 + d.length); b[0] = 0xff; b[1] = m; b.writeUInt16BE(2 + d.length, 2); d.copy(b, 4); return b; };
+  const sof0 = seg(0xc0, Buffer.from([8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+  const sos = seg(0xda, Buffer.from([1, 1, 0, 0, 63, 0]));
+  const noTablesJpg = Buffer.concat([Buffer.from([0xff, 0xd8]), sof0, sos, Buffer.from([0x12, 0x34]), Buffer.from([0xff, 0xd9])]);
+  await assert.rejects(inspectImage(noTablesJpg, 'image/jpeg'), fails(400, 'corrupt'), 'JPEG missing DQT/DHT');
+});
+
+test('image paste routes: scoped panel SSE pushes state and enforces panelAccess', async () => {
+  const e = await routeEnv();
+  const r = e.routes.get('GET /api/xylem/image-paste/events');
+  assert.ok(r, 'SSE route registered');
+  assert.equal(!!r.opts.raw, true);
+  assert.equal(!!r.opts.pinFree, false);
+  const denied = await e.call('GET', `${e.BASE}/events`, { addr: '8.8.8.8' });
+  assert.equal(denied.status, 403);
+});

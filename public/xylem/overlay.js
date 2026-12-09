@@ -182,4 +182,8 @@ connect(url, {
     }
   }),
   reload: () => location.reload(),
+  error: () => enqueue(() => {
+    const ip = layers.get('image-paste');
+    if (ip) hide(ip);
+  }),
 });

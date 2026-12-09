@@ -1127,8 +1127,21 @@ const stateChip = (page) => page.locator('[data-ip="state"]');
 const waitChip = (page, value, timeout = 5000) => page.waitForSelector(`[data-ip="state"][data-state="${value}"]`, { timeout });
 
 let ipCtx, ipPanel, ipOverlay, ipFirst;
-const obsSnapshot = () => ['GetInputList', 'GetSceneList', ...['Main', 'Just Chatting', 'BRB', 'Ending'].map((s) => `GetSceneItemList ${s}`)]
-  .map((q) => { const [type, ...rest] = q.split(' '); return `${q}: ${obsCall(type, rest.length ? { sceneName: rest.join(' ') } : {})}`; }).join('\n').replace(/"currentProgramSceneName":"[^"]*"/, '"currentProgramSceneName":"*"');
+const obsSnapshot = () => {
+  const parse = (type, data) => {
+    const out = obsCall(type, data);
+    const i = out.indexOf('{');
+    assert.ok(i >= 0, `${type} returned JSON: ${out}`);
+    return JSON.parse(out.slice(i));
+  };
+  const inputs = parse('GetInputList', {}).inputs;
+  const scenes = parse('GetSceneList', {}).scenes;
+  assert.ok(Array.isArray(inputs) && inputs.length > 0, 'nonempty GetInputList');
+  assert.ok(Array.isArray(scenes) && scenes.length >= 2, 'nonempty GetSceneList');
+  const items = Object.fromEntries(['Main', 'Just Chatting', 'BRB', 'Ending'].map((s) => [s, parse('GetSceneItemList', { sceneName: s }).sceneItems]));
+  assert.ok(items.Main.length > 0, 'nonempty Main scene items');
+  return JSON.stringify({ inputs, scenes, items });
+};
 let obsBefore;
 
 test('[image paste] Ctrl+V of a 1 MiB PNG shows on an already connected /overlay within one second', async () => {
@@ -1245,9 +1258,11 @@ test('[image paste] hide keeps, show restores, clear frees; geometry presets and
   await waitChip(ipPanel, 'shown');
   await ipPanel.locator('[data-ip="anchor"][data-anchor="tl"]').click();
   await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.left === '0px', null, { timeout: 1500 });
+  await ipPanel.waitForFunction(() => !document.querySelector('[data-ip="size"]')?.disabled, null, { timeout: 1500 });
   await ipPanel.locator('[data-ip="size"]').fill('25');
   await ipPanel.locator('[data-ip="size"]').press('Enter');
   await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.width === '480px', null, { timeout: 1500 });
+  await ipPanel.waitForFunction(() => !document.querySelector('[data-ip="x"]')?.disabled, null, { timeout: 1500 });
   await ipPanel.locator('[data-ip="x"]').fill('5000');
   await ipPanel.locator('[data-ip="x"]').press('Enter');
   await ipOverlay.waitForFunction(() => document.querySelector('[data-layer-id="image-paste"]')?.style.left === '1440px', null, { timeout: 1500 });
@@ -1364,6 +1379,97 @@ test('[image paste] the public poker port serves none of it', async () => {
   } finally {
     await api('POST', '/api/poker/stop', {});
   }
+});
+
+test('[image paste] delayed/failing asset requests clear old image immediately and stale decode never resurrects it', async () => {
+  await goScene('Main');
+  await waitLayer(ipOverlay, true, 2000);
+  let releaseDelayed;
+  let mode = 'delay';
+  await ipOverlay.route('**/api/xylem/image-paste/asset/**', async (route) => {
+    if (mode === 'delay') {
+      await new Promise((r) => { releaseDelayed = r; });
+      await route.continue();
+    } else if (mode === 'fail') {
+      await route.fulfill({ status: 500, body: 'err' });
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    // Replace while asset fetch is delayed: old <img> must disappear immediately before new decode
+    await pasteFile(ipPanel, pngBytes({ w: 22, h: 22 }), { name: 'delayed.png' });
+    await ipOverlay.waitForFunction(() => !document.querySelector('[data-layer-id="image-paste"]')?.shadowRoot?.querySelector('img'), null, { timeout: 2000, polling: 20 });
+    // Clear before delayed fetch resolves: resolving the stale response must NOT bring an image back
+    await ipPanel.locator('[data-ip="clear"]').click();
+    await waitChip(ipPanel, 'empty');
+    releaseDelayed?.();
+    await sleep(150);
+    assert.equal(await layerInfo(ipOverlay), null, 'stale delayed response never brings cleared image back');
+
+    // Failing asset fetch stays blank
+    mode = 'fail';
+    await pasteFile(ipPanel, pngBytes({ w: 24, h: 24 }), { name: 'fail.png' });
+    await ipOverlay.waitForSelector('[data-layer-id="image-paste"]', { timeout: 2000 });
+    await sleep(150);
+    assert.equal((await layerInfo(ipOverlay))?.loaded, false, 'failed asset load stays blank');
+  } finally {
+    await ipOverlay.unroute('**/api/xylem/image-paste/asset/**');
+  }
+
+  // Already-mounted overlay SSE error & reconnect: clears on error, remounts on unchanged identity, never shows stale on changed identity
+  await pasteFile(ipPanel, pngBytes({ w: 26, h: 26 }), { name: 'reconn1.png' });
+  await waitLayer(ipOverlay, true, 2000);
+  const firstSrc = (await layerInfo(ipOverlay)).src;
+  const esPage = await ipCtx.newPage();
+  panelErrors(esPage);
+  await esPage.addInitScript(() => {
+    const RealES = window.EventSource;
+    window.EventSource = class extends RealES {
+      constructor(url, init) {
+        super(url, init);
+        window.__es = this;
+        const origAdd = this.addEventListener.bind(this);
+        window.__esHandlers = window.__esHandlers || {};
+        this.addEventListener = (type, fn, opts) => {
+          (window.__esHandlers[type] = window.__esHandlers[type] || []).push(fn);
+          return origAdd(type, fn, opts);
+        };
+      }
+    };
+  });
+  await esPage.goto(`${BASE}/overlay`, { waitUntil: 'domcontentloaded' });
+  await waitLayer(esPage, true, 2000);
+  const snap1 = await esPage.evaluate(() => {
+    const el = document.querySelector('[data-layer-id="image-paste"]');
+    return { id: 'image-paste', type: 'image-paste', label: '이미지 띄우기', x: 480, y: 270, w: 960, h: 540, z: 80, rotation: 0, visible: true, opacity: 1, locked: false, fit: 'contain', opts: { src: el.shadowRoot.querySelector('img').getAttribute('src'), w: 26, h: 26 } };
+  });
+  // 1) SSE error on already-mounted overlay immediately unmounts image-paste
+  await esPage.evaluate(() => { for (const fn of window.__esHandlers.error || []) fn(new Event('error')); });
+  await waitLayer(esPage, false, 1500);
+  // 2) Replay authoritative hello + unchanged layout -> remounts the same image
+  await esPage.evaluate((layer) => {
+    const emit = (t, d) => { for (const fn of window.__esHandlers[t] || []) fn({ data: JSON.stringify(d) }); };
+    emit('hello', { pack: '2.2.2', schemaVersion: 2, canvas: { w: 1920, h: 1080 } });
+    emit('layout', { profile: 'default', layers: [layer] });
+  }, snap1);
+  await waitLayer(esPage, true, 2000);
+  assert.equal((await layerInfo(esPage)).src, firstSrc, 'unchanged-snapshot reconnect remounts image');
+  // 3) Upload a second image on server, trigger SSE error, replay changed layout -> displays new image, never stale firstSrc
+  await pasteFile(ipPanel, pngBytes({ w: 28, h: 28 }), { name: 'reconn2.png' });
+  await waitLayer(ipOverlay, true, 2000);
+  const secondSrc = (await layerInfo(ipOverlay)).src;
+  assert.notEqual(secondSrc, firstSrc);
+  await esPage.evaluate(() => { for (const fn of window.__esHandlers.error || []) fn(new Event('error')); });
+  await waitLayer(esPage, false, 1500);
+  await esPage.evaluate((layer) => {
+    const emit = (t, d) => { for (const fn of window.__esHandlers[t] || []) fn({ data: JSON.stringify(d) }); };
+    emit('hello', { pack: '2.2.2', schemaVersion: 2, canvas: { w: 1920, h: 1080 } });
+    emit('layout', { profile: 'default', layers: [layer] });
+  }, { ...snap1, opts: { src: secondSrc, w: 28, h: 28 } });
+  await waitLayer(esPage, true, 2000);
+  assert.equal((await layerInfo(esPage)).src, secondSrc, 'changed-snapshot reconnect displays only new image');
+  await esPage.close();
 });
 
 test('[image paste] cleanup of the browser pages', async () => {

@@ -92,25 +92,30 @@ function checkDims(w, h) {
   if (w > LIMITS.maxEdge || h > LIMITS.maxEdge || w * h > LIMITS.maxPixels) throw fail(413, 'dimensions', MSG.dimensions);
 }
 
-// raw (filtered) scanline bytes a PNG must inflate to, from its header
-function pngRawSize(w, h, depth, type, interlace) {
+// raw (filtered) scanline row byte lengths a PNG must inflate to, from its header
+function pngPassRows(w, h, depth, type, interlace) {
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type];
   const bits = channels * depth;
-  const rows = (pw, ph) => (pw > 0 && ph > 0 ? ph * (1 + Math.ceil((pw * bits) / 8)) : 0);
-  if (!interlace) return rows(w, h);
-  let total = 0;
-  for (const [xs, ys, dx, dy] of [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]) {
-    total += rows(Math.ceil((w - xs) / dx), Math.ceil((h - ys) / dy));
+  const rows = [];
+  const pushPass = (pw, ph) => {
+    if (pw <= 0 || ph <= 0) return;
+    const rowLen = 1 + Math.ceil((pw * bits) / 8);
+    rows.push({ count: ph, rowLen });
+  };
+  if (!interlace) pushPass(w, h);
+  else for (const [xs, ys, dx, dy] of [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]) {
+    pushPass(Math.ceil((w - xs) / dx), Math.ceil((h - ys) / dy));
   }
-  return total;
+  return rows;
 }
 const PNG_DEPTHS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
 
-// inflate the IDAT stream, only counting bytes; stops at `expected` + 1 and at the deadline
-function inflateCount(data, expected, deadlineAt) {
+// inflate the IDAT stream, counting bytes and verifying every scanline filter byte (0..4); stops at `expected` + 1 and at the deadline
+function inflateCount(data, expected, deadlineAt, passRows) {
   return new Promise((resolve, reject) => {
     const inflate = zlib.createInflate();
     let n = 0, done = false, timer = null;
+    let passIdx = 0, rowIdx = 0, colIdx = 0;
     const finish = (err) => {
       if (done) return;
       done = true;
@@ -123,8 +128,19 @@ function inflateCount(data, expected, deadlineAt) {
     timer = setTimeout(() => finish(fail(408, 'timeout', MSG.timeout)), left);
     inflate.on('data', (c) => {
       n += c.length;
-      if (n > expected) finish(fail(400, 'corrupt', MSG.pixels));
-      else if (Date.now() > deadlineAt) finish(fail(408, 'timeout', MSG.timeout));
+      if (n > expected) return finish(fail(400, 'corrupt', MSG.pixels));
+      if (Date.now() > deadlineAt) return finish(fail(408, 'timeout', MSG.timeout));
+      for (let i = 0; i < c.length && passIdx < passRows.length;) {
+        const p = passRows[passIdx];
+        if (colIdx === 0 && c[i] > 4) return finish(fail(400, 'corrupt', MSG.corrupt));
+        const take = Math.min(p.rowLen - colIdx, c.length - i);
+        i += take;
+        colIdx += take;
+        if (colIdx === p.rowLen) {
+          colIdx = 0;
+          if (++rowIdx === p.count) { rowIdx = 0; passIdx++; }
+        }
+      }
     });
     inflate.on('error', () => finish(fail(400, 'corrupt', MSG.corrupt)));
     inflate.on('end', () => finish());
@@ -133,7 +149,7 @@ function inflateCount(data, expected, deadlineAt) {
 }
 
 async function inspectPng(b, deadlineAt) {
-  let pos = 8, w = 0, h = 0, raw = 0, sawIhdr = false, sawPlte = false, sawEnd = false, ctype = 0;
+  let pos = 8, w = 0, h = 0, raw = 0, passRows = [], sawIhdr = false, sawPlte = false, sawEnd = false, ctype = 0;
   const idat = [];
   let idatBytes = 0, lastType = '', chunks = 0;
   while (pos < b.length) {
@@ -151,11 +167,13 @@ async function inspectPng(b, deadlineAt) {
       const depth = data[8]; ctype = data[9];
       if (data[10] !== 0 || data[11] !== 0 || data[12] > 1 || !PNG_DEPTHS[ctype]?.includes(depth)) throw fail(400, 'corrupt', MSG.corrupt);
       checkDims(w, h);
-      raw = pngRawSize(w, h, depth, ctype, data[12]);
+      passRows = pngPassRows(w, h, depth, ctype, data[12]);
+      raw = passRows.reduce((acc, p) => acc + p.count * p.rowLen, 0);
       sawIhdr = true;
     } else if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') {
       throw fail(415, 'animated', MSG.animated);
     } else if (type === 'PLTE') {
+      if (len < 3 || len > 768 || len % 3 !== 0) throw fail(400, 'corrupt', MSG.corrupt);
       sawPlte = true;
     } else if (type === 'IDAT') {
       if (idat.length && lastType !== 'IDAT') throw fail(400, 'corrupt', MSG.corrupt);
@@ -169,40 +187,63 @@ async function inspectPng(b, deadlineAt) {
     pos += 12 + len;
   }
   if (!sawEnd || pos !== b.length || !idat.length || (ctype === 3 && !sawPlte)) throw fail(400, 'corrupt', MSG.corrupt);
-  const got = await inflateCount(idat.length === 1 ? idat[0] : Buffer.concat(idat, idatBytes), raw, deadlineAt);
+  const got = await inflateCount(idat.length === 1 ? idat[0] : Buffer.concat(idat, idatBytes), raw, deadlineAt, passRows);
   if (got !== raw) throw fail(400, 'corrupt', MSG.pixels);
   return { mime: 'image/png', w, h };
 }
 
 function inspectJpeg(b) {
   const corrupt = () => fail(400, 'corrupt', MSG.corrupt);
-  let pos = 2, w = 0, h = 0, sawSos = false;
+  let pos = 2, w = 0, h = 0, sof = 0, sawDqt = false, sawDht = false, sawSos = false, inScan = false, scanBytes = 0;
   for (let guard = 0; guard < 100000; guard++) {
     if (pos >= b.length) throw corrupt();
-    if (b[pos] !== 0xff) {
-      if (!sawSos) throw corrupt();
-      // entropy-coded data: jump to the next 0xFF that starts a real marker
-      const next = b.indexOf(0xff, pos);
-      if (next < 0) throw corrupt();
-      pos = next;
-      continue;
+    if (inScan) {
+      if (b[pos] !== 0xff) {
+        const next = b.indexOf(0xff, pos);
+        if (next < 0) throw corrupt();
+        scanBytes += next - pos;
+        pos = next;
+        continue;
+      }
+      while (b[pos + 1] === 0xff && pos + 1 < b.length) pos++;
+      const m = b[pos + 1];
+      if (m === undefined) throw corrupt();
+      if (m === 0x00 || (m >= 0xd0 && m <= 0xd7)) { scanBytes += 2; pos += 2; continue; }
+      if (m === 0xd9) { if (!(w && h && sawSos && scanBytes > 0)) throw corrupt(); checkDims(w, h); return { mime: 'image/jpeg', w, h }; }
+      if (m === 0xda && sof === 0xc2) { inScan = false; } // progressive JPEG allows multiple SOS scans
+      else throw corrupt();
     }
+    if (b[pos] !== 0xff) throw corrupt();
     while (b[pos + 1] === 0xff && pos + 1 < b.length) pos++; // fill bytes
     const m = b[pos + 1];
     if (m === undefined) throw corrupt();
-    if (m === 0x00 || (m >= 0xd0 && m <= 0xd7) || m === 0x01) { if (!sawSos && m !== 0x01) throw corrupt(); pos += 2; continue; }
-    if (m === 0xd9) { if (!(w && h && sawSos)) throw corrupt(); checkDims(w, h); return { mime: 'image/jpeg', w, h }; }
-    if (m === 0xd8) throw corrupt();
+    if (m === 0xd9) { if (!(w && h && sawSos && scanBytes > 0)) throw corrupt(); checkDims(w, h); return { mime: 'image/jpeg', w, h }; }
+    if (m === 0xd8 || m === 0x00 || (m >= 0xd0 && m <= 0xd7)) throw corrupt();
+    if (m === 0x01) { pos += 2; continue; }
     if (pos + 4 > b.length) throw corrupt();
     const len = b.readUInt16BE(pos + 2);
     if (len < 2 || pos + 2 + len > b.length) throw corrupt();
     if ([0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(m)) throw fail(415, 'type', MSG.type);
+    if (m === 0xdb) sawDqt = true;
+    if (m === 0xc4) sawDht = true;
     if (m === 0xc0 || m === 0xc1 || m === 0xc2) {
-      if (len < 8) throw corrupt();
+      if (len < 11) throw corrupt();
+      const prec = b[pos + 4], nf = b[pos + 9];
+      if (prec !== 8 || ![1, 3, 4].includes(nf) || len !== 8 + 3 * nf) throw corrupt();
+      for (let i = 0; i < nf; i++) {
+        const hv = b[pos + 11 + i * 3];
+        if (!hv || (hv >> 4) > 4 || (hv & 0x0f) > 4) throw corrupt();
+      }
+      sof = m;
       h = b.readUInt16BE(pos + 5); w = b.readUInt16BE(pos + 7);
       checkDims(w, h);
     }
-    if (m === 0xda) { if (!w) throw corrupt(); sawSos = true; }
+    if (m === 0xda) {
+      if (!w || !sawDqt || !sawDht || len < 8) throw corrupt();
+      const ns = b[pos + 4];
+      if (![1, 3, 4].includes(ns) || len !== 6 + 2 * ns) throw corrupt();
+      sawSos = true; inScan = true;
+    }
     pos += 2 + len;
   }
   throw corrupt();
@@ -248,6 +289,7 @@ export class ImagePaste extends EventEmitter {
     this._moment = 0; // bumps on every Program change: a ticket from before a cut (even A → B → A) is stale
     this._slots = new Map(); // scene → { rev, entry: null | { id, bytes, mime, w, h, state, size, anchor, x, y, duration, expiresAt, timer } }
     this._ticket = null;
+    this._inflight = null;
     this._grace = null;
     this._conn = !!observer?.connected;
     this._on = [];
@@ -260,8 +302,12 @@ export class ImagePaste extends EventEmitter {
     listen(obs, 'CurrentSceneCollectionChanged', () => this._reset());
   }
 
-  get epoch() { return `${this._boot}:${this._epochSeq}`; }
-  _scene() { return this.observer?.connected && typeof this.observer.programScene === 'string' ? this.observer.programScene : null; }
+  get epoch() { return `${this._boot}:${this._epochSeq}:${this._moment}`; }
+  _scene() {
+    if (!this.observer?.connected || typeof this.observer.programScene !== 'string') return null;
+    if (Array.isArray(this.observer.scenes) && !this.observer.scenes.includes(this.observer.programScene)) return null;
+    return this.observer.programScene;
+  }
   _slot(scene) { return this._slots.get(scene) || null; }
   _usage() {
     let count = 0, bytes = 0;
@@ -371,12 +417,16 @@ export class ImagePaste extends EventEmitter {
   // ----- upload: begin → (read + inspect elsewhere) → commit | end -----
   begin(req) {
     this._check(req);
-    if (this._ticket) throw fail(429, 'busy', '다른 이미지를 처리하고 있어요. 잠시 뒤에 다시 시도해 주세요');
+    if (this._inflight) throw fail(429, 'busy', '다른 이미지를 처리하고 있어요. 잠시 뒤에 다시 시도해 주세요');
     const t = { scene: req.scene, rev: req.rev, epoch: this.epoch, moment: this._moment };
+    this._inflight = t;
     this._ticket = t;
     return t;
   }
-  end(ticket) { if (this._ticket === ticket) this._ticket = null; }
+  end(ticket) {
+    if (this._ticket === ticket) this._ticket = null;
+    if (this._inflight === ticket) this._inflight = null;
+  }
   commit(ticket, { bytes, mime, w, h }) {
     try {
       if (this._ticket !== ticket || !ticket) throw fail(409, 'stale', '방송 장면이나 연결이 바뀌어서 이미지를 올리지 못했어요. 다시 시도해 주세요');
@@ -466,7 +516,21 @@ export class ImagePaste extends EventEmitter {
   }
 
   // ----- reads -----
+  _expireIfNeeded(slot) {
+    const e = slot?.entry;
+    if (!e || e.state !== 'shown' || e.expiresAt == null || this.clock.now() < e.expiresAt) return false;
+    this._dropTimer(e);
+    e.state = 'expired';
+    this._bump(slot);
+    return true;
+  }
+  _sweepExpired() {
+    let changed = false;
+    for (const s of this._slots.values()) if (this._expireIfNeeded(s)) changed = true;
+    if (changed) this.emit('change');
+  }
   status() {
+    this._sweepExpired();
     const scene = this._scene();
     const slot = scene ? this._slot(scene) : null;
     return {
@@ -479,6 +543,7 @@ export class ImagePaste extends EventEmitter {
   _visible() {
     const scene = this._scene();
     const slot = scene ? this._slot(scene) : null;
+    if (slot && this._expireIfNeeded(slot)) this.emit('change');
     return slot?.entry?.state === 'shown' ? slot.entry : null;
   }
   // the overlay rectangle for the current Program scene (null when nothing is on air)
@@ -507,18 +572,20 @@ const sendError = (res, req, e, extra = {}) => {
   const status = Number.isInteger(e?.status) ? e.status : 500;
   const body = { ok: false, error: status === 500 ? '이미지를 처리하지 못했어요' : e.message, code: e?.code || 'error', ...(status === 409 ? { conflict: true } : {}) };
   // an answer that stops a body mid-way must not wait for the rest of it
-  const close = status === 413 || status === 408;
+  const len = Number(req.headers?.['content-length']);
+  const drainSmall = status === 413 && Number.isFinite(len) && len <= 16 * 1024 * 1024;
+  const close = (status === 413 && !drainSmall) || status === 408;
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(close ? { Connection: 'close' } : {}), ...extra });
-  res.end(JSON.stringify(body), close ? () => drainThenClose(req) : undefined);
+  res.end(JSON.stringify(body), (close || drainSmall) ? () => drainThenClose(req, !drainSmall) : undefined);
 };
 // the answer is out: let a client that is still sending finish (or give up) instead of resetting its connection under it
-function drainThenClose(req) {
+function drainThenClose(req, destroyOnDone = true) {
   let n = 0;
   const stop = () => { clearTimeout(timer); req.destroy?.(); };
   const timer = setTimeout(stop, 3000);
   timer.unref?.();
   req.on?.('data', (c) => { n += c.length; if (n > 64 * 1024 * 1024) stop(); });
-  req.on?.('end', () => clearTimeout(timer));
+  req.on?.('end', () => { clearTimeout(timer); if (destroyOnDone) req.destroy?.(); });
   req.on?.('error', () => clearTimeout(timer));
   req.resume?.();
 }
@@ -571,6 +638,21 @@ export function registerImagePasteRoutes(ctx, ip, { readDeadlineMs = 30000, insp
   ctx.route('GET', `${BASE}/state`, (req, res) => {
     if (!panelAccess(req)) return sendError(res, req, forbidden());
     json(res, 200, { ok: true, ...ip.status() });
+  }, { raw: true });
+
+  ctx.route('GET', `${BASE}/events`, (req, res) => {
+    if (!panelAccess(req)) return sendError(res, req, forbidden());
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 2000\n\n');
+    const push = () => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: state\ndata: ${JSON.stringify({ ok: true, ...ip.status() })}\n\n`);
+    };
+    push();
+    ip.on('change', push);
+    const ping = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n'); }, 25000);
+    ping.unref?.();
+    res.on('close', () => { clearInterval(ping); ip.off('change', push); });
   }, { raw: true });
 
   ctx.route('POST', `${BASE}/upload`, async (req, res, url) => {

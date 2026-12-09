@@ -181,14 +181,19 @@ export function mount(el, x) {
     if (r.status === 409 || r.status === 503 || r.status === 404) refresh(); // the scene or the picture changed: show what is true now
   }
   function action(name, value) {
+    if (dead || !st?.canUse || busy) return Promise.resolve();
+    const sent = { scene: st.scene, epoch: st.epoch, rev: st.rev };
+    busy = true;
+    render();
     chain = chain.then(async () => {
-      if (dead || !st?.canUse) return;
+      if (dead) return;
       const g = gen;
       const r = await request('/action', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scene: st.scene, epoch: st.epoch, rev: st.rev, action: name, ...(value !== undefined ? { value } : {}) }),
+        body: JSON.stringify({ scene: sent.scene, epoch: sent.epoch, rev: sent.rev, action: name, ...(value !== undefined ? { value } : {}) }),
       });
       if (dead || g !== gen) return;
+      busy = false;
       if (r.status === 200 && r.json?.ok) { apply(r.json); lastFail = false; say(''); }
       else failWith(r, false);
       render();
@@ -272,14 +277,25 @@ export function mount(el, x) {
     q(n).addEventListener('keydown', (ev) => { if (ev.key === 'Enter') commit(n); });
   }
 
-  const timer = setInterval(() => { if (!document.hidden) refresh(); }, 1000);
-  const tick = setInterval(() => { if (st) render(); }, 500);
+  const es = new EventSource(`${BASE}/events`);
+  es.addEventListener('state', (ev) => {
+    if (dead) return;
+    let j = null;
+    try { j = JSON.parse(ev.data); } catch { return; }
+    if (!j?.ok) return;
+    const before = st?.scene;
+    apply(j);
+    if (before !== undefined && before !== st.scene) lastFail = false;
+    render();
+  });
+  es.addEventListener('error', () => { if (!dead) refresh(); });
+  const tick = setInterval(() => { if (st?.entry?.expiresAt && !document.hidden) render(); }, 500);
   refresh();
   render();
 
   return () => {
     dead = true; gen++;
-    clearInterval(timer); clearInterval(tick); clearTimeout(sayTimer);
+    es.close(); clearInterval(tick); clearTimeout(sayTimer);
     document.removeEventListener('paste', onPaste);
   };
 }
