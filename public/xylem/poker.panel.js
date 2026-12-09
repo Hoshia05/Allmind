@@ -129,7 +129,7 @@ const CSS = `
     background: rgba(40, 29, 10, 0.95); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 14px; font-weight: 700;
   }
   .pk-badge.rebuy { background: rgba(200, 50, 58, 0.25); border-color: #d95b62; color: #ffd5d8; }
-  .pk-act-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .pk-act-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px; margin-top: 8px; }
   .pk-act-bar .pk-btn { width: 100%; padding: 10px 6px; }
   .pk-vote-pills { display: flex; flex-wrap: wrap; gap: 6px; }
   .pk-vpill {
@@ -322,7 +322,9 @@ export function mount(el, x) {
       html += `<p class="pk-result">${who} · 팟 ${num(v.result.pot)}${v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : ''}</p>`;
     } else if (v.last?.label) html += `<p class="pk-help" style="margin-top:6px">${esc(v.last.label)}</p>`;
     if (v.session?.over) html += `<p class="pk-result">세션 끝${v.session.reason === 'error' ? ' (오류로 멈췄어요)' : ''} — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
+    const focusedAction = $('pkTable').contains(document.activeElement) ? document.activeElement?.dataset?.act : null;
     $('pkTable').innerHTML = html;
+    if (focusedAction) [...$('pkTable').querySelectorAll('button[data-act]')].find(b => b.dataset.act === focusedAction)?.focus({preventScroll:true});
   }
 
   function fillSounds(selected) {

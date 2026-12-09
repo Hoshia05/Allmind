@@ -177,7 +177,7 @@ export function mount(el, x) {
         <button class="btn ghost sm" data-ra="del" title="이 후원 룰렛 삭제">삭제</button>
       </div>
       <div class="hint" style="margin:0 0 6px" data-rex>${example(r)}</div>
-      <table>${TABLE_HEAD}<tbody data-list="r${ri}">${itemRows(r.items)}</tbody></table>
+      <div class="table-scroll"><table>${TABLE_HEAD}<tbody data-list="r${ri}">${itemRows(r.items)}</tbody></table></div>
       <div class="row" style="margin-top:6px"><button class="btn sm" data-ra="add">＋ 항목</button><button class="btn ghost sm" data-ra="even">확률 똑같이</button></div>
     </div>`).join('');
     overlapHint();
@@ -206,7 +206,7 @@ export function mount(el, x) {
         <button class="btn sm" data-wa="spin3">3회</button>
         <button class="btn ghost sm" data-wa="del" title="이 무료 룰렛 삭제">삭제</button>
       </div>
-      <table>${TABLE_HEAD}<tbody data-list="w${wi}">${itemRows(w.items)}</tbody></table>
+      <div class="table-scroll"><table>${TABLE_HEAD}<tbody data-list="w${wi}">${itemRows(w.items)}</tbody></table></div>
       <div class="row" style="margin-top:6px"><button class="btn sm" data-wa="add">＋ 항목</button><button class="btn ghost sm" data-wa="even">확률 똑같이</button></div>
     </div>`).join('') || '<div class="muted">아직 없어요. ＋ 무료 룰렛 추가로 만들어 보세요.</div>';
   }
