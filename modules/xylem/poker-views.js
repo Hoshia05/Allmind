@@ -1,6 +1,6 @@
 // What each audience may see. THREE serializers, each built on the server from an engine snapshot; nothing is filtered on the client.
 //   overlay (the stream, OBS) = public info only: hole cards appear only after a showdown
-//   team    (the public team page) = public info + chat's own two cards
+//   team    (the public team page) = public info + chat's own two cards + whether the friend test buttons are on (the legal actions are the vote's options)
 //   stan    (Stan's panel in the dashboard) = public info + Stan's own two cards and his legal actions
 // The assistant API's `poker` state is the overlay view. The only function that reads a side's hole cards is `holeCards`;
 // the public part asks it for nobody unless the hand ended in a showdown.
@@ -58,6 +58,7 @@ export function teamView(s) {
   v.side = 'team';
   v.feltVars = feltVars(s.felt);
   v.me = s.hand ? holeCards(s.hand, 'team') : null;
+  v.friend = !!s.friend;
   v.link = null; // viewers are already on the page
   return v;
 }

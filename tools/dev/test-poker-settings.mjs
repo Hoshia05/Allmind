@@ -12,7 +12,7 @@ import { collect, encrypt, decrypt } from '../../src/backup.js';
 test('defaults are the ones in the spec table', () => {
   assert.deepEqual(DEFAULTS, {
     betting: 'fixed', maxRaises: 4, stack: 1000, sb: 10, bb: 20, voteSec: 20, fallback: 'passive', endMode: 'either', hands: 10,
-    reward: 'none', rewardText: '', rewardSound: '', notices: true, teamPage: true,
+    reward: 'none', rewardText: '', rewardSound: '', notices: true, teamPage: true, friendTest: false,
     sound: { on: true, volume: 35 }, felt: 'burgundy',
   });
   assert.deepEqual(clean(), DEFAULTS);

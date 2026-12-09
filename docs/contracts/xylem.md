@@ -45,9 +45,15 @@ Details:
 ## Poker (Xylem 0.59.0, Phase 1)
 Heads-up hold'em, chat (one team, deciding by vote) against Stan. Three audiences, three serializers on the server:
 - **overlay** (OBS, and `poker` above): public info only.
-- **team page** (public listener, [public-page.md](public-page.md)): public info + chat's own two cards.
+- **team page** (public listener, [public-page.md](public-page.md)): public info + chat's own two cards, plus `friend` (boolean, 친구 테스트 모드 on; the buttons are the vote's own `options`).
 - **Stan's panel** (PIN-protected `/api/poker/*`): public info + Stan's own two cards and his legal actions.
 Each feed is built for its audience on the server; nothing is filtered in the browser.
+
+**친구 테스트 모드** (setting `friendTest`, default off, applies at once, not part of a preset): lets one friend vote from the team page without a live chat.
+- While it is on (and the page is open) poker registers the platform's one POST route, `POST /<token>/vote`, body `{"action": "<check|call|raise|raise2x|raisepot|allin|fold>"}`.
+  Answers: `204` (counted, or quietly ignored: illegal action, no open vote, Stan's turn, mode off in between), `400` (not a JSON object / no text `action`), `404` (mode off, wrong path/method/content type/token), `413` (over 256 bytes), `429` (more than 5 requests per second on the listener).
+- The friend is **one** voter with a fixed id no chat user can have; a new tap replaces its earlier vote; Chzzk chat votes count alongside; the vote window, timer and fallback are unchanged.
+- The route returns a status only, never a view; the team feed is the same as without the mode (never Stan's cards). Turning the mode off or ending the session removes the route (404) without changing the link.
 
 ## Not offered (stays on the Xylem page / dashboard)
 Donation-roulette test spins, any settings (roulette, draw, text styles, 공중전 mode, VTS throw settings), clearing logs or past winners,

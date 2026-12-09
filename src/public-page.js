@@ -1,11 +1,14 @@
 // "Public page" service: a tiny, separate HTTP listener a module can ask for (module.json "publicPage": true) to show ONE read-only page
 // to people outside the LAN (a tunnel such as Tailscale Funnel or Cloudflare Tunnel points at this port only).
-// It is not the dashboard: no dashboard routes, no /api, no cookies, no PIN or session reuse, no CORS, GET only.
+// It is not the dashboard: no dashboard routes, no /api, no cookies, no PIN or session reuse, no CORS, GET only
+// (one exception a module must ask for at runtime: a single POST action route, see setPost()).
 //   - Off by default. It listens only between start() and stop() (a module starts it for a live session), on 127.0.0.1 only.
 //   - It serves exactly what the module registers at start(): static files, small JSON reads and one live (SSE) feed.
 //     Everything else, and every malformed or tricky path, is the same empty 404.
 //   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
 //   - Live connections are capped; when the cap is hit, new ones get 503 and one log line per minute says so.
+// setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 5 requests/second for the whole listener).
+//   handler(body) → optional status (204 default, 400 = the visitor's input was bad); a throw is a 400. Nothing but this exact path and method.
 // Routes (path under the token → what to serve):  '' | 'app.js' | …: { body, type }   state: { json: () => value }   events: { live: () => [[event, data], …] }
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -13,6 +16,9 @@ import crypto from 'node:crypto';
 const DEFAULT_PORT = 8788;
 const MAX_URL = 200;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAX_BODY = 256;
+const POST_PER_SEC = 5;
+const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
 export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, log = () => {}, now = Date.now } = {}) {
@@ -22,6 +28,9 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
   const live = new Map();
   let lastCapLog = -Infinity;
   let rejected = 0;
+  let post = null;          // { name, handler } while a module has asked for its one POST route
+  let postWindow = -1;      // the whole-second bucket the rate limit counts in
+  let postCount = 0;
 
   const headers = (extra = {}) => ({
     'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', ...extra,
@@ -42,9 +51,51 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     try { res.write(payload); } catch { live.get(res)?.(); }
   };
 
+  const reply = (res, status) => { res.writeHead(status, headers({ 'Content-Type': 'text/plain; charset=utf-8' })); res.end(status === 204 ? undefined : String(status)); };
+  const rateOk = () => {
+    const w = Math.floor(now() / 1000);
+    if (w !== postWindow) { postWindow = w; postCount = 0; }
+    return ++postCount <= POST_PER_SEC;
+  };
+
+  // the one POST action: checked in order (path/token, content type, rate), then the body is read with a hard size cap
+  function handlePost(req, res, sub) {
+    const cur = post;
+    if (!cur || sub !== cur.name || !/^application\/json(\s*;|$)/i.test(req.headers['content-type'] || '')) return notFound(res);
+    if (!rateOk()) { res.writeHead(429, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1', Connection: 'close' })); return res.end('Too many requests'); }
+    const declared = Number(req.headers['content-length']);
+    if (declared > MAX_BODY) { res.writeHead(413, headers({ 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' })); return res.end('Too large'); }
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > MAX_BODY) {
+        done = true;
+        res.writeHead(413, headers({ 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }));
+        res.end('Too large');
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('error', () => { done = true; });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(res, 400); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(res, 400);
+      let status = 204;
+      try { if (post === cur) status = cur.handler(body) || 204; } catch { status = 400; }
+      reply(res, status === 400 ? 400 : 204);
+    });
+  }
+
   function handle(req, res) {
     try {
-      if (req.method !== 'GET' || !req.url || req.url.length > MAX_URL) return notFound(res);
+      const isPost = req.method === 'POST';
+      if ((req.method !== 'GET' && !isPost) || !req.url || req.url.length > MAX_URL) return notFound(res);
       const q = req.url.indexOf('?');
       const p = q < 0 ? req.url : req.url.slice(0, q);
       // only plain ASCII path characters: no %-escapes, backslashes, NULs or dot segments, so there is nothing to decode or normalise
@@ -52,6 +103,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       const [, first, ...rest] = p.split('/');
       if (!first || !token || !tokenOk(first)) return notFound(res);
       const sub = rest.join('/');
+      if (isPost) return rest.length === 1 ? handlePost(req, res, sub) : notFound(res);
       if (rest.length > 1 || !routes.has(sub)) return notFound(res);
       const r = routes.get(sub);
       if (r.live) return attachLive(req, res, r);
@@ -123,11 +175,19 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
         });
       });
     },
+    // a module's one POST action; null removes it. Works while running (the route appears/disappears at once, same link); stop() clears it
+    setPost(name, handler) {
+      if (!handler) { post = null; return; }
+      if (!SAFE_NAME.test(String(name)) || typeof handler !== 'function') throw new Error('POST 경로 이름이 올바르지 않아요');
+      if (post && post.name !== name) throw new Error('POST 경로는 하나만 쓸 수 있어요');
+      post = { name, handler };
+    },
     stop() {
       const srv = server;
       server = null;
       token = '';
       routes = new Map();
+      post = null;
       for (const [res, drop] of [...live]) { drop(); try { res.end(); } catch {} }
       live.clear();
       if (!srv) return Promise.resolve();

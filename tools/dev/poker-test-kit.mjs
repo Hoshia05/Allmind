@@ -44,15 +44,18 @@ export function fakeChat() {
 // stands in for the platform's public-page service (src/public-page.js): records what the module registers
 export function fakePublicPage() {
   const pg = {
-    running: false, starts: 0, stops: 0, token: 'TESTTOKEN', port: 8788, events: [], routes: null,
+    running: false, starts: 0, stops: 0, token: 'TESTTOKEN', port: 8788, events: [], routes: null, post: null,
     async start(routes) {
       pg.starts++; pg.running = true;
       const info = { token: pg.token, base: `/${pg.token}/`, port: pg.port };
       pg.routes = typeof routes === 'function' ? routes(info) : routes;
       return info;
     },
-    async stop() { pg.stops++; pg.running = false; pg.routes = null; },
+    async stop() { pg.stops++; pg.running = false; pg.routes = null; pg.post = null; },
     broadcast(event, data) { pg.events.push([event, data]); },
+    // the one POST action route (src/public-page.js setPost); pg.send(body) = what a visitor's POST would do: the handler's status, or 404 when none is registered
+    setPost(name, handler) { pg.post = handler ? { name, handler } : null; },
+    send(body) { return pg.running && pg.post ? (pg.post.handler(body) ?? 204) : 404; },
   };
   return pg;
 }

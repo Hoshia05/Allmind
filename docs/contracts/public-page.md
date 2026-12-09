@@ -11,7 +11,7 @@ A module that sets `"publicPage": true` in its `module.json` gets `ctx.publicPag
   A tunnel (Tailscale Funnel, Cloudflare Tunnel) points at this port and nothing else. The dashboard port is never to be tunneled.
 - **Off by default.** It listens only between `start()` and `stop()`. Each `start()` makes a new unguessable token (16 URL-safe characters, 96 random bits); every URL lives under
   `/<token>/`, so a link from an earlier run is dead.
-- GET only. No cookies, no PIN, no session, no CORS, no `/api`. Every other path, method or malformed URL gets the same empty `404 Not found`.
+- GET only, plus the one optional POST action below. No cookies, no PIN, no session, no CORS, no `/api`. Every other path, method or malformed URL gets the same empty `404 Not found`.
 - Responses carry `Content-Security-Policy` (own origin only), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
 - Live (SSE) connections are capped (200). Beyond that: `503` with `Retry-After`, and one log line a minute.
 - If the port is taken, `start()` rejects with a Korean error message and nothing is left listening.
@@ -20,6 +20,7 @@ A module that sets `"publicPage": true` in its `module.json` gets `ctx.publicPag
 ```js
 const info = await ctx.publicPage.start(routesOrFn);   // → { token, base: '/<token>/', port }
 ctx.publicPage.broadcast(event, data);                  // push to every live connection
+ctx.publicPage.setPost(name, handler | null);           // the ONE POST action route (below); null removes it
 await ctx.publicPage.stop();                            // closes the listener and every live connection
 ctx.publicPage.running; .token; .live; .address
 ```
@@ -31,7 +32,15 @@ ctx.publicPage.running; .token; .live; .address
 | `state: { json: () => value }` | a small JSON read (a throwing handler answers 404) |
 | `events: { live: () => [[event, data], …] }` | the SSE feed; the pairs are sent on connect, later `broadcast()` calls follow |
 
-Poker registers `''`, `app.js`, `app.css` and `events` only; its one update route is the SSE feed (instant votes and timer, one light connection per viewer, and an explicit `end` event when the session closes, after which the page stops reconnecting). `stop()` closes the listener and every connection, so the link is dead at once.
+### The POST action (`setPost`, added with Xylem poker's 친구 테스트 모드)
+`setPost('vote', (body) => status?)` opens exactly `POST /<token>/vote` and may be called, or cleared with `null`, while the listener runs (same link). Rules the platform enforces, not the module:
+- one POST route at a time (a second name throws); the name is `[A-Za-z0-9_-]{1,32}`; `stop()` clears it, and a new `start()` has none;
+- the token gates it like every route; any other path, method or a missing route is the same `404`;
+- `Content-Type: application/json` only (else `404`); body at most **256 bytes** (`413`, checked on `Content-Length` and while reading); must parse to a JSON object (else `400`);
+- **5 requests per second** for the whole listener, counted only for requests that reached the action (`429` beyond, `Retry-After: 1`);
+- the handler gets the parsed object and may return `400` (bad input); anything else, including `undefined`, is `204`; a throw is `400`. No body is ever returned, no cookies, no log line per request.
+
+Poker registers `''`, `app.js`, `app.css` and `events` only (plus `POST vote` through `setPost` while 친구 테스트 모드 is on); its one update route is the SSE feed (instant votes and timer, one light connection per viewer, and an explicit `end` event when the session closes, after which the page stops reconnecting). `stop()` closes the listener and every connection, so the link is dead at once.
 
 Only what the module registers is served. The module decides the content; it must hand out **only what that audience may see** (Xylem poker:
 chat's own cards, never Stan's — see [xylem.md](xylem.md), "Poker").

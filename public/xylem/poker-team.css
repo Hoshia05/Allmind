@@ -247,6 +247,16 @@ body > .rule { display: none; }
 .vote-fill.raise { background: linear-gradient(90deg, #b88322, #f2cf6c); }
 .vote-fill.fold { background: linear-gradient(90deg, #991e26, #e04750); }
 .vote-count { width: 26px; text-align: right; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-weight: 700; }
+.friend-btns { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.friend-btn {
+  min-height: 46px; padding: 8px 10px; border-radius: 10px; font: inherit; font-size: 15px; font-weight: 800; color: #fff7e0; cursor: pointer;
+  border: 1px solid rgba(232, 196, 106, 0.45); background: rgba(0, 0, 0, 0.42); touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.friend-btn.call { background: linear-gradient(180deg, #1f9a5b, #146a3d); }
+.friend-btn.raise { background: linear-gradient(180deg, #c3902b, #8a5f13); }
+.friend-btn.fold { background: linear-gradient(180deg, #a8242c, #6f151b); }
+.friend-btn:active { transform: translateY(1px); filter: brightness(0.92); }
+.friend-btn.picked { outline: 3px solid var(--gold-bright); outline-offset: 1px; }
 .vote-hint { font-size: 12px; color: var(--text-sub); text-align: center; padding-top: 2px; }
 
 .status-banner { padding: 11px 14px; text-align: center; font-size: 14px; font-weight: 800; color: var(--gold-bright); }

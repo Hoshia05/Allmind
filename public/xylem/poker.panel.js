@@ -199,6 +199,7 @@ export function mount(el, x) {
             <label class="pk-field pk-span2">보상 효과음 (사운드보드)<select class="pk-sel" id="s_rewardSound"><option value="">없음</option></select></label>
             <label class="pk-check pk-span2"><input type="checkbox" id="s_notices"><span>채팅에 진행 알림 보내기</span></label>
             <label class="pk-check pk-span2"><input type="checkbox" id="s_teamPage"><span>팀 카드 페이지 열기 (끄면 채팅은 카드를 못 봐요)</span></label>
+            <label class="pk-check pk-span2"><input type="checkbox" id="s_friendTest"><span>친구 테스트 모드 (팀 카드 페이지에 투표 버튼이 생겨요. 방송 없이 친구 한 명과 테스트할 때만 켜요)</span></label>
           </div>
         </section>
 
@@ -249,7 +250,7 @@ export function mount(el, x) {
     preview.clear();
     synth?.stopAll();
   }
-  const BOOLS = ['notices', 'teamPage'];
+  const BOOLS = ['notices', 'teamPage', 'friendTest'];
 
   function cardCls(c, v) {
     const r = v?.result;

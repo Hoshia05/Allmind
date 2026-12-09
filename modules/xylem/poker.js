@@ -11,6 +11,7 @@ import { readAsset } from './host.js';
 
 const DELAYS = { between: 8000, runout: 1800, end: 20000, notice: 3000, state: 120 };
 const NOTICE_QUEUE = 6;
+const FRIEND_UID = '\u0000friend';
 const LINK_MAX = 100; // chat's message limit (src/chzzkopen.js sendChat)
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
@@ -69,9 +70,10 @@ export class Poker {
   pageIdle() { return this.pageOp; }
 
   // ---------- views ----------
+  get friendOn() { return !!(this.settings.friendTest && this.pageInfo); }
   get link() { return this.settings.teamPage && this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
   _snap() {
-    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, actionNo: this.actionNo, felt: this.settings.felt, sound: this.settings.sound, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, now: this.clock.now() };
+    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, actionNo: this.actionNo, felt: this.settings.felt, sound: this.settings.sound, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, friend: this.friendOn, now: this.clock.now() };
   }
   overlayView() { return overlayView(this._snap()); }
   teamView() { return teamView(this._snap()); }
@@ -155,8 +157,24 @@ export class Poker {
         await this._openPage();
         if (this.pageInfo && this._alive()) this._announceLink(); // Stop may have landed while the listener was opening
       } else if (!want && this.pageInfo) await this._closePage('closed');
+      this._syncFriend();
       this._flush();
     });
+  }
+
+  // 친구 테스트 모드: while it is on (and the page is open) the public listener takes one POST action, <link>vote
+  _syncFriend() {
+    this.publicPage?.setPost?.('vote', this.friendOn ? (body) => this._friendVote(body) : null);
+  }
+
+  // the friend counts as one voter ('\u0000friend' can't be a chat id), replaces its own vote, and only ever acts inside chat's open vote.
+  // Visitor mistakes (illegal action, no open vote, Stan's turn) are ignored quietly; only a body without a text action is a 400.
+  _friendVote(body) {
+    if (typeof body?.action !== 'string') return 400;
+    const v = this.vote;
+    if (!this.friendOn || !v || this.clock.now() >= v.endsAt || this.hand?.status !== 'betting' || this.hand.toAct !== 'team') return 204;
+    if (v.box.cast(FRIEND_UID, body.action)) this._changed();
+    return 204;
   }
 
   // the link goes out as a message of its own (chat's limit is 100 characters), never inside a longer sentence

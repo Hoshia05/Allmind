@@ -17,6 +17,9 @@
   let ended = null; // set once the server says the session is over: nothing reconnects after that
   let voteEnd = 0;
   let voteTotalMs = 20000;
+  let picked = null;      // friend test mode: the button this viewer last tapped in the open vote
+  let pickedFor = 0;      // the vote (its endsAt) that choice belongs to
+  let sending = false;
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -187,7 +190,20 @@
         row.append(el('span', 'vote-cmd', `!${LABEL[o] || o}`), track, el('span', 'vote-count', String(n)));
         bars.append(row);
       }
-      vc.append(bars, el('div', 'vote-hint', '채팅창에 위 명령어를 쳐서 투표해요.'));
+      vc.append(bars);
+      if (v.friend) {
+        if (pickedFor !== v.vote.endsAt) { picked = null; pickedFor = v.vote.endsAt; }
+        const btns = el('div', 'friend-btns');
+        for (const o of v.vote.options || []) {
+          const b = el('button', `friend-btn ${fillClass(o)}${picked === o ? ' picked' : ''}`, LABEL[o] || o);
+          b.type = 'button';
+          b.addEventListener('click', () => vote(o));
+          btns.append(b);
+        }
+        vc.append(btns, el('div', 'vote-hint', '버튼을 눌러 투표해요. 다시 누르면 바꿀 수 있어요.'));
+      } else {
+        vc.append(el('div', 'vote-hint', '채팅창에 위 명령어를 쳐서 투표해요.'));
+      }
       shell.append(vc);
     } else if (v.result) {
       const resBox = el('section', 'plate result-banner');
@@ -212,6 +228,17 @@
 
     shell.append(placard());
     app.append(shell);
+  }
+
+  // friend test mode: one POST to <link>vote; the vote bar updates through the same live feed as every other vote
+  async function vote(action) {
+    if (sending || ended) return;
+    sending = true;
+    try {
+      const r = await fetch(`${base}vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+      if (r.ok) { picked = action; draw(); }
+    } catch {}
+    sending = false;
   }
 
   function sync() {
