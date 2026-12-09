@@ -339,10 +339,10 @@
     "dogfight.panel.js": "85ccfe888bd7d652e7d98f30b2576a9876bf5b4b5d5d92f712f44ef64dee8db2",
     "draw.html": "ab6cc20352af99a4724f8155e4ed277081bfbecb9e5073df24dc6d999b2886ce",
     "draw.layer.js": "9fc79d2c0674b59d6b6cc9988daf0d6f626e26172b8996d2c252db3db5d492a3",
-    "draw.panel.js": "5be4e7470ccb40f878f97c54abc85c1c13ab1ddd09a8f496a45a7c542f9a0228",
+    "draw.panel.js": "112060b1befc64d437b85f0673d123e13fc2a09314b01909b694d0e47d9f0cd7",
     "index.html": "4d25a0d686b47dee0cf5996a3c7c9677ba5d6b6d925c731ef71a1efaf6aaa0d5",
     "layer-kit.js": "00378f960fd7245c10167a9039daa9106f90a726f49a2d764247d28362edde90",
-    "layout.panel.js": "8ef48c662240dad8387156440c206600fddeab0e22cb29d5d60471969f69c783",
+    "layout.panel.js": "7c9dbb43f62df6749269e59702d2b33226866550601667f91e76b4605e7c49d3",
     "legacy-host.js": "32cd54af829cbfdbe1767f5f3e27817efb67b4d78d07cb9a321ab4e8eaedc613",
     "overlay-bus.js": "426d5842ca2d18885fb33cf2e85116ec316fb31573f465a445f4d23eaa0014d8",
     "overlay.html": "5622eee4cc0aa650fea150518370b36b5ffb072b52528eaf15b51014c7e8077f",
@@ -357,7 +357,7 @@
     "poker-team.css": "7d5e77ac8d6c5d705eb4248a2323dee7307168edd470d1e4640dea4f501d97e5",
     "poker-team.js": "52352dab894e46c8b5a5e619c002e93e5ac5fb4ac661c988a41a7bd22f14a6cf",
     "poker.layer.js": "94e035cdb18912328e3af16ade2c2b356ad25392e3ff3bc58211b0a9c4bbbeb8",
-    "poker.panel.js": "b9cef22b51c329186753a66a3e4c910e2e89f4bf28fa0c762d69820bba2a48c2",
+    "poker.panel.js": "d39685b2845d778e0f6d64b1713f2409f3e71ebbe43be5a011ca66ba2d22a9ad",
     "roulette-board.html": "f1e1da85a17e866efc6be5994ae05f96031fb89e10e777de54ff7c41007a82db",
     "roulette-board.layer.js": "f1f294a06ae0733eb085fd25ffddc23d0d8548cd9a3e835c7d33e35f02dbd599",
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",
@@ -369,7 +369,7 @@
     "text.panel.js": "ecadc2b821251092919ef99c2be2ffb44eba2ca57bc6e879265ec8a690eff918",
     "undo.js": "83c0de0715d2dae2c16e49755ab5fb6c0cae99022ddf1a9d028dedad62c52564",
     "vts.panel.js": "0467802dd1f7b07552f80c2136da9f8a095f97297ea2faf656ae85d7b9055031",
-    "xylem.css": "f5fce505f60b6b00bd59f1f603d5083a7f255371577af22febfc20e4df65808d",
-    "xylem.js": "30eb951082268c83423b1f27950fe683edc5f852908257e4c25b08eacce1e294"
+    "xylem.css": "5fe29b25a6c338b73700b80c242ff2b16de3a724b8c4d6a7a35d27c7cafc02ff",
+    "xylem.js": "2de061d7e6ab26c69168d4f93c9310d7778c8b50a729054563da6e752692714a"
   }
 }

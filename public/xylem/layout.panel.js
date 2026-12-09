@@ -529,7 +529,7 @@ export function mount(el, x) {
       <div class="lay-row ${l.id === sel ? 'sel' : ''} ${l.visible && !gh ? '' : 'hid'}" data-id="${esc(l.id)}">
         <button data-act="vis" title="${l.visible ? '이 배치에서 숨기기' : '이 배치에서 보이기'}" ${ro2 ? 'disabled' : ''}>${l.visible ? '👁' : '🚫'}</button>
         <button data-act="lock" title="${l.locked ? '잠금 해제' : '잠그기'}" ${ro2 ? 'disabled' : ''}>${l.locked ? '🔒' : '🔓'}</button>
-        <span class="nm">${esc(defOf(l)?.icon || moduleOf(l)?.icon || '▫')} ${esc(nameOf(l))}${gh ? ' <span class="muted small">(전체 숨김)</span>' : ''}</span>
+        <button type="button" class="nm" title="${esc(nameOf(l))}">${esc(defOf(l)?.icon || moduleOf(l)?.icon || '▫')} ${esc(nameOf(l))}${gh ? ' <span class="muted small">(전체 숨김)</span>' : ''}</button>
         <button data-act="up" title="앞으로" ${i === 0 || ro2 ? 'disabled' : ''}>▲</button>
         <button data-act="down" title="뒤로" ${i === list.length - 1 || ro2 ? 'disabled' : ''}>▼</button>
         ${moduleOf(l) ? '<button data-act="open" title="이 기능의 설정">설정 →</button>' : ''}

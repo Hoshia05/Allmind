@@ -13,6 +13,7 @@ const isRed = (c) => c[1] === 'd' || c[1] === 'h';
 
 const CSS = `
   .pk-panel {
+    container-type: inline-size; min-width: 0; overflow-wrap: anywhere;
     --gold: #e8c46a; --gold-bright: #f7df96; --gold-dark: #9c7426;
     --leather-bg: linear-gradient(180deg, #251b15 0%, #16100c 100%);
     --text-main: #f8f5ec; --text-sub: #d7cfb8; --text-muted: #a69c82;
@@ -35,8 +36,8 @@ const CSS = `
   }
   .pk-status-pill.live { background: rgba(35, 145, 90, 0.35); border-color: #48c982; color: #b7ffda; }
   .pk-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
-  .pk-col { display: flex; flex-direction: column; gap: 14px; }
-  @media (min-width: 768px) { .pk-grid { grid-template-columns: 1.05fr 0.95fr; gap: 16px; } }
+  .pk-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  @container (min-width: 720px) { .pk-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; } }
 
   .pk-sec {
     border-radius: 14px; padding: 15px 15px 16px;
@@ -53,40 +54,40 @@ const CSS = `
   .pk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .pk-in-row { display: flex; align-items: center; gap: 8px; }
   .pk-in-row .pk-in { flex: 1; min-width: 0; }
-  .pk-help { font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+  .pk-help { font-size: 14px; line-height: 1.5; color: var(--text-sub); }
   .pk-help b { color: var(--gold-bright); }
   .pk-warn { font-size: 12px; font-weight: 700; color: #ff9f7f; }
   .pk-warn:empty { display: none; }
 
   .pk-in, .pk-sel {
     width: 100%; padding: 8px 11px; border-radius: 8px; background: #120e0b;
-    border: 1px solid rgba(232, 196, 106, 0.35); color: #f7f4ec; font-family: var(--font-ui); font-size: 13.5px; font-weight: 600; outline: none;
+    border: 1px solid rgba(232, 196, 106, 0.35); color: #f7f4ec; font-family: var(--font-ui); font-size: 1rem; font-weight: 600; outline: none;
   }
-  .pk-in.mono { font-family: 'Consolas', monospace; font-size: 12.5px; }
+  .pk-in.mono { font-family: 'Consolas', monospace; font-size: 1rem; }
   .pk-in.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
   .pk-rules { display: grid; grid-template-columns: 1fr; gap: 10px; }
-  @media (min-width: 768px) { .pk-rules { grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
-  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; color: var(--gold); }
+  @container (min-width: 720px) { .pk-rules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: end; } .pk-span2 { grid-column: span 2; } }
+  .pk-field { display: flex; flex-direction: column; gap: 5px; font-size: 14px; font-weight: 700; color: var(--gold); }
   .pk-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-main); cursor: pointer; }
   .pk-check input { width: 16px; height: 16px; accent-color: var(--gold); }
 
   /* Casino Buttons */
   .pk-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; border-radius: 9px;
-    font-family: var(--font-ui); font-weight: 800; font-size: 14px; cursor: pointer;
+    font-family: var(--font-ui); font-weight: 800; font-size: 1rem; cursor: pointer;
     border: 1.5px solid rgba(255, 255, 255, 0.22);
     box-shadow: 0 3px 0 rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
     color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   }
   .pk-btn:disabled { opacity: 0.42; cursor: default; box-shadow: none; }
-  .pk-btn.sm { padding: 6px 10px; font-size: 13px; border-radius: 7px; }
+  .pk-btn.sm { padding: 6px 10px; font-size: 1rem; border-radius: 7px; }
   .pk-btn.call { background: linear-gradient(180deg, #23915a 0%, #13603a 100%); border-color: #50c283; }
   .pk-btn.fold { background: linear-gradient(180deg, #c8323a 0%, #8c1b22 100%); border-color: #e46b71; }
   .pk-btn.raise { background: linear-gradient(180deg, #efd07e 0%, #b98829 100%); border-color: #fff0bd; color: #211504; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); }
   .pk-btn.leather { background: linear-gradient(180deg, #32261d 0%, #1d1510 100%); border-color: var(--gold-dark); color: var(--gold-bright); }
 
   /* Live Hand */
-  .pk-label { font-size: 12px; font-weight: 700; color: var(--gold); margin: 8px 0 5px; }
+  .pk-label { font-size: 14px; font-weight: 700; color: var(--gold); margin: 8px 0 5px; }
   .pk-label:first-child { margin-top: 0; }
   .pk-cards { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .pk-card {
@@ -125,7 +126,7 @@ const CSS = `
   }
   .pk-badge {
     display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 11px; font-weight: 700;
+    background: rgba(232, 196, 106, 0.16); border: 1px solid var(--gold-dark); color: var(--gold-bright); font-size: 14px; font-weight: 700;
   }
   .pk-badge.rebuy { background: rgba(200, 50, 58, 0.25); border-color: #d95b62; color: #ffd5d8; }
   .pk-act-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
@@ -226,6 +227,11 @@ export function mount(el, x) {
       </div>
     </div>
   </div>`;
+
+  // Put the current hand before the infrequently used tunnel setup.
+  const primary = el.querySelector('.pk-col');
+  const sections = primary.querySelectorAll(':scope > section');
+  primary.insertBefore(sections[2], sections[1]);
 
   const $ = (id) => el.querySelector(`#${id}`);
   const FIELDS = ['betting', 'maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'fallback', 'endMode', 'hands', 'reward', 'rewardText', 'rewardSound', 'felt'];
