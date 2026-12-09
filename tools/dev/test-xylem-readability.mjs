@@ -94,7 +94,11 @@ test('isolated draw and poker reflow captures', async () => {
         await page.goto('http://test.local/embed');
         const frame = page.frameLocator('iframe');
         await frame.locator(id === 'draw' ? '#dwCtl button' : '#pkTable .pk-card').first().waitFor();
-        if (id === 'poker') assert.ok(await frame.locator('.pk-act-bar').evaluate(e=>[...e.children].every(b=>b.getBoundingClientRect().right<=e.getBoundingClientRect().right+1 && b.scrollWidth<=b.clientWidth+1)));
+        if (id === 'poker') {
+          assert.ok(await frame.locator('.pk-act-bar').evaluate(e=>[...e.children].every(b=>b.getBoundingClientRect().right<=e.getBoundingClientRect().right+1 && b.scrollWidth<=b.clientWidth+1)));
+          assert.ok(await frame.locator('#pkTable [data-act=check]').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight), 'primary action below embedded viewport');
+          assert.equal(await frame.locator('.pk-intro > p').isVisible(), false, 'verbose session help must be collapsed so live actions lead');
+        }
 
         if(process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/${id}-embedded.png`});
         await page.goto(`http://test.local/xylem/index.html#${id}`);
@@ -143,6 +147,10 @@ test('Text and Roulette fit and respond to coarse touch and keyboard', async () 
   try {
     await page.goto('http://test.local/xylem/index.html#text');
     await page.locator('#tText').waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Text document overflows');
+    const overflows=await page.locator('#xBody *').evaluateAll(nodes => nodes.filter(e=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e); return r.width>0 && (r.left < -1 || r.right>innerWidth+1) && !e.closest('iframe') && !['auto','scroll','hidden'].includes(c.overflowX);}).map(e=>e.tagName+'.'+String(e.className)));
+    assert.deepEqual(overflows, [], `Text elements outside viewport: ${overflows}`);
+    if (process.env.XYLEM_CAPTURES) await page.screenshot({path:`${process.env.XYLEM_CAPTURES}/text-320.png`,fullPage:true});
     await page.locator('#tText').fill('테스트');
     await page.locator('#tSend').focus();
     assert.equal(await page.locator('#tSend').evaluate(el => el.matches(':focus-visible')), true);
@@ -197,4 +205,42 @@ test('pack controls remain visible and focused after a changed poll', async () =
   await page.locator('.x-pack-options summary').click(); const menu=await page.locator('.x-pack-options > .row').boundingBox(); assert.ok(menu.x>=0 && menu.x+menu.width<=320,JSON.stringify(menu));
   await page.locator('.x-pack-options summary').focus(); state.pack.error='changed'; await page.waitForTimeout(2300); assert.equal(await page.locator('.x-pack-options summary').evaluate(e=>e===document.activeElement),true);
  } finally { await browser.close(); }
+});
+
+test('desktop pack rollback menu stays within the viewport', async () => {
+ const browser=await chromium.launch(); const page=await browser.newPage({viewport:{width:1280,height:800}});
+ const modules=Array.from({length:12},(_,i)=>({id:`m${i}`,name:`메뉴 ${i}`,panel:'test.panel.js'}));
+ const state={ok:true,allmind:'test',pack:{version:'1',active:true,builtin:'1',rollback:['2026.12.09-release-build-1234567890'],modules},overlays:{}};
+ await page.route('**/*',async r=>{const p=new URL(r.request().url()).pathname;
+  if(p==='/api/xylem/state')return r.fulfill({json:state});
+  if(p.endsWith('events'))return r.fulfill({contentType:'text/event-stream',body:''});
+  if(p==='/xylem/test.panel.js')return r.fulfill({contentType:'text/javascript',body:'export function mount(){}'});
+  if(p.startsWith('/xylem/'))try{return r.fulfill({contentType:p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html',body:await readFile('public'+p)});}catch{}
+  return r.fulfill({status:404,body:''}); });
+ try { await page.goto('http://test.local/xylem/index.html#m11'); await page.locator('[aria-current=page]').waitFor();
+  const nav=await page.locator('[aria-current=page]').boundingBox(); assert.ok(nav.x>=0 && nav.x+nav.width<=1280);
+  await page.locator('.x-pack-options summary').click(); const menu=await page.locator('.x-pack-options > .row').boundingBox(); assert.ok(menu.x>=0 && menu.x+menu.width<=1280,JSON.stringify(menu));
+  await page.locator('.x-pack-options summary').focus(); state.pack.error='changed'; await page.waitForTimeout(2300); assert.equal(await page.locator('.x-pack-options summary').evaluate(e=>e===document.activeElement),true);
+ } finally { await browser.close(); }
+});
+
+test('safe area padding is applied to shell and roulette sticky bar', async () => {
+  const css=await readFile('public/xylem/xylem.css','utf8');
+  assert.match(css,/\.x-top[^}]*safe-area-inset-top/s);
+  assert.match(css,/\.x-body[^}]*safe-area-inset-bottom/s);
+  assert.match(css,/#rsBar[^}]*safe-area-inset-bottom/s);
+});
+
+test('Poker form control boundaries contrast with green and charcoal felt', async () => {
+ const {FELTS}=await import('../../public/xylem/poker-felt.js');
+ const css=await readFile('public/xylem/poker.panel.js','utf8');
+ const m=css.match(/\.pk-in, \.pk-sel\s*\{[^}]*border:\s*1px solid #([0-9a-f]{6})/si); assert.ok(m);
+ const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)), border=[...rgb('#'+m[1]),1];
+ const blend=(f,b,a)=>f.map((v,i)=>v*a+b[i]*(1-a));
+ const lum=c=>c.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+ const ratio=(a,b)=>{const [x,y]=[lum(a),lum(b)].sort((x,y)=>x-y);return (y+.05)/(x+.05)};
+ for(const name of ['green','charcoal']) {
+  const f=FELTS[name], section=blend(rgb(f.mid),rgb(f.light),.62), edge=blend(border.slice(0,3),rgb('#120e0b'),border[3]);
+  const r=ratio(edge,section); console.log(`${name} control edge ${r.toFixed(2)}:1`); assert.ok(r>=3, `${name} boundary ${r.toFixed(2)}:1`);
+ }
 });

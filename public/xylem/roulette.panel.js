@@ -90,7 +90,7 @@ export function mount(el, x) {
       </div>
       <div class="hint" style="margin-top:8px">항목의 가중치는 비율이에요 (합이 100일 필요 없어요). 0이면 룰렛에서 빠져요. 등급 <b>자동</b>: 확률 5% 이하 = 전설, 15% 이하 = 희귀. 희귀는 금빛, 전설은 화면 번쩍 + 꽃가루로 축하하고, 안내판에도 등급이 표시돼요.</div>
     </section>
-    <div class="row" id="rsBar" style="position:sticky;bottom:0;margin:0;padding:10px 0;background:var(--bg);z-index:2">
+    <div class="row" id="rsBar" style="position:sticky;bottom:0;margin:0;background:var(--bg);z-index:2">
       <button class="btn accent" id="rsSave">저장</button>
       <button class="btn ghost" id="rsReset">되돌리기</button>
       <span class="hint" id="rsDirty"></span>
