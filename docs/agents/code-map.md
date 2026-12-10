@@ -4,6 +4,8 @@ Moved from [CLAUDE.md](../../CLAUDE.md). Read `CLAUDE.md` first for working rule
 
 ## Code map
 
+Server startup exit codes: a non-Allmind `EADDRINUSE` collision logs the port and exits with code `98`; a detected running Allmind exits with code `0`.
+
 - `src/server.js` — HTTP + SSE server, wires everything, all `/api/*` routes, the OBS-load
   guard, the 영도-active logic (auto tab switch), launcher/settings endpoints (local only).
 - `src/obs.js` — obs-websocket client (`call`, events re-emitted by name).

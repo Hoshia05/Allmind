@@ -52,6 +52,8 @@ const VERSION = '0.59.4';
 const args = new Set(process.argv.slice(1).filter((a) => a.startsWith('--')));
 const config = loadConfig();
 const PORT = config.server.port;
+// Stable process exit status used by dev tooling to classify a port collision.
+const EXIT_EADDRINUSE = 98;
 // Remote-access mode (docs/plans/archive/remote-access.md): off / lan / tailscale, migrated on read from server.host.
 let MODE = modeOf(config.server);
 
@@ -225,8 +227,9 @@ async function main() {
         setTimeout(() => process.exit(0), 500);
         return;
       }
+      console.error(`[server] EADDRINUSE: port :${PORT} is already in use (exit ${EXIT_EADDRINUSE})`);
       await win.alertBox(`포트 ${PORT}을(를) 다른 프로그램이 쓰고 있어서 Allmind를 시작할 수 없어요.\n설정 파일의 server.port 값을 바꿔 주세요:\n${configPath()}`);
-      process.exit(1);
+      process.exit(EXIT_EADDRINUSE);
     }
   }
 

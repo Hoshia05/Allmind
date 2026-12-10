@@ -212,6 +212,38 @@ after(async () => {
 
 const reloads = (c) => c.events.filter((e) => e.event === 'reload');
 
+test('server reports a deterministic exit code when its port is already in use', async () => {
+  const blocker = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+  await new Promise((resolve) => blocker.listen(0, '0.0.0.0', resolve));
+  const collisionPort = blocker.address().port;
+  const collisionConfig = path.join(tmp, 'collision-config.json');
+  const config = JSON.parse(fs.readFileSync(path.join(tmp, 'config.json'), 'utf8'));
+  config.server.port = collisionPort;
+  fs.writeFileSync(collisionConfig, JSON.stringify(config));
+  try {
+    const child = spawn(process.execPath, ['src/server.js'], {
+      cwd: ROOT,
+      env: { ...process.env, ALLMIND_DEV: '1', ALLMIND_CONFIG: collisionConfig, ALLMIND_DATA: path.join(tmp, 'collision-data'), ALLMIND_UPDATES_DIR: path.join(tmp, 'collision-updates'), ALLMIND_OBS_LOG_DIR: path.join(tmp, 'collision-obs-logs'), XYLEM_PACK_URL: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (d) => { output += d; });
+    child.stderr.on('data', (d) => { output += d; });
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 5000);
+    const [code, signal] = await once(child, 'close');
+    clearTimeout(timeout);
+    assert.equal(timedOut, false, `collision child timed out\\n${output}`);
+    assert.equal(signal, null);
+    assert.equal(code, 98, output);
+    assert.match(output, /EADDRINUSE/);
+    assert.match(output, new RegExp(`port :${collisionPort}\\b`));
+  } finally {
+    blocker.closeAllConnections();
+    await new Promise((resolve) => blocker.close(resolve));
+  }
+});
+
 test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad pack changes nothing, then rollback', async () => {
   const pid = server.pid;
   const builtinOverlay = fs.readFileSync(path.join(BUILTIN_DIR, 'roulette.html'));
