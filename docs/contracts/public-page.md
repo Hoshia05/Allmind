@@ -13,7 +13,7 @@ A module that sets `"publicPage": true` in its `module.json` gets `ctx.publicPag
   `/<token>/`, so a link from an earlier run is dead.
 - GET only, plus the one optional POST action below. No cookies, no PIN, no session, no CORS, no `/api`. Every other path, method or malformed URL gets the same empty `404 Not found`.
 - Responses carry `Content-Security-Policy` (own origin only), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
-- Live (SSE) connections are capped (200). Beyond that: `503` with `Retry-After`, and one log line a minute.
+- Live (SSE) connections are capped per client (10; the client is the tunnel's `Cf-Connecting-IP`, else the last `X-Forwarded-For` entry, else the socket address) and in total (200). A new feed is never refused for that: the oldest feed of that client, or the oldest of all, is closed instead, with one log line a minute. A socket that still has a response pending gets `503` and is closed when it asks for another live feed (no pipelined feeds).
 - If the port is taken, `start()` rejects with a Korean error message and nothing is left listening.
 
 ## API

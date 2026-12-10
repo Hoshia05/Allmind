@@ -117,9 +117,94 @@
     app.append(shell);
   }
 
+  // The vote card is built once per vote and then only updated in place (timer ring, counts, bars, the chosen button, the notice), so a button that
+  // is being pressed is never replaced while the finger is down. A full redraw happens only when something else on the table changes.
+  let voteCard = null;
+  const tableSig = (v) => {
+    const { now, vote, ...rest } = v;
+    return JSON.stringify([rest, vote && [vote.endsAt, vote.options]]);
+  };
+  const ringOf = (v) => {
+    const leftMs = Math.max(0, (v.vote.endsAt || 0) - (Date.now() + skew));
+    const pct = v.vote.endsAt ? Math.max(0, Math.min(100, Math.round((leftMs / voteTotalMs) * 100))) : 0;
+    return { pct, text: v.vote.endsAt ? `${Math.ceil(leftMs / 1000)}초` : '—' };
+  };
+  function buildVote(v) {
+    const node = el('section', 'plate vote-card');
+    const refs = { node, sig: tableSig(v), rows: new Map(), btns: new Map(), notice: null };
+    const vhead = el('div', 'vote-head');
+    const vtitle = el('div', 'vote-head-title');
+    refs.total = el('span', '');
+    vtitle.append(el('strong', '', '채팅 투표 중'), refs.total);
+    refs.ring = el('div', 'timer-ring');
+    refs.ringText = el('span', '');
+    refs.ring.append(refs.ringText);
+    vhead.append(vtitle, refs.ring);
+    node.append(vhead);
+
+    const bars = el('div', 'vote-bars');
+    for (const o of v.vote.options || []) {
+      const row = el('div', 'vote-row');
+      const track = el('span', 'vote-track');
+      const fill = el('i', `vote-fill ${fillClass(o)}`);
+      track.append(fill);
+      const count = el('span', 'vote-count', '0');
+      row.append(el('span', 'vote-cmd', `!${LABEL[o] || o}`), track, count);
+      refs.rows.set(o, { row, fill, count });
+      bars.append(row);
+    }
+    node.append(bars);
+    if (v.friend) {
+      if (pickedFor !== v.vote.endsAt) { picked = null; pickedFor = v.vote.endsAt; }
+      const btns = el('div', 'friend-btns');
+      for (const o of v.vote.options || []) {
+        const b = el('button', `friend-btn ${fillClass(o)}`, LABEL[o] || o);
+        b.type = 'button';
+        b.addEventListener('click', () => vote(o));
+        refs.btns.set(o, b);
+        btns.append(b);
+      }
+      refs.friend = true;
+      node.append(btns, el('div', 'vote-hint', '버튼을 눌러 투표해요. 다시 누르면 바꿀 수 있어요.'));
+    } else {
+      node.append(el('div', 'vote-hint', '채팅창에 위 명령어를 쳐서 투표해요.'));
+    }
+    paintVote(v, refs);
+    return refs;
+  }
+  function paintVote(v, refs) {
+    refs.total.textContent = `${v.vote.total || 0}명 참여 중`;
+    const { pct, text } = ringOf(v);
+    refs.ring.style.setProperty('--pct', String(pct));
+    refs.ringText.textContent = text;
+    const top = Math.max(0, ...Object.values(v.vote.counts || {}));
+    const scale = Math.max(1, top);
+    for (const [o, r] of refs.rows) {
+      const n = v.vote.counts?.[o] || 0;
+      r.row.className = `vote-row${top > 0 && n === top ? ' leader' : ''}`;
+      r.fill.style.width = `${Math.round((n / scale) * 100)}%`;
+      r.count.textContent = String(n);
+    }
+    for (const [o, b] of refs.btns) b.classList.toggle('picked', picked === o);
+    if (refs.friend) {
+      if (notice && !refs.notice) {
+        refs.notice = el('div', 'vote-hint friend-notice');
+        refs.notice.setAttribute('role', 'status');
+        refs.node.append(refs.notice);
+      }
+      if (refs.notice) {
+        if (notice) refs.notice.textContent = notice;
+        else { refs.notice.remove(); refs.notice = null; }
+      }
+    }
+  }
+  const repaintVote = () => { if (voteCard && view?.vote && voteCard.node.isConnected) paintVote(view, voteCard); };
+
   function draw() {
     if (ended) { drawEnded(ended); return; }
     const v = view;
+    if (v?.vote && voteCard && voteCard.node.isConnected && voteCard.sig === tableSig(v) && !!voteCard.friend === !!v.friend) { paintVote(v, voteCard); return; }
+    voteCard = null;
     app.replaceChildren();
     const shell = el('main', 'team-shell felt-bg');
     if (!v || v.phase === 'idle') {
@@ -166,49 +251,8 @@
 
     // Vote / Stan turn / Result
     if (v.vote) {
-      const vc = el('section', 'plate vote-card');
-      const vhead = el('div', 'vote-head');
-      const vtitle = el('div', 'vote-head-title');
-      vtitle.append(el('strong', '', '채팅 투표 중'), el('span', '', `${v.vote.total || 0}명 참여 중`));
-      const leftMs = Math.max(0, (v.vote.endsAt || 0) - (Date.now() + skew));
-      const left = Math.ceil(leftMs / 1000);
-      const pct = v.vote.endsAt ? Math.max(0, Math.min(100, Math.round((leftMs / voteTotalMs) * 100))) : 0;
-      const ring = el('div', 'timer-ring');
-      ring.style.setProperty('--pct', String(pct));
-      ring.append(el('span', '', v.vote.endsAt ? `${left}초` : '—'));
-      vhead.append(vtitle, ring);
-      vc.append(vhead);
-
-      const bars = el('div', 'vote-bars');
-      const counts = Object.values(v.vote.counts || {});
-      const top = Math.max(0, ...counts);
-      const scale = Math.max(1, top);
-      for (const o of v.vote.options || []) {
-        const n = v.vote.counts?.[o] || 0;
-        const row = el('div', `vote-row${top > 0 && n === top ? ' leader' : ''}`);
-        const track = el('span', 'vote-track');
-        const fill = el('i', `vote-fill ${fillClass(o)}`);
-        fill.style.width = `${Math.round((n / scale) * 100)}%`;
-        track.append(fill);
-        row.append(el('span', 'vote-cmd', `!${LABEL[o] || o}`), track, el('span', 'vote-count', String(n)));
-        bars.append(row);
-      }
-      vc.append(bars);
-      if (v.friend) {
-        if (pickedFor !== v.vote.endsAt) { picked = null; pickedFor = v.vote.endsAt; }
-        const btns = el('div', 'friend-btns');
-        for (const o of v.vote.options || []) {
-          const b = el('button', `friend-btn ${fillClass(o)}${picked === o ? ' picked' : ''}`, LABEL[o] || o);
-          b.type = 'button';
-          b.addEventListener('click', () => vote(o));
-          btns.append(b);
-        }
-        vc.append(btns, el('div', 'vote-hint', '버튼을 눌러 투표해요. 다시 누르면 바꿀 수 있어요.'));
-        if (notice) { const n = el('div', 'vote-hint friend-notice', notice); n.setAttribute('role', 'status'); vc.append(n); }
-      } else {
-        vc.append(el('div', 'vote-hint', '채팅창에 위 명령어를 쳐서 투표해요.'));
-      }
-      shell.append(vc);
+      voteCard = buildVote(v);
+      shell.append(voteCard.node);
     } else if (v.result) {
       const resBox = el('section', 'plate result-banner');
       const winner = v.result.split ? '무승부' : v.result.winners[0] === 'team' ? '우리 팀 승리!' : '호시아 승리';
@@ -243,18 +287,18 @@
       if (r.ok) { picked = action; say(''); } else say(RETRY);
     } catch { say(RETRY); }
     sending = false;
-    draw();
+    repaintVote();
   }
 
   function say(text) {
     notice = text;
     clearTimeout(noticeTimer);
-    if (text) noticeTimer = setTimeout(() => { notice = ''; draw(); }, 3000);
+    if (text) noticeTimer = setTimeout(() => { notice = ''; repaintVote(); }, 3000);
   }
 
   function sync() {
     const need = !!view?.vote?.endsAt && !ended;
-    if (need && timer === null) timer = setInterval(() => { if (view?.vote) draw(); }, 500);
+    if (need && timer === null) timer = setInterval(() => { if (view?.vote) repaintVote(); }, 500);
     else if (!need && timer !== null) { clearInterval(timer); timer = null; }
   }
   function show(v) {
@@ -274,6 +318,7 @@
   }
   function finish(reason) {
     ended = reason;
+    voteCard = null;
     if (timer !== null) { clearInterval(timer); timer = null; }
     drawEnded(reason);
   }

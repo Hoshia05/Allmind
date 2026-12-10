@@ -584,3 +584,173 @@ test('presets never hold the test switch: saving strips it, loading and stored f
   assert.equal(r.settings.stack, 700);
   assert.equal(r.settings.friendTest, false, 'never switched on by a file');
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Part 4: hardening of the public listener's live feed and of what poker pushes to it (poker security audit, 2026-12-10)
+function feed(port, path, headers = {}) {
+  return new Promise((resolve) => {
+    const out = { status: 0, closed: false };
+    const req = http.get({ host: '127.0.0.1', port, path, headers, agent: false }, (res) => {
+      out.status = res.statusCode;
+      res.on('data', () => {});
+      res.on('close', () => { out.closed = true; });
+      resolve(out);
+    });
+    out.close = () => req.destroy();
+    req.on('error', () => { out.closed = true; });
+    req.on('close', () => { out.closed = true; });
+  });
+}
+const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+
+test('live feeds: one client (by tunnel header, else socket address) is capped; its oldest feed goes first and others are not affected', async () => {
+  const { page, port, base } = await openPage({ maxLive: 50, maxPerClient: 3 });
+  const a = [];
+  for (let i = 0; i < 5; i++) a.push(await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.7' }));
+  await settle();
+  assert.equal(page.live, 3, 'three feeds for that client');
+  assert.deepEqual(a.map((f) => f.status), [200, 200, 200, 200, 200], 'nobody is refused');
+  assert.deepEqual(a.map((f) => f.closed), [true, true, false, false, false], 'the oldest two were dropped');
+  const other = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.8' });
+  const xff = await feed(port, `${base}events`, { 'X-Forwarded-For': '198.51.100.1, 203.0.113.9' });
+  await settle();
+  assert.equal(other.status, 200);
+  assert.equal(xff.status, 200);
+  assert.equal(page.live, 5, "other clients' feeds are kept");
+  const same = [];
+  for (let i = 0; i < 6; i++) same.push(await feed(port, `${base}events`)); // no header: the socket address (loopback) is the key
+  await settle();
+  assert.equal(page.live, 8, 'six header-less feeds from one address keep three');
+  assert.deepEqual(same.map((f) => f.closed), [true, true, true, false, false, false]);
+  await page.stop();
+});
+
+test('live feeds: when the whole listener is full the oldest feed is dropped instead of refusing the new viewer', async () => {
+  const logs = [];
+  let now = 1_000_000;
+  const { page, port, base } = await openPage({ maxLive: 2, maxPerClient: 2, log: (m) => logs.push(m), now: () => now });
+  const a = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.1' });
+  const b = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.2' });
+  const c = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.3' });
+  await settle();
+  assert.equal(c.status, 200, 'the new viewer gets in');
+  assert.equal(page.live, 2);
+  assert.deepEqual([a.closed, b.closed, c.closed], [true, false, false], 'the oldest went');
+  for (let i = 0; i < 4; i++) await feed(port, `${base}events`, { 'Cf-Connecting-IP': `203.0.113.${10 + i}` });
+  assert.equal(logs.length, 1, `one log line for the burst: ${JSON.stringify(logs)}`);
+  now += 61_000;
+  await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.99' });
+  assert.equal(logs.length, 2, 'and again a minute later');
+  await page.stop();
+});
+
+test('live feeds: a second feed request pipelined on a socket that still has a response pending is refused', async () => {
+  const { page, port, base } = await openPage({ maxLive: 50, maxPerClient: 50 });
+  const s = net.connect(port, '127.0.0.1');
+  await new Promise((r) => s.once('connect', r));
+  s.on('error', () => {});
+  s.on('data', () => {});
+  s.write(`GET ${base}events HTTP/1.1\r\nHost: x\r\n\r\n`.repeat(6));
+  await settle(300);
+  assert.equal(page.live, 1, 'only the first of six pipelined feeds is served');
+  s.destroy();
+  await settle(100);
+  assert.equal(page.live, 0);
+  // an ordinary keep-alive client is unaffected: a page request, then its feed, on one socket
+  const k = net.connect(port, '127.0.0.1');
+  await new Promise((r) => k.once('connect', r));
+  let got = '';
+  k.on('data', (c) => { got += c; });
+  k.on('error', () => {});
+  k.write(`GET ${base} HTTP/1.1\r\nHost: x\r\n\r\n`);
+  await settle(150);
+  k.write(`GET ${base}events HTTP/1.1\r\nHost: x\r\n\r\n`);
+  await settle(150);
+  assert.equal(page.live, 1);
+  assert.equal((got.match(/HTTP\/1\.1 200/g) || []).length, 2, 'both answered');
+  k.destroy();
+  await page.stop();
+});
+
+test('idle sockets that never send a request are closed soon after the header timeout, not half a minute later', async () => {
+  const { page, port } = await openPage();
+  const t0 = Date.now();
+  const s = net.connect(port, '127.0.0.1');
+  s.on('error', () => {});
+  s.on('data', () => {});
+  await new Promise((r) => s.once('close', r));
+  const ms = Date.now() - t0;
+  assert.ok(ms < 14000, `closed after ${ms} ms`);
+  await page.stop();
+});
+
+// poker side: what the team page is sent
+const pageStates = (pg) => pg.events.filter(([ev]) => ev === 'state');
+function chatTurn(extra = {}) {
+  const t = setup({ settings: { friendTest: true, voteSec: 60, ...extra } });
+  return t;
+}
+
+test('team-page feed: at most one state a second, the last state always goes out, the overlay and panel keep their 120 ms pace', async () => {
+  const { p, pg, clock, chat } = chatTurn();
+  const overlay = [];
+  p.ch.send = (ev, d) => { if (ev === 'state') overlay.push(d); };
+  await p.startSession();
+  p.stanAct('call');
+  clock.advance(1000);
+  const before = pageStates(pg).length;
+  overlay.length = 0;
+  for (let i = 0; i < 40; i++) { chat.say(`u${i}`, i % 2 ? '!체크' : '!레이즈'); clock.advance(100); } // 4 s of steady votes
+  const sent = pageStates(pg).length - before;
+  assert.ok(sent <= 5, `${sent} page states in 4 s`);
+  assert.ok(overlay.length >= 30, `the overlay still gets about every 120 ms (${overlay.length})`);
+  clock.advance(1100);
+  assert.equal(pageStates(pg).at(-1)[1].vote.total, 40, 'the page ends up with every vote');
+  await p.stopSession();
+});
+
+test('team-page feed: a change that is only the clock is not sent, and an identical re-vote changes nothing', async () => {
+  const { p, pg, clock } = chatTurn();
+  await p.startSession();
+  p.stanAct('call');
+  clock.advance(2000);
+  pg.send({ action: 'raise', id: p.teamView().voteId });
+  clock.advance(2000);
+  const n = pageStates(pg).length;
+  for (let i = 0; i < 30; i++) { pg.send({ action: 'raise', id: p.teamView().voteId }); clock.advance(100); }
+  p._changed();
+  clock.advance(3000);
+  assert.equal(pageStates(pg).length, n, 'nothing new to say');
+  assert.equal(clock.pending > 0, true);
+  await p.stopSession();
+});
+
+test('friend test switch: it is off again after the session closes or ends, and the next session has no vote route', async () => {
+  const { p, pg, clock } = chatTurn();
+  await p.startSession();
+  assert.equal(pg.post?.name, 'vote');
+  await p.stopSession();
+  assert.equal(p.settings.friendTest, false, 'cleared when Stop closes the session');
+  await p.startSession();
+  assert.equal(pg.post, null, 'the new session starts without the route');
+  assert.equal(p.teamView().friend, false);
+  await p.stopSession();
+
+  const e = chatTurn({ endMode: 'hands', hands: 1 });
+  await e.p.startSession();
+  e.p.updateSettings({ friendTest: true });
+  e.p.stanAct('fold');
+  e.clock.advance(30_000);
+  for (let i = 0; i < 20 && e.p.phase !== 'idle'; i++) e.clock.advance(30_000);
+  assert.equal(e.p.phase, 'idle');
+  assert.equal(e.p.settings.friendTest, false, 'cleared when the session ends by itself');
+});
+
+test('friend test switch: it is not written to poker.json (it is never read back either)', () => {
+  const store = fakeHost();
+  const { p } = (() => { const clock = fakeClock(); const pp = new Poker({ chat: fakeChat(), pack: fakePack(), publicPage: fakePublicPage(), clock, deal: () => DECK, delays: DELAYS, log: () => {} }); return { p: pp }; })();
+  p.updateSettings({ friendTest: true, stack: 1234 });
+  assert.equal(store.get('poker').settings.stack, 1234);
+  assert.equal('friendTest' in store.get('poker').settings, false);
+  assert.equal(p.settings.friendTest, true, 'the live switch is untouched');
+});

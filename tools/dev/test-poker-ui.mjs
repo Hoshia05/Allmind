@@ -377,3 +377,47 @@ test('the real poker-sounds.js plays in the overlay and in the panel preview, wi
   await pokerLayer(false);
   await audio.close();
 });
+
+// Friend test mode: the vote card is built once per vote. A button held across a refresh stays the same element, so the tap still counts.
+test('team page: a vote button held across the periodic refresh keeps its click, and the counts still update in place', async () => {
+  await api('/api/poker/stop', {});
+  await api('/api/poker/settings', { settings: { betting: 'fixed', endMode: 'either', hands: 10, voteSec: 60, teamPage: true, friendTest: true } });
+  await api('/api/poker/public-url', { url: 'https://poker.example.com' });
+  assert.ok((await api('/api/poker/start', {})).ok);
+  let team = null;
+  const base = (await stanView()).teamLink.replace('https://poker.example.com', '');
+  for (let i = 0; i < 40 && !team?.vote; i++) {
+    const v = await stanView();
+    if (v.legal) await api('/api/poker/act', { action: v.legal.actions.includes('call') ? 'call' : 'check' });
+    await new Promise((r) => setTimeout(r, 300));
+    team = await firstState(`${PUB}${base}events`);
+  }
+  assert.ok(team?.vote && team.friend, 'chat has an open vote with the buttons on');
+
+  browser ||= await chromium.launch({ headless: true });
+  const page = await (await browser.newContext({ viewport: { width: 400, height: 900 } })).newPage();
+  let posts = 0;
+  page.on('request', (r) => { if (r.method() === 'POST') posts++; });
+  await page.goto(`${PUB}${base}`);
+  await page.waitForSelector('.friend-btn');
+  await page.evaluate(() => { document.querySelector('.friend-btn').dataset.mark = 'first'; document.querySelector('.vote-card').dataset.mark = 'card'; });
+
+  // press, wait through more than one refresh (the page redraws every 500 ms), release
+  const box = await page.locator('.friend-btn').first().boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(1300);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.equal(posts, 1, 'the held tap sent one vote');
+  assert.equal(await page.evaluate(() => document.querySelector('.friend-btn')?.dataset.mark), 'first', 'the button is the same element after the refreshes');
+
+  // the vote lands in the bars without rebuilding the card
+  await page.waitForFunction(() => [...document.querySelectorAll('.vote-count')].some((n) => n.textContent === '1'), null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelector('.vote-card')?.dataset.mark), 'card', 'the card was updated, not rebuilt');
+  assert.ok(await page.evaluate(() => document.querySelector('.friend-btn.picked')), 'the chosen button is marked');
+  const ring = await page.evaluate(() => document.querySelector('.timer-ring span').textContent);
+  await page.waitForTimeout(1500);
+  assert.notEqual(await page.evaluate(() => document.querySelector('.timer-ring span').textContent), ring, 'the timer still counts down');
+  await api('/api/poker/stop', {});
+});

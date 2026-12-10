@@ -22,7 +22,7 @@ test('anything else is not a vote', () => {
 test('one vote per viewer; a later vote replaces an earlier one', () => {
   const b = new VoteBox(['fold', 'call', 'raise']);
   assert.equal(b.cast('u1', 'call'), true);
-  assert.equal(b.cast('u1', 'call'), true);
+  assert.equal(b.cast('u1', 'call'), false, 'the same vote again changes nothing');
   assert.deepEqual(b.counts(), { call: 1 });
   assert.equal(b.cast('u1', 'fold'), true);
   assert.deepEqual(b.counts(), { fold: 1 });

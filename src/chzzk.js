@@ -484,7 +484,7 @@ export class Chzzk extends EventEmitter {
       kind,
       amount: extras.payAmount ?? null,
       donationType: extras.donationType || null, // CHAT | VIDEO | MISSION …
-      months: extras.month ?? null,
+      months: Number(extras.month) || null,
     };
   }
 

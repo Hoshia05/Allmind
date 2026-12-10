@@ -6,7 +6,8 @@
 //   - It serves exactly what the module registers at start(): static files, small JSON reads and one live (SSE) feed.
 //     Everything else, and every malformed or tricky path, is the same empty 404.
 //   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
-//   - Live connections are capped; when the cap is hit, new ones get 503 and one log line per minute says so.
+//   - Live connections are capped per client (the tunnel's Cf-Connecting-IP / X-Forwarded-For, else the socket address) and in total. A new feed is never refused:
+//     over a cap, the oldest feed of that client (or the oldest of all) is dropped, and one log line per minute says so. One socket serves one live feed at a time.
 // setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 20 well-formed requests/second for the whole listener,
 //   at most 4 bodies being read at once, each cut off after 3 seconds).
 //   handler(body) → optional status (204 default, 400 = the visitor's input was bad); a throw is a 400. Nothing but this exact path and method.
@@ -16,6 +17,7 @@ import crypto from 'node:crypto';
 
 const DEFAULT_PORT = 8788;
 const MAX_URL = 200;
+const MAX_PER_CLIENT = 10;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY = 256;
 const POST_PER_SEC = 20;
@@ -24,11 +26,13 @@ const POST_BODY_MS = 3000;
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
-export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxPerClient = MAX_PER_CLIENT, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
   let server = null;
   let token = '';
   let routes = new Map();
-  const live = new Map();
+  const live = new Map();        // response → drop(), oldest first
+  const liveKey = new WeakMap(); // response → the client it belongs to
+  const pending = new WeakMap(); // socket → responses not finished yet
   let lastCapLog = -Infinity;
   let rejected = 0;
   let post = null;          // { name, handler } while a module has asked for its one POST route
@@ -45,6 +49,16 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const b = Buffer.from(token);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
+  // who a request is from: the tunnel's own header when there is one (the listener is loopback-only, so only the tunnel or a local process sets it),
+  // else the last X-Forwarded-For entry (the one the nearest proxy appended), else the socket address
+  const clientOf = (req) => {
+    const h = req.headers;
+    const cf = String(h['cf-connecting-ip'] || '').trim();
+    if (cf) return cf.slice(0, 64);
+    const xff = String(h['x-forwarded-for'] || '').split(',').pop().trim();
+    return (xff || req.socket.remoteAddress || '').slice(0, 64);
+  };
+  const dropFeed = (res) => { live.get(res)?.(); try { res.end(); } catch {} };
   const sse = (res, ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
   const writeLive = (res, payload) => {
     if (res.writableEnded || res.destroyed || res.writableLength > maxBuffer) {
@@ -107,6 +121,13 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
   }
 
   function handle(req, res) {
+    const sock = req.socket;
+    const others = pending.get(sock) || 0;
+    pending.set(sock, others + 1);
+    let settled = false;
+    const settle = () => { if (!settled) { settled = true; pending.set(sock, (pending.get(sock) || 1) - 1); } };
+    res.on('finish', settle);
+    res.on('close', settle);
     try {
       const isPost = req.method === 'POST';
       if ((req.method !== 'GET' && !isPost) || !req.url || req.url.length > MAX_URL) return notFound(res);
@@ -120,7 +141,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       if (isPost) return rest.length === 1 ? handlePost(req, res, sub) : notFound(res);
       if (rest.length > 1 || !routes.has(sub)) return notFound(res);
       const r = routes.get(sub);
-      if (r.live) return attachLive(req, res, r);
+      if (r.live) return others ? busy(res) : attachLive(req, res, r);
       if (r.json) {
         const body = JSON.stringify(r.json());
         res.writeHead(200, headers({ 'Content-Type': 'application/json; charset=utf-8' }));
@@ -134,16 +155,19 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     }
   }
 
+  const busy = (res) => { res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10', Connection: 'close' })); res.end('Busy'); };
+
   function attachLive(req, res, r) {
-    if (live.size >= maxLive) {
+    const who = clientOf(req);
+    const mine = [...live.keys()].filter((o) => liveKey.get(o) === who);
+    if (mine.length >= maxPerClient || live.size >= maxLive) {
+      dropFeed(mine.length >= maxPerClient ? mine[0] : live.keys().next().value);
       rejected++;
       if (now() - lastCapLog >= 60000) {
         lastCapLog = now();
-        log(`[public-page] 동시 접속 ${maxLive}명이 가득 찼어요 (거절한 접속 ${rejected}건)`);
+        log(`[public-page] 접속이 많아서 오래된 접속 ${rejected}개를 정리했어요 (전체 ${maxLive}개, 한 곳당 ${maxPerClient}개)`);
         rejected = 0;
       }
-      res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' }));
-      return res.end('Busy');
     }
     res.writeHead(200, headers({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
     res.write('retry: 3000\n\n');
@@ -152,6 +176,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const ping = setInterval(() => writeLive(res, ': ping\n\n'), 15000);
     ping.unref?.();
     live.set(res, drop);
+    liveKey.set(res, who);
     req.on('close', drop);
     res.on('close', drop);
     res.on('error', drop);
@@ -167,7 +192,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       if (server) return Promise.reject(new Error('공개 페이지가 이미 열려 있어요'));
       return new Promise((resolve, reject) => {
         const t = crypto.randomBytes(12).toString('base64url');
-        const srv = http.createServer(handle);
+        const srv = http.createServer({ connectionsCheckingInterval: 2000 }, handle);
         srv.headersTimeout = 10000;
         srv.requestTimeout = 10000;
         srv.keepAliveTimeout = 5000;

@@ -93,7 +93,8 @@ export class PokerStore {
   }
 
   _save() {
-    saveState('poker', { settings: this.settings, presets: this.presets, defaultName: this.defaultName, activeName: this.activeName, publicUrl: this.publicUrl });
+    const { friendTest, ...settings } = this.settings; // the test switch is never written (it is never read back either)
+    saveState('poker', { settings, presets: this.presets, defaultName: this.defaultName, activeName: this.activeName, publicUrl: this.publicUrl });
   }
   presetNames() { return Object.keys(this.presets); }
   preset(name) { return this.presets[name] ? { ...this.presets[name] } : null; }

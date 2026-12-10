@@ -16,10 +16,12 @@ export class VoteBox {
     this.legal = new Set(legal);
     this.votes = new Map(); // viewer id → action
   }
-  // false when the viewer has no id or the action is not legal right now (an earlier vote then stays)
+  // true only when the vote changed something; false when the viewer has no id, the action is not legal right now (an earlier vote then stays) or it is the same vote again
   cast(uid, action) {
     if (!uid || !this.legal.has(action)) return false;
-    this.votes.set(String(uid), action);
+    const id = String(uid);
+    if (this.votes.get(id) === action) return false;
+    this.votes.set(id, action);
     return true;
   }
   get total() { return this.votes.size; }

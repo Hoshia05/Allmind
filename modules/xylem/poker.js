@@ -10,7 +10,7 @@ import { overlayView, teamView, stanView, actionLabel, whoLabel } from './poker-
 import crypto from 'node:crypto';
 import { readAsset } from './host.js';
 
-const DELAYS = { between: 8000, runout: 1800, end: 20000, notice: 3000, state: 120 };
+const DELAYS = { between: 8000, runout: 1800, end: 20000, notice: 3000, state: 120, page: 1000 };
 const NOTICE_QUEUE = 6;
 const FRIEND_UID = '\u0000friend';
 const LINK_MAX = 100; // chat's message limit (src/chzzkopen.js sendChat)
@@ -41,7 +41,9 @@ export class Poker {
     this.sessionEnd = null;   // { reason, winner } once the session is over
     this.pageInfo = null;     // { token, base, port } while the public listener is open
     this.warning = null;
-    this.timers = { vote: null, runout: null, next: null, end: null, state: null, notice: null };
+    this.timers = { vote: null, runout: null, next: null, end: null, state: null, notice: null, page: null };
+    this.pageSentAt = -Infinity; // when the team page was last sent a state, and what it was (without the clock)
+    this.pageSent = null;
     this.noticeQueue = [];
     this.lastNoticeAt = -Infinity;
     this.starting = false;
@@ -94,7 +96,25 @@ export class Poker {
   _flush() {
     this.ch.send('state', this.overlayView());
     this.stanCh.send('state', this.stanView());
-    if (this.pageInfo) this.publicPage?.broadcast('state', this.teamView());
+    this._pushPage();
+  }
+  // the team page may be watched by hundreds of viewers: it gets a state at most once a second (delays.page), never one that differs only in the clock,
+  // and always the latest one (the overlay and Stan's panel keep the 120 ms pace)
+  _pushPage() {
+    if (!this.pageInfo || !this.publicPage) return;
+    const view = this.teamView();
+    const { now, ...rest } = view;
+    const key = JSON.stringify(rest);
+    if (key === this.pageSent) { this._untimer('page'); return; }
+    const wait = this.pageSentAt + this.delays.page - this.clock.now();
+    if (wait > 0) {
+      if (this.timers.page == null) this._timer('page', wait, () => this._pushPage());
+      return;
+    }
+    this._untimer('page');
+    this.pageSentAt = this.clock.now();
+    this.pageSent = key;
+    this.publicPage.broadcast('state', view);
   }
 
   // ---------- chat notices (paced; the team-page link is sent even with notices off) ----------
@@ -213,6 +233,9 @@ export class Poker {
     if (!page) return;
     this.noticeQueue = this.noticeQueue.filter((item) => item.token !== page.token);
     try { this.publicPage.broadcast('state', this.teamView()); this.publicPage.broadcast('end', { reason }); } catch {}
+    this._untimer('page');
+    this.pageSent = null;
+    this.pageSentAt = -Infinity;
     this.pageInfo = null;
     this.warning = null;
     await this.publicPage?.stop().catch((e) => this.log(`공개 페이지를 닫지 못했어요: ${e.message}`));
@@ -247,6 +270,7 @@ export class Poker {
     this.sessionEnd = null;
     this.handNo = 0;
     this.actionNo = 0;
+    if (this.settings.friendTest) this.store.update({ friendTest: false }); // the test switch is for one session
     await this._queuePage(() => this._closePage('over'));
     this._flush();
   }
