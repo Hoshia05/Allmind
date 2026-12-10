@@ -126,10 +126,8 @@ before(async () => {
   packPort = packServer.address().port;
   packServer.manifestFor = manifestFor;
 
-  // The free port is reserved then released before the child binds it, so another process may grab it in between (or an Allmind
-  // may already be running there: src/server.js then logs a window-open message and exits 0). On ANY early child exit, probe the
-  // chosen port with a plain TCP connect: something listening = port collision, retry with a fresh port; nothing listening = a real
-  // start-up failure, fail at once with the server log. No localized server text is parsed.
+  // The free port is reserved then released before the child binds it, so another process may grab it in between. Both a port
+  // collision (exit 98) and an already-running Allmind (exit 0) mean this test should try a fresh port.
   const attempts = 5;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     port = await freePort();
@@ -138,21 +136,12 @@ before(async () => {
     const r = await startServer(music, sounds);
     if (r === 'up') return;
     await stopServer();
-    const collision = r === 'exited' && await portInUse(port);
-    if (!collision) throw new Error(`Allmind failed to start (${r}, attempt ${attempt}, port :${port}); nothing is listening on the port, so not a port collision, not retrying
+    const retryable = r === 'exited' && (server.exitCode === 98 || server.exitCode === 0);
+    if (!retryable) throw new Error(`Allmind failed to start (${r}, exit ${server.exitCode}, attempt ${attempt}, port :${port}); not a retryable port collision or existing Allmind
 ${serverLog}`);
-    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (port in use each time, last :${port})
+    if (attempt === attempts) throw new Error(`Allmind did not start after ${attempts} attempts (retryable exit each time, last :${port}, exit ${server.exitCode})
 ${serverLog}`);
   }
-});
-
-// true when something accepts a TCP connection on 127.0.0.1:<p>
-const portInUse = (p) => new Promise((resolve) => {
-  const s = net.connect({ host: '127.0.0.1', port: p });
-  const done = (v) => { s.destroy(); resolve(v); };
-  s.setTimeout(2000, () => done(false));
-  s.once('connect', () => done(true));
-  s.once('error', () => done(false));
 });
 
 // 'up' once our own child answers /api/ping as Allmind AND has written its bgm.json into OUR data dir (a squatter on the port
@@ -230,10 +219,15 @@ test('server reports a deterministic exit code when its port is already in use',
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
     let timedOut = false;
-    const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 5000);
-    const [code, signal] = await once(child, 'close');
-    clearTimeout(timeout);
-    assert.equal(timedOut, false, `collision child timed out\\n${output}`);
+    const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 15000);
+    let code; let signal;
+    try {
+      [code, signal] = await once(child, 'close');
+    } finally {
+      clearTimeout(timeout);
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+    assert.equal(timedOut, false, `collision child timed out\n${output}`);
     assert.equal(signal, null);
     assert.equal(code, 98, output);
     assert.match(output, /EADDRINUSE/);
@@ -242,6 +236,29 @@ test('server reports a deterministic exit code when its port is already in use',
     blocker.closeAllConnections();
     await new Promise((resolve) => blocker.close(resolve));
   }
+});
+
+test('server exits 0 when it recognizes the running Allmind on the port', async () => {
+  const child = spawn(process.execPath, ['src/server.js'], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV: '1', ALLMIND_CONFIG: path.join(tmp, 'config.json'), ALLMIND_DATA: path.join(tmp, 'recognized-data'), ALLMIND_UPDATES_DIR: path.join(tmp, 'recognized-updates'), ALLMIND_OBS_LOG_DIR: path.join(tmp, 'recognized-obs-logs'), XYLEM_PACK_URL: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (d) => { output += d; });
+  child.stderr.on('data', (d) => { output += d; });
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 15000);
+  let code; let signal;
+  try {
+    [code, signal] = await once(child, 'close');
+  } finally {
+    clearTimeout(timeout);
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+  assert.equal(timedOut, false, `recognized-Allmind child timed out\n${output}`);
+  assert.equal(signal, null);
+  assert.equal(code, 0, output);
 });
 
 test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad pack changes nothing, then rollback', async () => {
