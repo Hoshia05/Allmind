@@ -306,24 +306,24 @@ test('public page: live feed delivers the hello and later broadcasts; a stopped 
   await page.stop();
 });
 
-test('public page: at the live connection cap the oldest feed is dropped, nobody is refused, and one log line a minute says so', async () => {
+test('public page: at the live connection cap existing viewers keep their feed, a newcomer with none is refused, and one log line a minute says so', async () => {
   const port = await freePort();
   const logs = [];
   let now = 1_000_000;
   const page = createPublicPage({ port, maxLive: 2, maxPerClient: 2, log: (...a) => logs.push(a.join(' ')), now: () => now });
   const { base } = await page.start(SECRET_ROUTES());
-  const open = (ip) => new Promise((resolve) => { const req = http.get({ host: '127.0.0.1', port, path: `${base}events`, agent: false, headers: { 'Cf-Connecting-IP': ip } }, (res) => resolve({ req, res })); });
+  const open = (ip) => new Promise((resolve) => { const req = http.get({ host: '127.0.0.1', port, path: `${base}events`, agent: false, headers: { 'Cf-Connecting-IP': ip } }, (res) => { const o = { req, res, closed: false }; res.on('close', () => { o.closed = true; }); res.resume(); resolve(o); }); });
   const a = await open('203.0.113.1'); const b = await open('203.0.113.2');
   assert.equal(a.res.statusCode, 200); assert.equal(b.res.statusCode, 200);
   assert.equal(page.live, 2);
-  const opened = [];
-  for (let i = 0; i < 5; i++) { const c = await open(`203.0.113.${10 + i}`); assert.equal(c.res.statusCode, 200, 'a new viewer is never refused'); opened.push(c); }
+  for (let i = 0; i < 5; i++) assert.equal((await open(`203.0.113.${10 + i}`)).res.statusCode, 503, 'a newcomer with no feed is refused');
   assert.equal(page.live, 2, 'the cap holds');
-  assert.equal(logs.length, 1, `one log line for five dropped feeds: ${JSON.stringify(logs)}`);
+  assert.ok(!a.closed && !b.closed, 'nobody who was connected lost their feed');
+  assert.equal(logs.length, 1, `one log line for five refusals: ${JSON.stringify(logs)}`);
   now += 61_000;
-  opened.push(await open('203.0.113.99'));
+  await open('203.0.113.99');
   assert.equal(logs.length, 2, 'and again a minute later');
-  for (const c of [a, b, ...opened]) c.req.destroy();
+  for (const c of [a, b]) c.req.destroy();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(page.live, 0);
   await page.stop();

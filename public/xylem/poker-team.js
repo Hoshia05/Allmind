@@ -282,10 +282,12 @@
   async function vote(action) {
     if (sending || ended) return;
     sending = true;
+    const id = view?.voteId;
     try {
-      const r = await fetch(`${base}vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id: view?.voteId }) });
-      if (r.ok) { picked = action; say(''); } else say(RETRY);
-    } catch { say(RETRY); }
+      const r = await fetch(`${base}vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id }) });
+      // an answer for a vote window that has since closed says nothing about the card on screen now
+      if (view?.voteId === id) { if (r.ok) { picked = action; say(''); } else say(RETRY); }
+    } catch { if (view?.voteId === id) say(RETRY); }
     sending = false;
     repaintVote();
   }

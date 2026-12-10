@@ -8,7 +8,7 @@ import net from 'node:net';
 import { Poker } from '../../modules/xylem/poker.js';
 import { makeDeck } from '../../modules/xylem/poker-engine.js';
 import { parseCard } from '../../modules/xylem/poker-eval.js';
-import { createPublicPage } from '../../src/public-page.js';
+import { createPublicPage, clientKey } from '../../src/public-page.js';
 import { fakeClock, fakeHost, fakeChat, fakePublicPage, fakePack } from './poker-test-kit.mjs';
 
 const deckOf = (team, stan, board) => {
@@ -625,22 +625,111 @@ test('live feeds: one client (by tunnel header, else socket address) is capped; 
   await page.stop();
 });
 
-test('live feeds: when the whole listener is full the oldest feed is dropped instead of refusing the new viewer', async () => {
+const ip = (n) => `203.0.113.${n}`;
+const asKey = (k) => ({ 'X-Forwarded-For': k });
+
+test('live feeds: when the listener is full a client with no feed is refused (503) and nobody else loses a feed', async () => {
   const logs = [];
   let now = 1_000_000;
-  const { page, port, base } = await openPage({ maxLive: 2, maxPerClient: 2, log: (m) => logs.push(m), now: () => now });
-  const a = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.1' });
-  const b = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.2' });
-  const c = await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.3' });
+  const { page, port, base } = await openPage({ maxLive: 6, maxPerClient: 3, log: (m) => logs.push(m), now: () => now });
+  const held = [];
+  for (const k of [1, 2, 3]) for (let i = 0; i < 2; i++) held.push(await feed(port, `${base}events`, asKey(ip(k))));
   await settle();
-  assert.equal(c.status, 200, 'the new viewer gets in');
-  assert.equal(page.live, 2);
-  assert.deepEqual([a.closed, b.closed, c.closed], [true, false, false], 'the oldest went');
-  for (let i = 0; i < 4; i++) await feed(port, `${base}events`, { 'Cf-Connecting-IP': `203.0.113.${10 + i}` });
+  assert.equal(page.live, 6);
+  const late = await feed(port, `${base}events`, asKey(ip(4)));
+  assert.equal(late.status, 503, 'a newcomer with no feed is refused, not let in over someone else');
+  const r = await raw(port, `${base}events`, { headers: { 'X-Forwarded-For': ip(5) } });
+  assert.equal(r.status, 503);
+  assert.equal(r.headers['retry-after'], '10', 'the page retries slowly');
+  await settle();
+  assert.equal(page.live, 6);
+  assert.ok(held.every((f) => !f.closed), 'every existing viewer is untouched');
+  // a client that already has feeds may swap its own oldest one for the new one
+  const again = await feed(port, `${base}events`, asKey(ip(1)));
+  await settle();
+  assert.equal(again.status, 200);
+  assert.equal(page.live, 6);
+  assert.deepEqual(held.map((f) => f.closed), [true, false, false, false, false, false], "only that client's oldest feed went");
   assert.equal(logs.length, 1, `one log line for the burst: ${JSON.stringify(logs)}`);
   now += 61_000;
-  await feed(port, `${base}events`, { 'Cf-Connecting-IP': '203.0.113.99' });
+  await feed(port, `${base}events`, asKey(ip(9)));
   assert.equal(logs.length, 2, 'and again a minute later');
+  await page.stop();
+});
+
+test('live feeds: a flooding client reconnecting again and again at the total cap never closes another client\'s feed', async () => {
+  const { page, port, base } = await openPage({ maxLive: 20, maxPerClient: 10 });
+  const others = [];
+  for (let k = 1; k <= 19; k++) others.push(await feed(port, `${base}events`, asKey(ip(k))));
+  const flood = [await feed(port, `${base}events`, asKey(ip(200)))];
+  await settle();
+  assert.equal(page.live, 20, 'full');
+  for (let i = 0; i < 40; i++) {
+    flood.push(await feed(port, `${base}events`, asKey(ip(200))));
+    if (i % 2) flood[flood.length - 2].close?.(); // and it drops some of its own as it goes
+  }
+  await settle(150);
+  assert.ok(others.every((f) => f.status === 200 && !f.closed), 'all 19 other viewers are still connected');
+  assert.ok(page.live <= 20);
+  // a stranger arriving while the flooder churns is refused cleanly rather than taking somebody's place
+  assert.equal((await feed(port, `${base}events`, asKey(ip(201)))).status, 503);
+  assert.ok(others.every((f) => !f.closed));
+  // and once somebody leaves, a newcomer fits
+  others[0].close();
+  await settle();
+  const free = 20 - page.live;
+  if (free > 0) assert.equal((await feed(port, `${base}events`, asKey(ip(202)))).status, 200);
+  await page.stop();
+});
+
+test('client key: forwarded headers count only on a loopback connection, X-Forwarded-For (last entry) before Cf-Connecting-IP, and only a single valid address', () => {
+  const rq = (remote, headers = {}) => ({ socket: { remoteAddress: remote }, headers });
+  assert.equal(clientKey(rq('127.0.0.1')), '127.0.0.1', 'no headers: the socket address');
+  assert.equal(clientKey(rq('::ffff:127.0.0.1', { 'cf-connecting-ip': ip(1) })), ip(1));
+  assert.equal(clientKey(rq('::1', { 'x-forwarded-for': `1.1.1.1, ${ip(2)}` })), ip(2), 'last entry: the one the nearest proxy appended');
+  assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': ip(2), 'cf-connecting-ip': ip(3) })), ip(2), 'both present: always X-Forwarded-For');
+  assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': 'garbage', 'cf-connecting-ip': ip(3) })), ip(3), 'unusable first choice: the next one');
+  assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': 'a, b', 'cf-connecting-ip': 'x'.repeat(500) })), '127.0.0.1', 'nothing usable: the socket address');
+  assert.equal(clientKey(rq('127.0.0.1', { 'cf-connecting-ip': `${ip(4)}, ${ip(5)}` })), '127.0.0.1', 'a list in the Cloudflare header is not one address');
+  assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': '2001:DB8::1' })), '2001:db8::1', 'IPv6 is normalised');
+  assert.equal(clientKey(rq('::ffff:127.0.0.1', { 'x-forwarded-for': '::ffff:203.0.113.9' })), ip(9), 'IPv4-mapped is the same key');
+  // not from this machine: headers are ignored, whatever they say
+  assert.equal(clientKey(rq('192.168.0.50', { 'x-forwarded-for': ip(7), 'cf-connecting-ip': ip(8) })), '192.168.0.50');
+  assert.equal(clientKey(rq('::ffff:10.0.0.4', { 'cf-connecting-ip': ip(8) })), '10.0.0.4');
+});
+
+test('live feeds: a spoofed header only picks the spoofer\'s own bucket; at worst it displaces the victim\'s feeds, never anyone else\'s', async () => {
+  const { page, port, base } = await openPage({ maxLive: 40, maxPerClient: 3 });
+  const bystander = await feed(port, `${base}events`, { 'Cf-Connecting-IP': ip(50) });
+  const victim = [await feed(port, `${base}events`, { 'Cf-Connecting-IP': ip(7) }), await feed(port, `${base}events`, { 'Cf-Connecting-IP': ip(7) })];
+  // rotating keys: each gets its own bucket, nobody's feed is closed, the total just fills
+  const rot = [];
+  for (let i = 0; i < 10; i++) rot.push(await feed(port, `${base}events`, { 'Cf-Connecting-IP': ip(100 + i) }));
+  await settle();
+  assert.ok(!bystander.closed && victim.every((f) => !f.closed) && rot.every((f) => !f.closed), 'rotating headers evict nobody');
+  // the one case a spoof does hurt: choosing the victim's key (only possible where the tunnel forwards a viewer-supplied Cf-Connecting-IP unchanged)
+  for (let i = 0; i < 3; i++) await feed(port, `${base}events`, { 'Cf-Connecting-IP': ip(7) });
+  await settle();
+  assert.ok(victim.every((f) => f.closed), "feeds under the victim's key are pushed out by the spoofer");
+  assert.ok(!bystander.closed && rot.every((f) => !f.closed), 'and nobody under any other key');
+  // a proxy-appended X-Forwarded-For wins over a viewer-supplied Cf-Connecting-IP, so that spoof does not move the key
+  const real = [];
+  for (let i = 0; i < 3; i++) real.push(await feed(port, `${base}events`, { 'X-Forwarded-For': ip(60) }));
+  const forged = await feed(port, `${base}events`, { 'X-Forwarded-For': ip(60), 'Cf-Connecting-IP': ip(50) });
+  await settle();
+  assert.ok(!bystander.closed, 'the forged Cf-Connecting-IP did not reach the bystander key');
+  assert.deepEqual([real[0].closed, real[1].closed, real[2].closed, forged.closed], [true, false, false, false]);
+  await page.stop();
+});
+
+test('live feeds: missing, malformed or duplicated forwarding headers fall back to the socket address bucket', async () => {
+  const { page, port, base } = await openPage({ maxLive: 40, maxPerClient: 2 });
+  const a = [];
+  a.push(await feed(port, `${base}events`));
+  a.push(await feed(port, `${base}events`, { 'X-Forwarded-For': 'not an ip' }));
+  a.push(await feed(port, `${base}events`, { 'Cf-Connecting-IP': `${ip(1)}, ${ip(2)}` }));
+  await settle();
+  assert.deepEqual(a.map((f) => f.closed), [true, false, false], 'all three share the loopback bucket (cap 2): the oldest went');
   await page.stop();
 });
 

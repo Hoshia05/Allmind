@@ -6,14 +6,16 @@
 //   - It serves exactly what the module registers at start(): static files, small JSON reads and one live (SSE) feed.
 //     Everything else, and every malformed or tricky path, is the same empty 404.
 //   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
-//   - Live connections are capped per client (the tunnel's Cf-Connecting-IP / X-Forwarded-For, else the socket address) and in total. A new feed is never refused:
-//     over a cap, the oldest feed of that client (or the oldest of all) is dropped, and one log line per minute says so. One socket serves one live feed at a time.
+//   - Live connections are capped per client (clientKey(): forwarded headers only from a loopback connection) and in total. Over a cap the arriving
+//     client's own oldest feed is dropped; at the total cap a client with no feed is refused (503). Nobody else's feed is ever closed for it.
+//     One log line per minute. One socket serves one live feed at a time.
 // setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 20 well-formed requests/second for the whole listener,
 //   at most 4 bodies being read at once, each cut off after 3 seconds).
 //   handler(body) → optional status (204 default, 400 = the visitor's input was bad); a throw is a 400. Nothing but this exact path and method.
 // Routes (path under the token → what to serve):  '' | 'app.js' | …: { body, type }   state: { json: () => value }   events: { live: () => [[event, data], …] }
 import http from 'node:http';
 import crypto from 'node:crypto';
+import net from 'node:net';
 
 const DEFAULT_PORT = 8788;
 const MAX_URL = 200;
@@ -25,6 +27,27 @@ const POST_INFLIGHT = 4;
 const POST_BODY_MS = 3000;
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
+
+const isLoopback = (a) => a === '::1' || /^(::ffff:)?127\./i.test(a || '');
+const validIp = (v) => {
+  const t = String(v || '').trim().toLowerCase().replace(/^::ffff:(?=\d+\.)/, '');
+  return net.isIP(t) ? t : '';
+};
+// Who a request is from, as the key for the per-client feed cap. The listener cannot authenticate a forwarded header; the one thing it can
+// check is that the connection itself came from this machine (where the tunnel client runs). So:
+//   1. a connection that did not come from loopback is keyed by its socket address and every forwarded header is ignored;
+//   2. from loopback, the LAST X-Forwarded-For entry (appended by the nearest proxy, so a viewer cannot replace it) wins,
+//      then Cf-Connecting-IP (Cloudflare overwrites a viewer's copy; a tunnel that forwards it unchanged makes it viewer-chosen);
+//   3. a header that is not exactly one IP address (lists, junk, duplicates) is skipped; with nothing usable the key is the socket address.
+// A spoofed key can only choose which bucket the spoofer's own feeds land in; see attachLive for what that can and cannot displace.
+export function clientKey(req) {
+  const sock = String(req.socket?.remoteAddress || '');
+  if (!isLoopback(sock)) return validIp(sock) || sock.slice(0, 64);
+  const h = req.headers || {};
+  const xff = validIp(String(h['x-forwarded-for'] || '').split(',').pop());
+  if (xff) return xff;
+  return validIp(h['cf-connecting-ip']) || validIp(sock) || sock.slice(0, 64);
+}
 
 export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxPerClient = MAX_PER_CLIENT, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
   let server = null;
@@ -48,15 +71,6 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const a = Buffer.from(given);
     const b = Buffer.from(token);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
-  };
-  // who a request is from: the tunnel's own header when there is one (the listener is loopback-only, so only the tunnel or a local process sets it),
-  // else the last X-Forwarded-For entry (the one the nearest proxy appended), else the socket address
-  const clientOf = (req) => {
-    const h = req.headers;
-    const cf = String(h['cf-connecting-ip'] || '').trim();
-    if (cf) return cf.slice(0, 64);
-    const xff = String(h['x-forwarded-for'] || '').split(',').pop().trim();
-    return (xff || req.socket.remoteAddress || '').slice(0, 64);
   };
   const dropFeed = (res) => { live.get(res)?.(); try { res.end(); } catch {} };
   const sse = (res, ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -157,17 +171,24 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
 
   const busy = (res) => { res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10', Connection: 'close' })); res.end('Busy'); };
 
+  function noteCap(refused) {
+    rejected++;
+    if (now() - lastCapLog >= 60000) {
+      lastCapLog = now();
+      log(`[public-page] 접속이 많아서 ${refused ? '새 접속' : '오래된 접속'} ${rejected}개를 ${refused ? '받지 않았어요' : '정리했어요'} (전체 ${maxLive}개, 한 곳당 ${maxPerClient}개)`);
+      rejected = 0;
+    }
+  }
+
   function attachLive(req, res, r) {
-    const who = clientOf(req);
+    const who = clientKey(req);
     const mine = [...live.keys()].filter((o) => liveKey.get(o) === who);
+    // Over a cap, only the arriving client's own oldest feed is closed. A feed that belongs to anyone else is never displaced:
+    // if the listener is full and this client holds none, the newcomer is refused (503, the page retries slowly).
     if (mine.length >= maxPerClient || live.size >= maxLive) {
-      dropFeed(mine.length >= maxPerClient ? mine[0] : live.keys().next().value);
-      rejected++;
-      if (now() - lastCapLog >= 60000) {
-        lastCapLog = now();
-        log(`[public-page] 접속이 많아서 오래된 접속 ${rejected}개를 정리했어요 (전체 ${maxLive}개, 한 곳당 ${maxPerClient}개)`);
-        rejected = 0;
-      }
+      if (!mine.length) { noteCap(true); return busy(res); }
+      dropFeed(mine[0]);
+      noteCap(false);
     }
     res.writeHead(200, headers({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
     res.write('retry: 3000\n\n');

@@ -421,3 +421,40 @@ test('team page: a vote button held across the periodic refresh keeps its click,
   assert.notEqual(await page.evaluate(() => document.querySelector('.timer-ring span').textContent), ring, 'the timer still counts down');
   await api('/api/poker/stop', {});
 });
+
+// Friend test mode: a tap whose answer arrives after the vote window changed must not mark a button on the next window's card.
+test('team page: a vote answered after its window has closed does not mark a choice on the next vote', async () => {
+  await api('/api/poker/stop', {});
+  await api('/api/poker/settings', { settings: { betting: 'fixed', endMode: 'either', hands: 10, voteSec: 3, teamPage: true, friendTest: true } });
+  await api('/api/poker/public-url', { url: 'https://poker.example.com' });
+  assert.ok((await api('/api/poker/start', {})).ok);
+  const base = (await stanView()).teamLink.replace('https://poker.example.com', '');
+  const drive = async (until) => {
+    for (let i = 0; i < 80; i++) {
+      const v = await stanView();
+      if (v.legal) await api('/api/poker/act', { action: v.legal.actions.includes('call') ? 'call' : 'check' });
+      const t = await firstState(`${PUB}${base}events`);
+      if (until(t)) return t;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error('the expected vote state never came');
+  };
+  const first = await drive((t) => t.vote && t.friend && t.voteId);
+
+  browser ||= await chromium.launch({ headless: true });
+  const page = await (await browser.newContext({ viewport: { width: 400, height: 900 } })).newPage();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  // the server takes the vote in its own window; only the answer is slow
+  await page.route('**/vote', async (route) => { const res = await route.fetch(); await held; await route.fulfill({ response: res }); });
+  await page.goto(`${PUB}${base}`);
+  await page.waitForSelector('.friend-btn');
+  await page.locator('.friend-btn').first().click({ noWaitAfter: true });
+  const next = await drive((t) => t.vote && t.voteId && t.voteId !== first.voteId);
+  assert.notEqual(next.voteId, first.voteId, 'a new vote window is open');
+  await page.waitForFunction((id) => !!document.querySelector('.vote-card'), next.voteId);
+  release();
+  await page.waitForTimeout(800);
+  assert.equal(await page.evaluate(() => !!document.querySelector('.friend-btn.picked')), false, 'the old tap is not shown as chosen on the new card');
+  await api('/api/poker/stop', {});
+});
