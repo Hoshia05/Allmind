@@ -339,8 +339,16 @@
     es.onerror = () => {
       es.close();
       if (ended) return;
-      if (++tries > 6) { finish('lost'); return; }
-      setTimeout(() => { if (!ended) connect(); }, Math.min(30000, 1000 * 2 ** tries));
+      // Keep trying with a capped backoff for as long as the link is alive (a full listener refuses with 503 and frees up later).
+      // Only a link the server no longer knows (the page itself answers 404) is lost for good. Tests shorten the delays with window.__retry*Ms.
+      const wait = Math.min(window.__retryCapMs || 30000, (window.__retryUnitMs || 1000) * 2 ** Math.min(++tries, 10));
+      setTimeout(async () => {
+        if (ended) return;
+        let dead = false;
+        try { dead = (await fetch(base, { cache: 'no-store' })).status === 404; } catch {}
+        if (ended) return;
+        if (dead) finish('lost'); else connect();
+      }, wait);
     };
   }
   connect();

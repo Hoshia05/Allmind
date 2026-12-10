@@ -693,6 +693,17 @@ test('client key: forwarded headers count only on a loopback connection, X-Forwa
   assert.equal(clientKey(rq('127.0.0.1', { 'cf-connecting-ip': `${ip(4)}, ${ip(5)}` })), '127.0.0.1', 'a list in the Cloudflare header is not one address');
   assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': '2001:DB8::1' })), '2001:db8::1', 'IPv6 is normalised');
   assert.equal(clientKey(rq('::ffff:127.0.0.1', { 'x-forwarded-for': '::ffff:203.0.113.9' })), ip(9), 'IPv4-mapped is the same key');
+  // equivalent spellings of one address are one key (header and socket paths)
+  const v6 = '2001:db8::1';
+  for (const s of ['2001:0db8:0:0:0:0:0:1', '2001:DB8:0000::0001', '2001:db8:0:0::1', '2001:db8::0.0.0.1']) assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': s })), v6, `header spelling ${s}`);
+  assert.equal(clientKey(rq('2001:0db8:0:0:0:0:0:1')), v6, 'socket path: expanded IPv6');
+  for (const s of ['::ffff:cb00:7109', '::FFFF:CB00:7109', '0:0:0:0:0:ffff:cb00:7109', '::ffff:203.0.113.9', '203.0.113.9']) {
+    assert.equal(clientKey(rq('127.0.0.1', { 'x-forwarded-for': s })), ip(9), `mapped header ${s}`);
+    assert.equal(clientKey(rq('127.0.0.1', { 'cf-connecting-ip': s })), ip(9), `mapped Cloudflare header ${s}`);
+  }
+  assert.equal(clientKey(rq('::ffff:cb00:7109')), ip(9), 'socket path: hex-mapped IPv4');
+  assert.equal(clientKey(rq('::ffff:c000:209')), '192.0.2.9', 'socket path: another hex-mapped IPv4');
+  assert.equal(clientKey(rq('fe80::1%eth0')), 'fe80::1', 'zone id dropped on the socket path');
   // not from this machine: headers are ignored, whatever they say
   assert.equal(clientKey(rq('192.168.0.50', { 'x-forwarded-for': ip(7), 'cf-connecting-ip': ip(8) })), '192.168.0.50');
   assert.equal(clientKey(rq('::ffff:10.0.0.4', { 'cf-connecting-ip': ip(8) })), '10.0.0.4');

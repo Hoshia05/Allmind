@@ -458,3 +458,55 @@ test('team page: a vote answered after its window has closed does not mark a cho
   assert.equal(await page.evaluate(() => !!document.querySelector('.friend-btn.picked')), false, 'the old tap is not shown as chosen on the new card');
   await api('/api/poker/stop', {});
 });
+
+// A viewer refused while the listener is full keeps retrying (capped backoff) and comes in once a slot frees, without a reload.
+// Only a dead link (the page itself answers 404) ends the retrying. The test shortens the page's backoff with window.__retryUnitMs/__retryCapMs.
+test('team page: a viewer refused by a full listener reconnects by itself when a slot frees; only a dead link ends the retrying', async () => {
+  await api('/api/poker/stop', {});
+  await api('/api/poker/settings', { settings: { betting: 'fixed', endMode: 'either', hands: 10, voteSec: 20, teamPage: true } });
+  await api('/api/poker/public-url', { url: 'https://poker.example.com' });
+  assert.ok((await api('/api/poker/start', {})).ok);
+  const base = (await stanView()).teamLink.replace('https://poker.example.com', '');
+  const streams = [];
+  const closeKey = (k) => streams.filter((s) => s.key === k).forEach((s) => s.ctl.abort());
+  try {
+    // 20 distinct clients x 10 feeds = the 200 slots
+    for (let k = 1; k <= 20; k++) {
+      for (let i = 0; i < 10; i++) {
+        const ctl = new AbortController();
+        const res = await fetch(`${PUB}${base}events`, { headers: { 'x-forwarded-for': `198.51.100.${k}` }, signal: ctl.signal });
+        assert.equal(res.status, 200, `feed ${k}/${i} admitted`);
+        res.body.pipeTo(new WritableStream()).catch(() => {});
+        streams.push({ key: k, ctl });
+      }
+    }
+    assert.equal((await fetch(`${PUB}${base}events`, { headers: { 'x-forwarded-for': '203.0.113.1' } })).status, 503, 'the listener is full');
+
+    browser ||= await chromium.launch({ headless: true });
+    const ctx = await browser.newContext({ viewport: { width: 400, height: 900 } });
+    await ctx.addInitScript(() => { window.__retryUnitMs = 40; window.__retryCapMs = 250; });
+    const page = await ctx.newPage();
+    let feedTries = 0;
+    page.on('request', (r) => { if (r.url().includes('/events')) feedTries++; });
+    await page.goto(`${PUB}${base}`);
+    await page.waitForTimeout(3000); // far more than the old seven attempts at this backoff
+    assert.ok(feedTries > 8, `still retrying (${feedTries} attempts)`);
+    assert.ok(!(await page.locator('body').innerText()).includes('연결이 끊어졌어요'), 'a full listener is not "lost"');
+    closeKey(20);
+    await page.waitForSelector('.card', { timeout: 10000 });
+    await ctx.close();
+
+    // a dead link: the page route answers 404 -> "lost", and no more attempts
+    const ctx2 = await browser.newContext({ viewport: { width: 400, height: 900 } });
+    await ctx2.addInitScript(() => { window.__retryUnitMs = 40; window.__retryCapMs = 250; });
+    const dead = await ctx2.newPage();
+    await dead.route('**/events', (route) => route.abort());
+    await dead.goto(`${PUB}${base}`);
+    await dead.route((u) => u.pathname === base, (route) => route.fulfill({ status: 404, body: 'Not found' }));
+    await dead.waitForFunction(() => document.body.innerText.includes('연결이 끊어졌어요'), null, { timeout: 10000 });
+    await ctx2.close();
+  } finally {
+    streams.forEach((s) => s.ctl.abort());
+    await api('/api/poker/stop', {});
+  }
+});

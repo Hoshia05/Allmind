@@ -29,16 +29,51 @@ const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
 const isLoopback = (a) => a === '::1' || /^(::ffff:)?127\./i.test(a || '');
+// One address, one spelling: IPv4 as dotted quad; IPv6 expanded to 8 groups, an IPv4-mapped one (::ffff:a.b.c.d or ::ffff:hhhh:hhhh) turned back into
+// its IPv4 form, anything else compressed the standard way (longest zero run, lowercase). A zone id (%eth0) is dropped. '' when it is not one address.
+const v6Groups = (t) => {
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(t);
+  if (tail) {
+    const o = tail[1].split('.').map(Number);
+    t = t.slice(0, -tail[1].length) + ((o[0] << 8) | o[1]).toString(16) + ':' + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const [head, rest, extra] = t.split('::');
+  if (extra !== undefined) return null;
+  const a = head ? head.split(':') : [];
+  const b = rest === undefined ? [] : rest ? rest.split(':') : [];
+  const fill = rest === undefined ? 0 : 8 - a.length - b.length;
+  if (fill < (rest === undefined ? 0 : 1)) return null;
+  const g = [...a, ...Array(fill).fill('0'), ...b].map((x) => parseInt(x, 16));
+  return g.length === 8 && g.every((x) => x >= 0 && x <= 0xffff) ? g : null;
+};
 const validIp = (v) => {
-  const t = String(v || '').trim().toLowerCase().replace(/^::ffff:(?=\d+\.)/, '');
-  return net.isIP(t) ? t : '';
+  const t = String(v || '').trim().toLowerCase().replace(/%.*$/, '');
+  const kind = net.isIP(t);
+  if (kind === 4) return t;
+  if (kind !== 6) return '';
+  const g = v6Groups(t);
+  if (!g) return '';
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+  let best = [-1, 0];
+  for (let i = 0; i < 8;) {
+    if (g[i] !== 0) { i++; continue; }
+    let j = i;
+    while (j < 8 && g[j] === 0) j++;
+    if (j - i > best[1]) best = [i, j - i];
+    i = j;
+  }
+  const h = g.map((x) => x.toString(16));
+  if (best[1] < 2) return h.join(':');
+  return `${h.slice(0, best[0]).join(':')}::${h.slice(best[0] + best[1]).join(':')}`;
 };
 // Who a request is from, as the key for the per-client feed cap. The listener cannot authenticate a forwarded header; the one thing it can
 // check is that the connection itself came from this machine (where the tunnel client runs). So:
 //   1. a connection that did not come from loopback is keyed by its socket address and every forwarded header is ignored;
 //   2. from loopback, the LAST X-Forwarded-For entry (appended by the nearest proxy, so a viewer cannot replace it) wins,
 //      then Cf-Connecting-IP (Cloudflare overwrites a viewer's copy; a tunnel that forwards it unchanged makes it viewer-chosen);
-//   3. a header that is not exactly one IP address (lists, junk, duplicates) is skipped; with nothing usable the key is the socket address.
+//   3. the X-Forwarded-For value used is its last list entry; Cf-Connecting-IP must be exactly one address (a duplicated header, which Node joins into a list,
+//      or junk is skipped); with nothing usable the key is the socket address;
+//   4. every spelling of one address (IPv6 zero-padding or compression, hex or dotted IPv4-mapped) gives the same key.
 // A spoofed key can only choose which bucket the spoofer's own feeds land in; see attachLive for what that can and cannot displace.
 export function clientKey(req) {
   const sock = String(req.socket?.remoteAddress || '');
@@ -184,7 +219,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const who = clientKey(req);
     const mine = [...live.keys()].filter((o) => liveKey.get(o) === who);
     // Over a cap, only the arriving client's own oldest feed is closed. A feed that belongs to anyone else is never displaced:
-    // if the listener is full and this client holds none, the newcomer is refused (503, the page retries slowly).
+    // if the listener is full and this client holds none, the newcomer is refused (503, the page retries by itself).
     if (mine.length >= maxPerClient || live.size >= maxLive) {
       if (!mine.length) { noteCap(true); return busy(res); }
       dropFeed(mine[0]);
