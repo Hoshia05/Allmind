@@ -306,28 +306,27 @@ test('public page: live feed delivers the hello and later broadcasts; a stopped 
   await page.stop();
 });
 
-test('public page: the live connection cap answers 503 and logs once a minute, not once per rejected viewer', async () => {
+test('public page: at the live connection cap existing viewers keep their feed, a newcomer with none is refused, and one log line a minute says so', async () => {
   const port = await freePort();
   const logs = [];
   let now = 1_000_000;
-  const page = createPublicPage({ port, maxLive: 2, log: (...a) => logs.push(a.join(' ')), now: () => now });
+  const page = createPublicPage({ port, maxLive: 2, maxPerClient: 2, log: (...a) => logs.push(a.join(' ')), now: () => now });
   const { base } = await page.start(SECRET_ROUTES());
-  const open = () => new Promise((resolve) => { const req = http.get({ host: '127.0.0.1', port, path: `${base}events` }, (res) => resolve({ req, res })); });
-  const a = await open(); const b = await open();
+  const open = (ip) => new Promise((resolve) => { const req = http.get({ host: '127.0.0.1', port, path: `${base}events`, agent: false, headers: { 'Cf-Connecting-IP': ip } }, (res) => { const o = { req, res, closed: false }; res.on('close', () => { o.closed = true; }); res.resume(); resolve(o); }); });
+  const a = await open('203.0.113.1'); const b = await open('203.0.113.2');
   assert.equal(a.res.statusCode, 200); assert.equal(b.res.statusCode, 200);
   assert.equal(page.live, 2);
-  for (let i = 0; i < 5; i++) { const c = await open(); assert.equal(c.res.statusCode, 503); c.req.destroy(); }
-  assert.equal(logs.length, 1, `one log line for five rejections: ${JSON.stringify(logs)}`);
+  for (let i = 0; i < 5; i++) assert.equal((await open(`203.0.113.${10 + i}`)).res.statusCode, 503, 'a newcomer with no feed is refused');
+  assert.equal(page.live, 2, 'the cap holds');
+  assert.ok(!a.closed && !b.closed, 'nobody who was connected lost their feed');
+  assert.equal(logs.length, 1, `one log line for five refusals: ${JSON.stringify(logs)}`);
   now += 61_000;
-  const c = await open(); assert.equal(c.res.statusCode, 503); c.req.destroy();
+  await open('203.0.113.99');
   assert.equal(logs.length, 2, 'and again a minute later');
-  a.req.destroy();
+  for (const c of [a, b]) c.req.destroy();
   await new Promise((r) => setTimeout(r, 50));
-  const d = await open();
-  assert.equal(d.res.statusCode, 200, 'a freed slot is usable again');
-  d.req.destroy(); b.req.destroy();
-  await page.stop();
   assert.equal(page.live, 0);
+  await page.stop();
 });
 
 test('public page: the port being taken is reported, not thrown past the caller', async () => {

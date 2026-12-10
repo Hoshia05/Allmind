@@ -6,16 +6,20 @@
 //   - It serves exactly what the module registers at start(): static files, small JSON reads and one live (SSE) feed.
 //     Everything else, and every malformed or tricky path, is the same empty 404.
 //   - Every start() makes a new unguessable token; all URLs live under /<token>/, so a link from an earlier run is dead.
-//   - Live connections are capped; when the cap is hit, new ones get 503 and one log line per minute says so.
+//   - Live connections are capped per client (clientKey(): forwarded headers only from a loopback connection) and in total. Over a cap the arriving
+//     client's own oldest feed is dropped; at the total cap a client with no feed is refused (503). Nobody else's feed is ever closed for it.
+//     One log line per minute. One socket serves one live feed at a time.
 // setPost(name, handler | null): ONE small POST action route (JSON object body, 256 bytes max, 20 well-formed requests/second for the whole listener,
 //   at most 4 bodies being read at once, each cut off after 3 seconds).
 //   handler(body) → optional status (204 default, 400 = the visitor's input was bad); a throw is a 400. Nothing but this exact path and method.
 // Routes (path under the token → what to serve):  '' | 'app.js' | …: { body, type }   state: { json: () => value }   events: { live: () => [[event, data], …] }
 import http from 'node:http';
 import crypto from 'node:crypto';
+import net from 'node:net';
 
 const DEFAULT_PORT = 8788;
 const MAX_URL = 200;
+const MAX_PER_CLIENT = 10;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY = 256;
 const POST_PER_SEC = 20;
@@ -24,11 +28,69 @@ const POST_BODY_MS = 3000;
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const SAFE_PATH = /^\/[A-Za-z0-9_\-./]*$/;
 
-export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
+const isLoopback = (a) => a === '::1' || /^(::ffff:)?127\./i.test(a || '');
+// One address, one spelling: IPv4 as dotted quad; IPv6 expanded to 8 groups, an IPv4-mapped one (::ffff:a.b.c.d or ::ffff:hhhh:hhhh) turned back into
+// its IPv4 form, anything else compressed the standard way (longest zero run, lowercase). A zone id (%eth0) is dropped. '' when it is not one address.
+const v6Groups = (t) => {
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(t);
+  if (tail) {
+    const o = tail[1].split('.').map(Number);
+    t = t.slice(0, -tail[1].length) + ((o[0] << 8) | o[1]).toString(16) + ':' + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const [head, rest, extra] = t.split('::');
+  if (extra !== undefined) return null;
+  const a = head ? head.split(':') : [];
+  const b = rest === undefined ? [] : rest ? rest.split(':') : [];
+  const fill = rest === undefined ? 0 : 8 - a.length - b.length;
+  if (fill < (rest === undefined ? 0 : 1)) return null;
+  const g = [...a, ...Array(fill).fill('0'), ...b].map((x) => parseInt(x, 16));
+  return g.length === 8 && g.every((x) => x >= 0 && x <= 0xffff) ? g : null;
+};
+const validIp = (v) => {
+  const t = String(v || '').trim().toLowerCase().replace(/%.*$/, '');
+  const kind = net.isIP(t);
+  if (kind === 4) return t;
+  if (kind !== 6) return '';
+  const g = v6Groups(t);
+  if (!g) return '';
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+  let best = [-1, 0];
+  for (let i = 0; i < 8;) {
+    if (g[i] !== 0) { i++; continue; }
+    let j = i;
+    while (j < 8 && g[j] === 0) j++;
+    if (j - i > best[1]) best = [i, j - i];
+    i = j;
+  }
+  const h = g.map((x) => x.toString(16));
+  if (best[1] < 2) return h.join(':');
+  return `${h.slice(0, best[0]).join(':')}::${h.slice(best[0] + best[1]).join(':')}`;
+};
+// Who a request is from, as the key for the per-client feed cap. The listener cannot authenticate a forwarded header; the one thing it can
+// check is that the connection itself came from this machine (where the tunnel client runs). So:
+//   1. a connection that did not come from loopback is keyed by its socket address and every forwarded header is ignored;
+//   2. from loopback, the LAST X-Forwarded-For entry (appended by the nearest proxy, so a viewer cannot replace it) wins,
+//      then Cf-Connecting-IP (Cloudflare overwrites a viewer's copy; a tunnel that forwards it unchanged makes it viewer-chosen);
+//   3. the X-Forwarded-For value used is its last list entry; Cf-Connecting-IP must be exactly one address (a duplicated header, which Node joins into a list,
+//      or junk is skipped); with nothing usable the key is the socket address;
+//   4. every spelling of one address (IPv6 zero-padding or compression, hex or dotted IPv4-mapped) gives the same key.
+// A spoofed key can only choose which bucket the spoofer's own feeds land in; see attachLive for what that can and cannot displace.
+export function clientKey(req) {
+  const sock = String(req.socket?.remoteAddress || '');
+  if (!isLoopback(sock)) return validIp(sock) || sock.slice(0, 64);
+  const h = req.headers || {};
+  const xff = validIp(String(h['x-forwarded-for'] || '').split(',').pop());
+  if (xff) return xff;
+  return validIp(h['cf-connecting-ip']) || validIp(sock) || sock.slice(0, 64);
+}
+
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxPerClient = MAX_PER_CLIENT, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
   let server = null;
   let token = '';
   let routes = new Map();
-  const live = new Map();
+  const live = new Map();        // response → drop(), oldest first
+  const liveKey = new WeakMap(); // response → the client it belongs to
+  const pending = new WeakMap(); // socket → responses not finished yet
   let lastCapLog = -Infinity;
   let rejected = 0;
   let post = null;          // { name, handler } while a module has asked for its one POST route
@@ -45,6 +107,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const b = Buffer.from(token);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
+  const dropFeed = (res) => { live.get(res)?.(); try { res.end(); } catch {} };
   const sse = (res, ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
   const writeLive = (res, payload) => {
     if (res.writableEnded || res.destroyed || res.writableLength > maxBuffer) {
@@ -107,6 +170,13 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
   }
 
   function handle(req, res) {
+    const sock = req.socket;
+    const others = pending.get(sock) || 0;
+    pending.set(sock, others + 1);
+    let settled = false;
+    const settle = () => { if (!settled) { settled = true; pending.set(sock, (pending.get(sock) || 1) - 1); } };
+    res.on('finish', settle);
+    res.on('close', settle);
     try {
       const isPost = req.method === 'POST';
       if ((req.method !== 'GET' && !isPost) || !req.url || req.url.length > MAX_URL) return notFound(res);
@@ -120,7 +190,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       if (isPost) return rest.length === 1 ? handlePost(req, res, sub) : notFound(res);
       if (rest.length > 1 || !routes.has(sub)) return notFound(res);
       const r = routes.get(sub);
-      if (r.live) return attachLive(req, res, r);
+      if (r.live) return others ? busy(res) : attachLive(req, res, r);
       if (r.json) {
         const body = JSON.stringify(r.json());
         res.writeHead(200, headers({ 'Content-Type': 'application/json; charset=utf-8' }));
@@ -134,16 +204,26 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     }
   }
 
+  const busy = (res) => { res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10', Connection: 'close' })); res.end('Busy'); };
+
+  function noteCap(refused) {
+    rejected++;
+    if (now() - lastCapLog >= 60000) {
+      lastCapLog = now();
+      log(`[public-page] 접속이 많아서 ${refused ? '새 접속' : '오래된 접속'} ${rejected}개를 ${refused ? '받지 않았어요' : '정리했어요'} (전체 ${maxLive}개, 한 곳당 ${maxPerClient}개)`);
+      rejected = 0;
+    }
+  }
+
   function attachLive(req, res, r) {
-    if (live.size >= maxLive) {
-      rejected++;
-      if (now() - lastCapLog >= 60000) {
-        lastCapLog = now();
-        log(`[public-page] 동시 접속 ${maxLive}명이 가득 찼어요 (거절한 접속 ${rejected}건)`);
-        rejected = 0;
-      }
-      res.writeHead(503, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' }));
-      return res.end('Busy');
+    const who = clientKey(req);
+    const mine = [...live.keys()].filter((o) => liveKey.get(o) === who);
+    // Over a cap, only the arriving client's own oldest feed is closed. A feed that belongs to anyone else is never displaced:
+    // if the listener is full and this client holds none, the newcomer is refused (503, the page retries by itself).
+    if (mine.length >= maxPerClient || live.size >= maxLive) {
+      if (!mine.length) { noteCap(true); return busy(res); }
+      dropFeed(mine[0]);
+      noteCap(false);
     }
     res.writeHead(200, headers({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
     res.write('retry: 3000\n\n');
@@ -152,6 +232,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
     const ping = setInterval(() => writeLive(res, ': ping\n\n'), 15000);
     ping.unref?.();
     live.set(res, drop);
+    liveKey.set(res, who);
     req.on('close', drop);
     res.on('close', drop);
     res.on('error', drop);
@@ -167,7 +248,7 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       if (server) return Promise.reject(new Error('공개 페이지가 이미 열려 있어요'));
       return new Promise((resolve, reject) => {
         const t = crypto.randomBytes(12).toString('base64url');
-        const srv = http.createServer(handle);
+        const srv = http.createServer({ connectionsCheckingInterval: 2000 }, handle);
         srv.headersTimeout = 10000;
         srv.requestTimeout = 10000;
         srv.keepAliveTimeout = 5000;
