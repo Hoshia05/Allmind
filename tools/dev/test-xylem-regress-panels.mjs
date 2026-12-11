@@ -26,7 +26,9 @@ async function openPanel(script, api) {
     const req = route.request();
     let body = null;
     try { body = req.postDataJSON(); } catch {}
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(api(url.pathname, req.method(), body) ?? { ok: true }) });
+    const result = api(url.pathname, req.method(), body);
+    if (result === 'NETWORK_ERROR') return route.abort();
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(result ?? { ok: true }) });
   });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(async (name) => {
@@ -85,7 +87,7 @@ test('BH3 a session closed from another device refills the form', async () => {
   } finally { await page.close(); }
 });
 
-test('BH7 a double tap sends one action, even when the next decision is drawn between the taps', async () => {
+test('BH7 a double tap sends one action, and a fast legit next action is accepted at once', async () => {
   const sent = [];
   const panel = () => ({
     view: { phase: 'hand', handNo: 1, actionNo: sent.length, street: 'flop', legal: { actions: ['check', 'fold'], callAmount: 0, raiseTo: {} } },
@@ -96,14 +98,44 @@ test('BH7 a double tap sends one action, even when the next decision is drawn be
     return { ok: true, poker: panel() };
   });
   try {
-    await page.click('[data-act="check"]');
+    await page.waitForSelector('[data-act="check"]');
+    // two taps in the same instant on the same drawn decision: only the first is sent
+    await page.evaluate(() => { const b = document.querySelector('[data-act="check"]'); b.click(); b.click(); });
     await page.waitForSelector('[data-act="check"][data-no="1"]');
-    await page.click('[data-act="check"]'); // the second tap of the double tap, on the redrawn button
-    await page.waitForTimeout(700);
+    await page.evaluate(() => { const b = document.querySelector('[data-act="check"]'); b.dataset.no = '0'; b.click(); b.dataset.no = '1'; });
     assert.deepEqual(sent, [{ action: 'check', actionNo: 0 }]);
-    await page.click('[data-act="check"]'); // a later, deliberate tap works
+    // the next decision is tappable immediately, with no fixed pause after the request
+    await page.click('[data-act="check"]');
     await page.waitForSelector('[data-act="check"][data-no="2"]');
-    assert.deepEqual(sent.at(-1), { action: 'check', actionNo: 1 });
+    await page.click('[data-act="check"]');
+    await page.waitForSelector('[data-act="check"][data-no="3"]');
+    assert.deepEqual(sent, [{ action: 'check', actionNo: 0 }, { action: 'check', actionNo: 1 }, { action: 'check', actionNo: 2 }]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('BH7 permits retry after network failure and resets on a new session', async () => {
+  let calls = 0, phase = 'hand';
+  const panel = () => ({ view: { phase, handNo: 1, actionNo: 0, street: 'flop', legal: { actions: ['check'], callAmount: 0, raiseTo: {} } }, settings: { ...DEFAULTS }, presets: {}, publicUrl: '', sounds: [] });
+  const { page, errors } = await openPanel('poker.panel.js', (path) => {
+    if (path === '/api/poker/act' && ++calls === 1) return 'NETWORK_ERROR';
+    return { ok: true, poker: panel() };
+  });
+  try {
+    await page.waitForSelector('[data-act="check"]');
+    await page.click('[data-act="check"]');
+    await page.waitForTimeout(100);
+    await page.click('[data-act="check"]');
+    await page.waitForTimeout(100);
+    assert.equal(calls, 2, 'failed request is retryable');
+    await page.click('[data-act="check"]');
+    await page.waitForTimeout(100);
+    assert.equal(calls, 2, 'successful decision remains locked');
+    phase = 'idle'; await page.evaluate((v) => window.sse.state({ data: JSON.stringify(v) }), panel().view);
+    phase = 'hand'; await page.evaluate((v) => window.sse.state({ data: JSON.stringify(v) }), panel().view);
+    await page.click('[data-act="check"]');
+    await page.waitForTimeout(100);
+    assert.equal(calls, 3, 'action numbers restart in a new session');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
