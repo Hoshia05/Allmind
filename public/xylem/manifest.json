@@ -1,8 +1,8 @@
 {
-  "version": "2.2.4",
-  "minAllmind": "0.59.4",
+  "version": "2.2.5",
+  "minAllmind": "0.59.5",
   "overlayLayoutVersion": 2,
-  "notes": "포커 효과음(켜기·끄기, 볼륨, 미리듣기)과 테이블 색 선택(기본 버건디)을 더했어요",
+  "notes": "눈·장식 다시 켜기, 포커 더블 탭·친구 테스트 모드, 프리셋 가져오기 뒤 되돌리기 문제를 고쳤어요",
   "modules": [
     {
       "id": "layout",
@@ -333,7 +333,7 @@
     "christmas-tree.panel.js": "f054324c31967a63997dbd5d1f5a79f62805a1e231e5f93ddfc476d13279cfba",
     "christmas-tree.view.js": "98316ac7e878f407e39513fb91f5abe506a3e13606cfae6497f43f3cb0518f05",
     "decor.layer.js": "49d24a3d156e966e211548dba9af46faa2992c9ace1d9282d9eb95ee8495c832",
-    "decor.panel.js": "c96febb67749582b5be3e4ac850488869eef48fda43d33d782da430d6ed233c3",
+    "decor.panel.js": "427235d9fa8701330aa0a658ff94e4c088bbccae5ca298bde1455d943c0389a1",
     "dogfight.html": "d4e25bc44d3deffd0a0650f995cdfa7e8f6332683f6221754c3472bf574a2185",
     "dogfight.layer.js": "e5a63b4382632c85a07d18dfe7c274c5988fb24d97056804c1e9c66dba28f4ff",
     "dogfight.panel.js": "85ccfe888bd7d652e7d98f30b2576a9876bf5b4b5d5d92f712f44ef64dee8db2",
@@ -357,7 +357,7 @@
     "poker-team.css": "0054a09a1402412314c2008230ebac14d571f2610f247d5fc01308ceb2762d9b",
     "poker-team.js": "21ecd18624bfc7b3d41d189a2fc5d649c400776cf85f688c6b26848167dfb8cf",
     "poker.layer.js": "94e035cdb18912328e3af16ade2c2b356ad25392e3ff3bc58211b0a9c4bbbeb8",
-    "poker.panel.js": "f6ee4e688396b0f2bb9c00c37147df27b9619d283744c13f77f3ec49422fbc51",
+    "poker.panel.js": "78496d4588b31ea9fc5db8582cb59a64d7f90ec313c43c4693ab0fbf2ea98328",
     "roulette-board.html": "f1e1da85a17e866efc6be5994ae05f96031fb89e10e777de54ff7c41007a82db",
     "roulette-board.layer.js": "f1f294a06ae0733eb085fd25ffddc23d0d8548cd9a3e835c7d33e35f02dbd599",
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",

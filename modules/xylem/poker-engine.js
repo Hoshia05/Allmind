@@ -129,21 +129,26 @@ export class Hand {
 
   _afterAction(actor) {
     const opp = other(actor);
-    if (this.players[actor].folded) return this._finish('fold', opp);
+    if (this.players[actor].folded) { this._returnUncalled(); return this._finish('fold', opp); }
     if (this._needs(opp)) { this.toAct = opp; return; }
     if (this._needs(actor)) { this.toAct = actor; return; }
     this._closeStreet();
   }
 
-  _closeStreet() {
+  // the part of a bet the other side did not match goes back, and is not part of the pot
+  _returnUncalled() {
     const [a, b] = [this.players.team, this.players.stan];
-    // the part of a bet the other side could not match goes back
     if (a.bet !== b.bet) {
       const big = a.bet > b.bet ? a : b;
       const back = Math.abs(a.bet - b.bet);
       big.bet -= back; big.committed -= back; big.stack += back;
       if (big.stack > 0) big.allIn = false;
     }
+  }
+
+  _closeStreet() {
+    const [a, b] = [this.players.team, this.players.stan];
+    this._returnUncalled();
     a.bet = 0; b.bet = 0; a.acted = false; b.acted = false;
     this.toAct = null;
     if (this.street === 'river') return this._showdown();

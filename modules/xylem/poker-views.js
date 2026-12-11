@@ -18,7 +18,6 @@ const revealed = (s) => !!s.hand?.result?.reveal;
 
 function publicPart(s) {
   const h = s.hand;
-  const over = s.session ? s.session.over(s.cfg) : null;
   const out = {
     v: 1,
     now: s.now,
@@ -42,7 +41,7 @@ function publicPart(s) {
     vote: s.vote ? { endsAt: s.vote.endsAt, counts: s.vote.box.counts(), total: s.vote.box.total, options: [...s.vote.legal] } : null,
     last: s.last ? { actor: s.last.actor, action: s.last.action, amount: s.last.amount, label: s.last.label } : null,
     result: h?.result ? { reason: h.result.reason, winners: [...h.result.winners], split: h.result.split, pot: h.result.pot, reveal: h.result.reveal, desc: h.result.reveal ? { ...h.result.desc } : null, winCards: h.result.reveal && h.result.winCards ? h.result.winCards.map(cardStr) : null } : null,
-    session: s.sessionEnd ? { over: true, reason: s.sessionEnd.reason, winner: s.sessionEnd.winner } : (s.session ? { over: !!over, reason: null, winner: null } : null),
+    session: s.sessionEnd ? { over: true, reason: s.sessionEnd.reason, winner: s.sessionEnd.winner } : (s.session ? { over: false, reason: null, winner: null } : null), // over only once poker.js has ended it
     link: s.link || null,
   };
   if (h && revealed(s)) out.holes = { team: holeCards(h, 'team'), stan: holeCards(h, 'stan') };

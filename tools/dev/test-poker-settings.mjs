@@ -103,8 +103,9 @@ test('public address: only http(s), trailing slashes dropped, no query/credentia
   fakeHost();
   const st = new PokerStore();
   assert.equal(st.setPublicUrl('https://poker.example.com/'), 'https://poker.example.com');
-  assert.equal(st.setPublicUrl('https://user:pw@poker.example.com/x?y=1'), '');
-  assert.equal(st.setPublicUrl('ftp://x'), '');
+  assert.throws(() => st.setPublicUrl('https://user:pw@poker.example.com/x?y=1'), /올바르지/);
+  assert.throws(() => st.setPublicUrl('ftp://x'), /올바르지/);
+  assert.equal(st.publicUrl, 'https://poker.example.com', 'a refused address leaves the saved one');
   assert.equal(st.setPublicUrl(''), '');
   assert.equal(st.setPublicUrl('http://192.168.0.5:8788'), 'http://192.168.0.5:8788');
 });
