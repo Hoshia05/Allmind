@@ -33,11 +33,16 @@ const MAX_PRESETS = 20;
 const NAME_MAX = 20;
 
 const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
+// an emptied field is "not given", not zero: the old value stays
+const NUMBERS = ['maxRaises', 'stack', 'sb', 'bb', 'voteSec', 'hands'];
+const blank = (v) => v === null || (typeof v === 'string' && !v.trim());
 const bool = (v, d) => (v === undefined ? d : !!v);
 
 export function clean(input, old = DEFAULTS) {
   const s = { ...old, ...(input || {}) };
+  for (const k of NUMBERS) if (blank(s[k])) s[k] = old[k];
   const sound = { ...old.sound, ...input?.sound };
+  if (blank(sound.volume)) sound.volume = old.sound.volume;
   const bb = num(s.bb, 2, 100000, DEFAULTS.bb);
   const sb = Math.min(num(s.sb, 1, 100000, DEFAULTS.sb), bb);
   return {
@@ -132,5 +137,11 @@ export class PokerStore {
     this.defaultName = n;
     this._save();
   }
-  setPublicUrl(v) { this.publicUrl = cleanPublicUrl(v); this._save(); return this.publicUrl; }
+  setPublicUrl(v) {
+    const url = cleanPublicUrl(v);
+    if (!url && String(v ?? '').trim()) throw new Error('주소가 올바르지 않아요. https://로 시작하게 적어 주세요 (저장된 주소는 그대로예요)');
+    this.publicUrl = url;
+    this._save();
+    return url;
+  }
 }

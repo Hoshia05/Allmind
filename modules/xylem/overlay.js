@@ -904,8 +904,10 @@ export class OverlayHub {
     const d = this._d;
     if (!Object.hasOwn(d.sceneMap, oldName)) return;
     const movedId = d.sceneMap[oldName];
+    const replacedId = own(d.sceneMap, newName); // left behind by a removed scene of that name
     delete d.sceneMap[oldName];
     setOwn(d.sceneMap, newName, movedId);
+    this._reclaimUnusedProfile(d, replacedId);
     if (own(d.profiles, movedId)) d.profiles[movedId].name = newName.slice(0, 32);
     this._bumpRevision();
     this._persist(true);
@@ -975,14 +977,17 @@ export class OverlayHub {
   _syncClient(res, c, layoutPayload) {
     this._write(res, 'layout', layoutPayload);
     const { topics, layerIds } = this._wantedForClient(c, layoutPayload.layers);
+    const toAll = new Set(); // topics whose snapshot just went to every layer on them
     for (const l of layoutPayload.layers) {
       if (!layerIds.has(l.id)) continue;
       const topic = this._topicOfLayer(l);
+      const own = l.type === 'text-box'; // a text box's snapshot is addressed to that box alone
       if (!c.sentTopics.has(topic)) {
-        this._snapshot(res, c, topic, l.type === 'text-box' ? l.id : null);
+        this._snapshot(res, c, topic, own ? l.id : null);
         c.sentTopics.add(topic);
-      } else if (!c.sentLayers.has(l.id) && l.type === 'text-box') {
-        this._snapshot(res, c, topic, l.id);
+        if (!own) toAll.add(topic);
+      } else if (!c.sentLayers.has(l.id) && !toAll.has(topic)) {
+        this._snapshot(res, c, topic, l.id); // a layer shown again on a topic another layer kept open (decor / snow)
       }
     }
     c.sentTopics = topics;

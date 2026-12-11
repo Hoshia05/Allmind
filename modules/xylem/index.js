@@ -258,7 +258,7 @@ export function register(ctx) {
     'GET /api/poker/stan': () => ({ poker: pokerPanel() }),
     'POST /api/poker/start': async (b) => { await poker.startSession({ preset: b.preset ? String(b.preset) : undefined }); return { poker: pokerPanel() }; },
     'POST /api/poker/stop': async () => { await poker.stopSession(); return { poker: pokerPanel() }; },
-    'POST /api/poker/act': (b) => { poker.stanAct(String(b.action || '')); return { poker: pokerPanel() }; },
+    'POST /api/poker/act': (b) => { poker.stanAct(String(b.action || ''), b.actionNo === undefined ? undefined : Number(b.actionNo)); return { poker: pokerPanel() }; },
     'POST /api/poker/settings': async (b) => { const settings = poker.updateSettings(b.settings || {}); await poker.pageIdle(); return { settings, poker: pokerPanel() }; },
     'POST /api/poker/preset-save': (b) => { poker.store.savePreset(String(b.name || '')); return { poker: pokerPanel() }; },
     'POST /api/poker/preset-load': (b) => { poker.loadPreset(String(b.name || '')); return { poker: pokerPanel() }; },

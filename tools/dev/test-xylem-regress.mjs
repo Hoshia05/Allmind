@@ -1,6 +1,6 @@
-// Bug hunt 2026-12-11: each test here FAILS on purpose and shows one open defect (server / pure logic). Nothing is fixed.
-//   node --test tools/dev/test-bughunt-server.mjs
-// Mocks only: no OBS, no Chzzk, no windows. Findings: vault note "Projects/Allmind/Bug Hunt 2026-12-11".
+// Regressions from the 2026-12-11 bug hunt (server / pure logic); the BH numbers are the findings.
+//   node --test tools/dev/test-xylem-regress.mjs
+// Mocks only: no OBS, no Chzzk, no windows.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -65,6 +65,15 @@ test('BH9 renaming a scene onto the name of a removed scene leaves no orphaned l
   assert.deepEqual(orphans, [], 'an unreachable profile stays in the file for good and counts toward the 128 limit');
 });
 
+test('BH1 a new overlay gets the shared decor state once, not once per layer', () => {
+  const { hub } = makeHub();
+  hub.registerTopic('decor', new Channel(() => [['state', { enabled: true }]]));
+  const ov = connectOverlay(hub);
+  try {
+    assert.equal(ov.events.filter(([e, d]) => e === 'topic' && d.topic === 'decor').length, 1);
+  } finally { ov.close(); }
+});
+
 // ---------- poker ----------
 const deckOf = (cards) => { const given = cards.split(' ').map(parseCard); return [...given, ...makeDeck().filter((c) => !given.includes(c))]; };
 const TEAM_WINS = deckOf('As Ah Kd Qc 2c 7d 9h Js 3d');
@@ -93,10 +102,11 @@ test('BH7 a repeated tap on 체크 does not also play the next street', async ()
   await p.startSession();
   clock.advance(10_001); // team: no votes → call
   assert.equal(p.hand.toAct, 'stan');
-  p.stanAct('check');
+  const drawnFor = p.stanView().actionNo; // what the panel puts on the button
+  p.stanAct('check', drawnFor);
   assert.equal(p.hand.street, 'flop');
-  // the second tap (or a second device) sends exactly the same request: POST /api/poker/act {action:'check'}
-  try { p.stanAct('check'); } catch { /* refusing it is fine */ }
+  // the second tap (or a second device) sends exactly the same request: POST /api/poker/act {action:'check', actionNo}
+  try { p.stanAct('check', drawnFor); } catch { /* refusing it is fine */ }
   assert.equal(p.hand.toAct, 'stan', 'the duplicate was applied to the flop, a decision Stan never saw');
   await p.stopSession();
 });

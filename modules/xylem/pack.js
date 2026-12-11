@@ -55,6 +55,7 @@ export class XylemPack extends EventEmitter {
     this.st = loadState('xylem', { active: null }); // active: downloaded version in use, or null = built-in
     this.remote = null; // last fetched manifest
     this.checking = false;
+    this._checkRun = null; // the running check, shared with later callers
     this.applying = false;
     this.error = null;
     this.checkedAt = 0;
@@ -122,8 +123,12 @@ export class XylemPack extends EventEmitter {
     return as === 'json' ? res.json() : Buffer.from(await res.arrayBuffer());
   }
 
-  async check() {
-    if (this.checking) return this.status();
+  check() {
+    this._checkRun ||= this._check().finally(() => { this._checkRun = null; });
+    return this._checkRun;
+  }
+
+  async _check() {
     this.checking = true;
     try {
       const m = await this._get('manifest.json');
@@ -143,13 +148,22 @@ export class XylemPack extends EventEmitter {
   // Download the newest pack, verify every file, switch to it. No restart.
   async apply() {
     if (this.applying) throw new Error('이미 적용 중이에요');
-    await this.check();
-    const s = this.status();
-    if (s.needsAllmind) throw new Error(`이 팩은 Allmind ${s.needsAllmind} 이상이 필요해요 — 방송이 끝난 뒤 Allmind를 업데이트해 주세요`);
-    if (!s.available) throw new Error('새 팩이 없어요');
-    const m = this.remote;
-    this.applying = true;
+    this.applying = true; // before the first await: a second 적용 must not install beside this one
     this.emit('change');
+    try {
+      await this.check();
+      const s = this.status();
+      if (s.needsAllmind) throw new Error(`이 팩은 Allmind ${s.needsAllmind} 이상이 필요해요 — 방송이 끝난 뒤 Allmind를 업데이트해 주세요`);
+      if (!s.available) throw new Error('새 팩이 없어요');
+      await this._install(this.remote);
+    } finally {
+      this.applying = false;
+      this.emit('change');
+    }
+    return this.status();
+  }
+
+  async _install(m) {
     const tmp = path.join(this.dir, `.${m.version}.tmp`);
     try {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -171,11 +185,7 @@ export class XylemPack extends EventEmitter {
       fs.rmSync(tmp, { recursive: true, force: true });
       this.error = e.message;
       throw e;
-    } finally {
-      this.applying = false;
-      this.emit('change');
     }
-    return this.status();
   }
 
   // Back to a downloaded version, or null = the built-in pack.

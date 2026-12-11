@@ -385,6 +385,7 @@ export function mount(el, x) {
       mutate(async () => {
         if (target.dataset.file === 'import') {
           const r = await request('/import', { method: 'POST', body: files[0] });
+          if (r) hist.clear(); // older steps would put pre-import copies back over the imported sets
           if (r) x.toast('이미지 ' + r.images + '개 · 새 세트 ' + r.added + '개 · 교체 ' + r.replaced + '개 · 장면 연결 ' + r.mapped + '개');
         } else {
           let count = 0;

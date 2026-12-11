@@ -244,8 +244,8 @@ test('OBS scene observer: Program cut snaps layout with zero writes, late replie
   obs.emit('SceneNameChanged', { oldSceneName: '채팅화면', sceneName: '게임화면' });
   assert.equal(hub.view().layout.sceneMap['게임화면'], c1.profile.id);
   assert.equal(Object.hasOwn(hub.view().layout.sceneMap, '채팅화면'), false);
-  // Displaced profile stays available for recovery
-  assert.ok(Object.hasOwn(hub.view().layout.profiles, c2.profile.id));
+  // The displaced profile no scene maps to any more is reclaimed (bug hunt 2026-12-11, BH9)
+  assert.equal(Object.hasOwn(hub.view().layout.profiles, c2.profile.id), false);
 
   // Disconnect switches live SSE clients back to default
   const live = makeRes();

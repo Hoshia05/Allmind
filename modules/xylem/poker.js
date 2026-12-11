@@ -333,8 +333,10 @@ export class Poker {
     this.last = { actor, action, amount: r.amount, label: `${whoLabel(actor)}: ${actionLabel(action)}${r.amount ? ` ${r.amount}` : ''}` };
   }
 
-  stanAct(action) {
+  // actionNo = the view the button was drawn from: a repeated tap (or a second device) must not play the next decision
+  stanAct(action, actionNo) {
     if (this.phase !== 'hand' || !this.hand) throw new Error('진행 중인 세션이 없어요');
+    if (actionNo !== undefined && actionNo !== this.actionNo) throw new Error('이미 지나간 차례예요. 화면을 확인하고 다시 눌러 주세요');
     this._act('stan', action);
     this._turn();
   }

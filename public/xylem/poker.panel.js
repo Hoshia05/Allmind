@@ -3,6 +3,7 @@
 // the public tunnel address. Stan's cards come only from the PIN-protected /api/poker/* routes; the OBS overlay and the team page never get them.
 import { FELTS, feltId, feltVars } from './poker-felt.js';
 
+const ACT_PAUSE = 500; // ms after Stan's action in which another tap is ignored
 const SAMPLE = [['deal', 0], ['call', 600], ['raise', 1100], ['flip', 1700], ['tick', 2400], ['tickLast', 3400], ['showdown', 4000], ['winChat', 5200]];
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
@@ -300,7 +301,7 @@ export function mount(el, x) {
     if (v.legal) {
       html += `<div class="pk-label">내 차례</div><div class="pk-act-bar">${v.legal.actions.map((a) => {
         const extra = a === 'call' ? ` ${num(v.legal.callAmount)}` : v.legal.raiseTo?.[a] ? ` → ${num(v.legal.raiseTo[a])}` : '';
-        return `<button class="pk-btn ${actBtnCls(a)}" data-act="${esc(a)}">${esc(LABEL[a] || a)}${extra}</button>`;
+        return `<button class="pk-btn ${actBtnCls(a)}" data-act="${esc(a)}" data-no="${Number(v.actionNo)}">${esc(LABEL[a] || a)}${extra}</button>`;
       }).join('')}</div>`;
     }
     if (v.vote) {
@@ -360,7 +361,7 @@ export function mount(el, x) {
   }
 
   $('pkStart').onclick = () => act('/api/poker/start', {}, true);
-  $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}); };
+  $('pkStop').onclick = () => { if (confirm('포커 세션을 끝낼까요? 팀 카드 링크도 닫혀요.')) act('/api/poker/stop', {}, true); };
   $('pkPreview').onclick = async () => {
     if (!synth) { x.toast('소리 파일을 아직 못 불러왔어요'); return; }
     stopPreview();
@@ -381,12 +382,19 @@ export function mount(el, x) {
   $('pkDefault').onclick = () => act('/api/poker/preset-default', { name: $('pkPresetList').value }, true);
   $('pkDelete').onclick = () => { if (confirm(`프리셋 "${$('pkPresetList').value}"을(를) 지울까요?`)) act('/api/poker/preset-delete', { name: $('pkPresetList').value }, true); };
   $('pkSave').onclick = () => act('/api/poker/preset-save', { name: $('pkName').value || data?.activeName || '' }, true).then((r) => { if (r.ok) { $('pkName').value = ''; x.toast('저장했어요'); } });
-  $('pkTable').onclick = (ev) => { const b = ev.target.closest('button[data-act]'); if (b) act('/api/poker/act', { action: b.dataset.act }); };
+  // the server refuses a number it has passed; the short pause covers a double tap whose second tap lands on the redrawn buttons
+  let actAfter = 0;
+  $('pkTable').onclick = (ev) => {
+    const b = ev.target.closest('button[data-act]');
+    if (!b || performance.now() < actAfter) return;
+    act('/api/poker/act', { action: b.dataset.act, actionNo: Number(b.dataset.no) }).finally(() => { actAfter = performance.now() + ACT_PAUSE; });
+  };
   el.addEventListener('change', (ev) => {
     if (!ev.target.id?.startsWith('s_')) return;
     const settings = {};
     for (const k of FIELDS) settings[k] = $(`s_${k}`).value;
     for (const k of BOOLS) settings[k] = $(`s_${k}`).checked;
+    if (ev.target.id !== 's_friendTest') delete settings.friendTest; // the server turns it off by itself: only its own checkbox may send it
     settings.sound = { on: $('s_soundOn').checked, volume: Number($('s_volume').value) };
     if (!settings.sound.on) stopPreview();
     act('/api/poker/settings', { settings }, true);
@@ -394,7 +402,12 @@ export function mount(el, x) {
 
   es = new EventSource('/api/poker/stan-events');
   es.addEventListener('state', (e) => {
-    try { if (data) { data.view = JSON.parse(e.data); paint(data.view.felt); renderTable(); syncClock(); } } catch {}
+    try {
+      if (!data) return;
+      const was = data.view?.phase;
+      data.view = JSON.parse(e.data); paint(data.view.felt); renderTable(); syncClock();
+      if (was !== 'idle' && data.view.phase === 'idle') load(); // the session closed (here or elsewhere): settings may have changed with it
+    } catch {}
   });
   function syncClock() {
     const need = !!data?.view?.vote?.endsAt;
