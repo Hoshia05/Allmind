@@ -85,7 +85,7 @@ test('BH3 a session closed from another device refills the form', async () => {
   } finally { await page.close(); }
 });
 
-test('BH7 a double tap sends one action, even when the next decision is drawn between the taps', async () => {
+test('BH7 a double tap sends one action, and a fast legit next action is accepted at once', async () => {
   const sent = [];
   const panel = () => ({
     view: { phase: 'hand', handNo: 1, actionNo: sent.length, street: 'flop', legal: { actions: ['check', 'fold'], callAmount: 0, raiseTo: {} } },
@@ -96,14 +96,17 @@ test('BH7 a double tap sends one action, even when the next decision is drawn be
     return { ok: true, poker: panel() };
   });
   try {
-    await page.click('[data-act="check"]');
+    await page.waitForSelector('[data-act="check"]');
+    // two taps in the same instant on the same drawn decision: only the first is sent
+    await page.evaluate(() => { const b = document.querySelector('[data-act="check"]'); b.click(); b.click(); });
     await page.waitForSelector('[data-act="check"][data-no="1"]');
-    await page.click('[data-act="check"]'); // the second tap of the double tap, on the redrawn button
-    await page.waitForTimeout(700);
     assert.deepEqual(sent, [{ action: 'check', actionNo: 0 }]);
-    await page.click('[data-act="check"]'); // a later, deliberate tap works
+    // the next decision is tappable immediately, with no fixed pause after the request
+    await page.click('[data-act="check"]');
     await page.waitForSelector('[data-act="check"][data-no="2"]');
-    assert.deepEqual(sent.at(-1), { action: 'check', actionNo: 1 });
+    await page.click('[data-act="check"]');
+    await page.waitForSelector('[data-act="check"][data-no="3"]');
+    assert.deepEqual(sent, [{ action: 'check', actionNo: 0 }, { action: 'check', actionNo: 1 }, { action: 'check', actionNo: 2 }]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

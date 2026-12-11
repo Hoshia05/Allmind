@@ -3,7 +3,6 @@
 // the public tunnel address. Stan's cards come only from the PIN-protected /api/poker/* routes; the OBS overlay and the team page never get them.
 import { FELTS, feltId, feltVars } from './poker-felt.js';
 
-const ACT_PAUSE = 500; // ms after Stan's action in which another tap is ignored
 const SAMPLE = [['deal', 0], ['call', 600], ['raise', 1100], ['flip', 1700], ['tick', 2400], ['tickLast', 3400], ['showdown', 4000], ['winChat', 5200]];
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
@@ -382,12 +381,16 @@ export function mount(el, x) {
   $('pkDefault').onclick = () => act('/api/poker/preset-default', { name: $('pkPresetList').value }, true);
   $('pkDelete').onclick = () => { if (confirm(`프리셋 "${$('pkPresetList').value}"을(를) 지울까요?`)) act('/api/poker/preset-delete', { name: $('pkPresetList').value }, true); };
   $('pkSave').onclick = () => act('/api/poker/preset-save', { name: $('pkName').value || data?.activeName || '' }, true).then((r) => { if (r.ok) { $('pkName').value = ''; x.toast('저장했어요'); } });
-  // the server refuses a number it has passed; the short pause covers a double tap whose second tap lands on the redrawn buttons
-  let actAfter = 0;
+  // the server refuses a number it has passed; here only the decision being sent is locked until its request resolves,
+  // so a double tap sends once and a newly numbered decision is tappable at once
+  let sending = null;
   $('pkTable').onclick = (ev) => {
     const b = ev.target.closest('button[data-act]');
-    if (!b || performance.now() < actAfter) return;
-    act('/api/poker/act', { action: b.dataset.act, actionNo: Number(b.dataset.no) }).finally(() => { actAfter = performance.now() + ACT_PAUSE; });
+    if (!b) return;
+    const no = Number(b.dataset.no);
+    if (sending === no) return;
+    sending = no;
+    act('/api/poker/act', { action: b.dataset.act, actionNo: no }).finally(() => { if (sending === no) sending = null; });
   };
   el.addEventListener('change', (ev) => {
     if (!ev.target.id?.startsWith('s_')) return;

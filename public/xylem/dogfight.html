@@ -15,6 +15,8 @@
   !출격 joins the smallest team. Last team flying wins; bots even the teams out.
   Weather: clouds (a missile loses a jet inside one) and the sun (a missile chasing a jet into the
   sun can lose it in the glare). New each round. ?weather=0 turns it off.
+  Winter: ?winter=1 (or the Xylem setting) gives frost-blue contrails, snow clouds, aurora glare and a few drifting flakes.
+  Operation Red Nose: !산타 (streamer/manager) makes the next round an escort of Santa against waves of bandits; ?santa=1 queues it in a demo.
   URL options: ?lobby=25 (seconds before a round) · ?fighters=4 (bots fill up to this)
                ?board=0 (hide ranking) · ?help=0 (hide the command list) · ?weather=0 · ?demo=1 (fake viewers,
                &team=3 for a demo team mode)
@@ -26,7 +28,7 @@
 import { mountLegacy } from '/xylem/legacy-host.js';
 const Q = new URLSearchParams(location.search);
 const opts = Object.fromEntries(Q); // every ?option is handed on; the layer lets these win over the server's saved options
-for (const k of ['board', 'help', 'weather']) if (Q.has(k)) opts[k] = Q.get(k) !== '0';
+for (const k of ['board', 'help', 'weather', 'winter', 'santa']) if (Q.has(k)) opts[k] = Q.get(k) !== '0';
 for (const k of ['lobby', 'fighters', 'boss']) if (Q.has(k)) opts[k] = Number(Q.get(k));
 mountLegacy({ script: 'dogfight.layer.js', sse: '/api/dogfight/events', events: ['cmd', 'board', 'mode'], demo: Q.get('demo') === '1', live: Q.get('live') === '1', opts });
 </script>
