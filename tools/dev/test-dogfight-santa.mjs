@@ -127,10 +127,13 @@ async function winRate(n, active, rounds) {
       const d = window.__dogfight, humans = Math.max(1, Math.floor(n / 2)), CMDS = ['!미사일', '!플레어', '!회피', '!특수', '!미사일'];
       let wins = 0; const why = {};
       for (let r = 0; r < rounds; r++) {
+        let seed = r + 1;
+        Math.random = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
         for (let i = 0; i < humans; i++) d.onCmd({ uid: `h${i}`, nick: `P${i}`, text: '!출격' });
         d.onCmd({ uid: 's', nick: 'A', role: 'streamer', text: '!산타' });
         let guard = 0;
         while (d.state().phase !== 'fight' && guard++ < 4000) d.step(1 / 30);
+        if (d.state().allies !== n) throw new Error(`expected ${n} allies, got ${d.state().allies}`);
         let tick = 0;
         while (d.state().phase === 'fight') {
           d.step(1 / 30);
@@ -146,14 +149,14 @@ async function winRate(n, active, rounds) {
     return { rate: won.wins / rounds, why: won.why };
   } finally { await page.close(); }
 }
-const ROUNDS = Number(process.env.SANTA_ROUNDS || 60);
+const ROUNDS = Number(process.env.SANTA_ROUNDS || 120);
 for (const n of [4, 6, 12]) {
   test(`balance in the real layer, n=${n}: active chat beats idle chat and neither is a lock`, { timeout: 600000 }, async () => {
     const A = await winRate(n, true, ROUNDS), I = await winRate(n, false, ROUNDS), active = A.rate, idle = I.rate;
     console.log(`  layer n=${n}: active ${(active * 100).toFixed(0)} %  idle ${(idle * 100).toFixed(0)} %  (${ROUNDS} rounds each; active ends ${JSON.stringify(A.why)}, idle ends ${JSON.stringify(I.why)})`);
     assert.ok(active > idle, 'active is higher');
-    assert.ok(active >= 0.5 && active <= 1, `active ${active}`);
+    assert.ok(active >= 0.65 && active <= 0.90, `active ${active}`);
     assert.ok(active - idle >= 0.25, `gap ${active - idle}`);
-    assert.ok(idle <= 0.6, `idle ${idle}`);
+    assert.ok(idle >= 0.15 && idle <= 0.50, `idle ${idle}`);
   });
 }

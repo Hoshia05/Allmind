@@ -53,7 +53,7 @@ export function santaWaveSpec(waveIndex, escortCount) {
   const ace = w === 1 || w === 2;
   const count = WAVE_BASE[w] + Math.floor(escortCount / 2);
   // a wave's total toughness grows with the escort count (more jets, more to chew through) and with the wave number
-  const total = (60 + 150 * escortCount) * (0.85 + 0.1 * w);
+  const total = (60 + 150 * escortCount) * (1 + 0.1 * (escortCount - 4) + 0.06 * Math.min(2, Math.max(0, escortCount - 4)) * Math.max(0, (12 - escortCount) / 6)) * (0.85 + 0.1 * w);
   return {
     count,
     hp: Math.round(total / count),
@@ -115,7 +115,7 @@ export function mulberry32(seed) {
 // delivers Santa about three rounds in four and an idle one about one in three, at 4, 6 and 12 escorts. `miss` is the share of damage
 // that never lands (misses, overkill, flares), `luck` the round-to-round spread (weather, ace placement). The test keeps the bands honest.
 // Half the escorts (at least one) are viewers; the rest are AI wingmen, one in four on 호위형.
-export const SIM = Object.freeze({ dps: 8.7, humanBonus: 21.3, bonusExp: 0.83, banditDps: 4.26, onSantaShare: 0.9, idleHumanTaken: 1.15, activeHumanTaken: 0.75, engagePerEscort: 1.04, miss: 1.7, luckLo: 0.41, luckW: 1.48 });
+export const SIM = Object.freeze({ dps: 8.7, humanBonus: 21.3, bonusExp: -0.2, banditDps: 4.26, onSantaShare: 0.9, idleHumanTaken: 1.15, activeHumanTaken: 0.75, engagePerEscort: 1.04, miss: 1.7, luckLo: 0.41, luckW: 1.48 });
 export function simulateSantaRound({ seed, n, active, dt = 0.25, sim = SIM }) {
   const S = sim;
   const rnd = mulberry32(seed);

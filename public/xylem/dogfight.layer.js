@@ -880,7 +880,7 @@ export function mount(root, api) {
     const humans = [...roster.values()];
     const list = humans.slice();
     const names = BOT_NAMES.slice(); shuffle(names);
-    for (let i = 0; list.length < SANTA_MIN_ESCORTS; i++) list.push({ uid: `bot:${++botSeq}`, nick: names[i % names.length], human: false });
+    for (let i = 0; list.length < Math.max(SANTA_MIN_ESCORTS, FIGHTERS); i++) list.push({ uid: `bot:${++botSeq}`, nick: names[i % names.length], human: false });
     jets = list.map((p, i) => { const j = makeJet(p, i, list.length, true); j.x = 200 + (i % 6) * 70; j.y = H - 260 - Math.floor(i / 6) * 70; j.a = -Math.PI / 4; return j; });
     const n = jets.length, hp = santaMaxHp(n);
     santa = { isSanta: true, nick: SANTA_NAME, uid: 'santa', human: false, alive: true, x: 120, y: H - 300, a: -0.5, spd: 135, hp, max: hp, flash: 0, evade: 0, flareCd: 0, trail: [], trailT: 0, waveIdx: 0, dropIdx: 0, lowWarned: false, pending: [], spawnCd: 0, banditSeq: 0 };
