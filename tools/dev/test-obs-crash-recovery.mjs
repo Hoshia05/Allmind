@@ -193,7 +193,7 @@ test('websocket blip, Stan stops the stream during it: the end is reported as a 
     assert.equal(rep.endedAt, lostAt);
     assert.deepEqual(rep.endRange, [lostAt, backAt]);
     assert.ok(rep.problems.some((p) => /정확히 알 수 없/.test(p.text)));
-    assert.ok(rep.problems.some((p) => p.text === '실제 종료 시각은 알 수 없어요'), 'end time must be flagged unknown');
+    assert.ok(rep.endRange, 'end time must be flagged approximate');
   });
 });
 
@@ -363,6 +363,10 @@ test('real 12-13 sequence: inactive reconnect -> restart -> final stop gives one
     const rep = await reports.finish();
     assert.equal(ready.length, 1);
     assert.equal(ready[0], rep.id);
+    assert.ok(!rep.endRange, 'the final end was observed: no approximate end');
+    const texts = rep.problems.map((p) => p.text);
+    assert.ok(!texts.some((s) => /방송이 끝났어요|실제 종료 시각/.test(s)), `merged part must not claim the stream ended: ${texts.join(' | ')}`);
+    assert.ok(texts.some((s) => /그 사이 방송이 다시 시작됐어요/.test(s)));
     t.mock.timers.tick(11 * 60000);
     assert.equal(ready.length, 1);
   });
