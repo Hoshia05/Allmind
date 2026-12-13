@@ -9,6 +9,7 @@ import path from 'node:path';
 process.env.ALLMIND_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-crash-'));
 const { StreamReports } = await import('../../src/report.js');
 const win = await import('../../src/win.js');
+const { onObsReconnect } = await import('../../src/obsreconnect.js');
 
 const OBS_EXE = 'C:/obs/bin/64bit/obs64.exe';
 
@@ -43,9 +44,10 @@ test('OBS crash while streaming: the report ends at the disconnect, not at the r
     assert.equal(rep.endedAt, lostAt);
     t.mock.timers.tick(7000); // stream is started again
     await reports.start();
-    assert.ok(lines.some((l) => /stream restarted after 34 s/.test(l)), lines.join('\n'));
+    assert.ok(lines.some((l) => /stream restarted after 34\+ s/.test(l)), lines.join('\n'));
     // the true end is between the disconnect (34 s ago) and the reconnect (7 s ago): a range, not one exact number
-    assert.match(reports.cur.problems.at(-1).text, /7~34초/);
+    assert.match(reports.cur.problems.at(-1).text, /최소 7초 이상/);
+    assert.doesNotMatch(reports.cur.problems.at(-1).text, /~/);
   });
 });
 
@@ -171,7 +173,7 @@ test('OBS crashed and a new stream is already running at reconnect: outage and r
     assert.equal(reports.cur.obsLostAt, undefined);
     assert.equal(reports.list.length, listBefore); // the first part was closed, then merged back into one report
     assert.match(reports.cur.problems.at(-1).text, /다시 시작/);
-    assert.match(reports.cur.problems.at(-1).text, /~/); // range, not an exact gap
+    assert.match(reports.cur.problems.at(-1).text, /최소 .*이상/); // a lower bound, never an exact gap or an upper bound
     assert.ok(lostAt > 0);
   });
 });
@@ -224,4 +226,89 @@ test('fallback launch re-checks for obs64.exe after a slow PowerShell attempt', 
     assert.ok(lines.some((l) => /already running/.test(l)));
   });
   assert.equal(spawned, 0);
+});
+
+test('delayed detection (12-13 timings): real gap ~38 s is never undercut by a stated upper bound', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(81 * 60000);
+    t.mock.timers.tick(3500); // OBS died here (13:25:24)
+    t.mock.timers.tick(3711); // socket noticed (13:25:27.711)
+    obs.emit('disconnected');
+    t.mock.timers.tick(26 * 1000 + 300);
+    await reports.obsReconnected({ outputActive: false }); // 13:25:54
+    await reports.finish();
+    t.mock.timers.tick(7167);
+    await reports.start(); // 13:26:01.98: real gap ~38 s
+    const text = reports.cur.problems.at(-1).text;
+    assert.match(text, /최소 \d+초 이상/);
+    assert.doesNotMatch(text, /~|약 \d+~/);
+    const n = Number(text.match(/최소 (\d+)초/)[1]);
+    assert.ok(n <= 38, `lower bound ${n} must not exceed the real 38 s`);
+  });
+});
+
+test('new stream already running at reconnect: gap is measured to that stream own start', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
+    t.mock.timers.tick(40000);
+    await reports.obsReconnected({ outputActive: true, outputDuration: 12000 }); // started 28 s after the disconnect
+    assert.match(reports.cur.problems.at(-1).text, /최소 28초 이상/);
+  });
+});
+
+test('merged restart does not announce a ready report; only the final stop does', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  const ready = [];
+  reports.on('ready', (r) => ready.push(r.id));
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
+    t.mock.timers.tick(40000);
+    await reports.obsReconnected({ outputActive: true, outputDuration: 3000 });
+    assert.equal(ready.length, 0, 'intermediate part must not notify');
+    t.mock.timers.tick(60000);
+    await reports.finish();
+    assert.equal(ready.length, 1);
+  });
+});
+
+function reconnectEnv({ bgmHeld = true } = {}) {
+  const calls = [];
+  return {
+    calls,
+    bgm: { streamStarted: async () => { calls.push('bgm.streamStarted'); } },
+    reports: { obsReconnected: async () => ({ newStream: false }) },
+  };
+}
+
+test('stream started while the websocket was down: BGM held for the stream is released', async () => {
+  const e = reconnectEnv();
+  const r = await onObsReconnect({ st: { outputActive: true, outputDuration: 20000 }, reports: e.reports, bgm: e.bgm, wasStreaming: false, firstConnect: false });
+  assert.equal(r.newStream, true);
+  assert.deepEqual(e.calls, ['bgm.streamStarted']);
+});
+
+test('confirmed new stream after a crash (report says restart): BGM is released', async () => {
+  const e = reconnectEnv();
+  e.reports.obsReconnected = async () => ({ newStream: true });
+  const r = await onObsReconnect({ st: { outputActive: true, outputDuration: 3000 }, reports: e.reports, bgm: e.bgm, wasStreaming: true, firstConnect: false });
+  assert.equal(r.newStream, true);
+  assert.deepEqual(e.calls, ['bgm.streamStarted']);
+});
+
+test('ordinary same-output reconnect and Allmind starting mid-stream leave the BGM alone', async () => {
+  const e = reconnectEnv();
+  await onObsReconnect({ st: { outputActive: true, outputDuration: 900000 }, reports: e.reports, bgm: e.bgm, wasStreaming: true, firstConnect: false });
+  await onObsReconnect({ st: { outputActive: true, outputDuration: 900000 }, reports: e.reports, bgm: e.bgm, wasStreaming: false, firstConnect: true });
+  await onObsReconnect({ st: { outputActive: false }, reports: e.reports, bgm: e.bgm, wasStreaming: false, firstConnect: false });
+  assert.deepEqual(e.calls, []);
 });

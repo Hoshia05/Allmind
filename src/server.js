@@ -1,6 +1,7 @@
 // Allmind — runs on the stream PC next to OBS.
 // Serves the dashboard (open it from the main PC) and a small launcher /
 // settings window that only works on the stream PC itself.
+import { onObsReconnect } from './obsreconnect.js';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -565,8 +566,12 @@ async function main() {
     if (/STARTED$/.test(s)) { setStreaming(true); bgm.streamStarted(); }
     else if (/STOPPED$/.test(s)) setStreaming(false);
   });
+  let obsSeenOnce = false;
   obs.on('connected', () => obs.call('GetStreamStatus').then(async (st) => {
-    await reports?.obsReconnected(st).catch((e) => console.warn('[report]', e.message)); // outage vs websocket-only blip
+    const firstConnect = !obsSeenOnce;
+    obsSeenOnce = true;
+    // outage vs websocket-only blip; a stream that began while the socket was down also releases the held BGM
+    await onObsReconnect({ st, reports, bgm, wasStreaming: obsStreaming, firstConnect }).catch((e) => console.warn('[report]', e.message));
     setStreaming(!!st.outputActive);
     if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
   }, () => {}));
