@@ -46,7 +46,7 @@ test('OBS crash while streaming: the report ends at the disconnect, not at the r
     await reports.start();
     assert.ok(lines.some((l) => /stream restarted/.test(l) && !/after/.test(l)), lines.join('\n'));
     // only what Allmind saw: the link was down 27 s (disconnect -> reconnect); the off-air time is not claimed
-    assert.equal(reports.cur.problems.at(-1).text, 'OBS 연결이 27초 동안 끊겼다가 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)');
+    assert.equal(reports.cur.problems.at(-1).text, 'OBS 연결이 27초 동안 끊겼고, 그 사이 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)');
   });
 });
 
@@ -172,7 +172,7 @@ test('OBS crashed and a new stream is already running at reconnect: outage and r
     assert.equal(reports.cur.obsLostAt, undefined);
     assert.equal(reports.list.length, listBefore); // the first part was closed, then merged back into one report
     assert.match(reports.cur.problems.at(-1).text, /다시 시작/);
-    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼다가/);
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼고, 그 사이 방송이/);
     assert.doesNotMatch(reports.cur.problems.at(-1).text, /최소|이상/);
     assert.ok(lostAt > 0);
   });
@@ -193,6 +193,7 @@ test('websocket blip, Stan stops the stream during it: the end is reported as a 
     assert.equal(rep.endedAt, lostAt);
     assert.deepEqual(rep.endRange, [lostAt, backAt]);
     assert.ok(rep.problems.some((p) => /정확히 알 수 없/.test(p.text)));
+    assert.ok(rep.problems.some((p) => p.text === '실제 종료 시각은 알 수 없어요'), 'end time must be flagged unknown');
   });
 });
 
@@ -241,7 +242,7 @@ test('delayed detection (12-13 timings): reports the link-down time only, no off
     t.mock.timers.tick(7167);
     await reports.start(); // 13:26:01.98
     const text = reports.cur.problems.at(-1).text;
-    assert.match(text, /^OBS 연결이 26초 동안 끊겼다가 방송이 다시 시작됐어요 \(실제로 꺼져 있던 시간은 알 수 없어요\)$/);
+    assert.match(text, /^OBS 연결이 26초 동안 끊겼고, 그 사이 방송이 다시 시작됐어요 \(실제로 꺼져 있던 시간은 알 수 없어요\)$/);
     assert.doesNotMatch(text, /최소|이상|~/);
   });
 });
@@ -256,7 +257,7 @@ test('socket down 00:00, old stream stops 00:20, new one starts 00:21, reconnect
     t.mock.timers.tick(30000);
     await reports.obsReconnected({ outputActive: true, outputDuration: 9000 }); // new output began at 00:21
     const text = reports.cur.problems.at(-1).text;
-    assert.match(text, /OBS 연결이 30초 동안 끊겼다가/);
+    assert.match(text, /OBS 연결이 30초 동안 끊겼고, 그 사이 방송이/);
     assert.doesNotMatch(text, /21|최소|이상/);
   });
 });
@@ -272,7 +273,7 @@ test('link-down time is rounded down, also in minutes', async (t) => {
     await reports.obsReconnected({ outputActive: false });
     await reports.finish();
     await reports.start();
-    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 1분 동안 끊겼다가/);
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 1분 동안 끊겼고, 그 사이 방송이/);
   });
 });
 
@@ -286,7 +287,7 @@ test('new stream already running at reconnect: restart is recorded, no off-air n
     obs.emit('disconnected');
     t.mock.timers.tick(40000);
     await reports.obsReconnected({ outputActive: true, outputDuration: 12000 });
-    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼다가/);
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼고, 그 사이 방송이/);
     assert.equal(reports.cur.restarts, before + 1);
   });
 });

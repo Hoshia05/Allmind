@@ -61,7 +61,7 @@ export class StreamReports extends EventEmitter {
     });
     obs.on('disconnected', () => {
       if (!this.cur) return;
-      // if OBS comes back with its stream output off, the stream went off air now, not when we noticed
+      // remember when the link dropped: after a reconnect it is the latest time the stream is known to have been running
       if (!this.cur.obsLostAt) { this.cur.obsLostAt = Date.now(); this._dirty(true); }
       this.problem('obs', 'OBS 연결이 끊겼어요');
     });
@@ -135,13 +135,13 @@ export class StreamReports extends EventEmitter {
       const gapS = Math.max(0, Math.round((restartAt - rep.endedAt) / 1000));
       const fmt = (n) => (n < 60 ? `${n}초` : `${Math.round(n / 60)}분`);
       clearTimeout(this.readyT); this.readyT = null; // this report is merged away: its ready notice is cancelled
-      // the old stream's end is unknown while the socket was down: report only the link-down time Allmind saw (rounded down)
+      // report only what Allmind observed: how long the socket was down (rounded down); when the old stream really ended is unknown
       const downS = rep.endRange ? Math.max(0, Math.floor((rep.endRange[1] - rep.endRange[0]) / 1000)) : 0;
       const downFmt = downS < 60 ? `${downS}초` : `${Math.floor(downS / 60)}분`;
       delete r.obsLostAt; delete r.obsBackAt; // belongs to the part that just ended
       r.endedAt = null; r.statsEnd = null; r.restarts = (r.restarts || 0) + 1;
       r.statsStart = await this._stats(); // OBS counts again from zero for the new output: health is the latest part
-      r.problems.push({ key: `restart:${Date.now()}`, text: rep.endRange ? `OBS 연결이 ${downFmt} 동안 끊겼다가 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)` : `방송이 꺼졌다가 ${fmt(gapS)} 뒤 다시 시작됐어요`, at: Date.now() });
+      r.problems.push({ key: `restart:${Date.now()}`, text: rep.endRange ? `OBS 연결이 ${downFmt} 동안 끊겼고, 그 사이 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)` : `방송이 꺼졌다가 ${fmt(gapS)} 뒤 다시 시작됐어요`, at: Date.now() });
       this.cur = r;
       this._dirty(true);
       this.emit('change');
@@ -174,7 +174,10 @@ export class StreamReports extends EventEmitter {
     r.endedAt = stale ? r.lastAt || r.startedAt : r.obsLostAt || Date.now();
     // the end is somewhere in [disconnect, reconnect]: keep the range so nothing claims an exact time
     const endRange = !stale && r.obsLostAt ? [r.obsLostAt, r.obsBackAt || Date.now()] : null;
-    if (endRange) r.problems.push({ key: `endrange:${Date.now()}`, text: 'OBS 연결이 끊긴 사이 방송이 끝났어요 (끝난 시각은 정확히 알 수 없어요)', at: Date.now() });
+    if (endRange) {
+      r.problems.push({ key: `endrange:${Date.now()}`, text: 'OBS 연결이 끊긴 사이 방송이 끝났어요 (끝난 시각은 정확히 알 수 없어요)', at: Date.now() });
+      r.problems.push({ key: `endunknown:${Date.now()}`, text: '실제 종료 시각은 알 수 없어요', at: Date.now() });
+    }
     if (!r.statsEnd && !stale && !r.obsLostAt) r.statsEnd = await this._stats();
     const a = r.statsStart, b = r.statsEnd;
     const pct = (k) => {
