@@ -44,10 +44,9 @@ test('OBS crash while streaming: the report ends at the disconnect, not at the r
     assert.equal(rep.endedAt, lostAt);
     t.mock.timers.tick(7000); // stream is started again
     await reports.start();
-    assert.ok(lines.some((l) => /stream restarted after 34\+ s/.test(l)), lines.join('\n'));
-    // the true end is between the disconnect (34 s ago) and the reconnect (7 s ago): a range, not one exact number
-    assert.match(reports.cur.problems.at(-1).text, /최소 7초 이상/);
-    assert.doesNotMatch(reports.cur.problems.at(-1).text, /~/);
+    assert.ok(lines.some((l) => /stream restarted/.test(l) && !/after/.test(l)), lines.join('\n'));
+    // only what Allmind saw: the link was down 27 s (disconnect -> reconnect); the off-air time is not claimed
+    assert.equal(reports.cur.problems.at(-1).text, 'OBS 연결이 27초 동안 끊겼다가 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)');
   });
 });
 
@@ -173,7 +172,8 @@ test('OBS crashed and a new stream is already running at reconnect: outage and r
     assert.equal(reports.cur.obsLostAt, undefined);
     assert.equal(reports.list.length, listBefore); // the first part was closed, then merged back into one report
     assert.match(reports.cur.problems.at(-1).text, /다시 시작/);
-    assert.match(reports.cur.problems.at(-1).text, /최소 .*이상/); // a lower bound, never an exact gap or an upper bound
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼다가/);
+    assert.doesNotMatch(reports.cur.problems.at(-1).text, /최소|이상/);
     assert.ok(lostAt > 0);
   });
 });
@@ -228,38 +228,66 @@ test('fallback launch re-checks for obs64.exe after a slow PowerShell attempt', 
   assert.equal(spawned, 0);
 });
 
-test('delayed detection (12-13 timings): real gap ~38 s is never undercut by a stated upper bound', async (t) => {
+test('delayed detection (12-13 timings): reports the link-down time only, no off-air claim', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { obs, reports } = setup();
   await quiet(async () => {
     await reports.start();
-    t.mock.timers.tick(81 * 60000);
-    t.mock.timers.tick(3500); // OBS died here (13:25:24)
-    t.mock.timers.tick(3711); // socket noticed (13:25:27.711)
-    obs.emit('disconnected');
+    t.mock.timers.tick(81 * 60000 + 7211);
+    obs.emit('disconnected'); // 13:25:27.711
     t.mock.timers.tick(26 * 1000 + 300);
     await reports.obsReconnected({ outputActive: false }); // 13:25:54
     await reports.finish();
     t.mock.timers.tick(7167);
-    await reports.start(); // 13:26:01.98: real gap ~38 s
+    await reports.start(); // 13:26:01.98
     const text = reports.cur.problems.at(-1).text;
-    assert.match(text, /최소 \d+초 이상/);
-    assert.doesNotMatch(text, /~|약 \d+~/);
-    const n = Number(text.match(/최소 (\d+)초/)[1]);
-    assert.ok(n <= 38, `lower bound ${n} must not exceed the real 38 s`);
+    assert.match(text, /^OBS 연결이 26초 동안 끊겼다가 방송이 다시 시작됐어요 \(실제로 꺼져 있던 시간은 알 수 없어요\)$/);
+    assert.doesNotMatch(text, /최소|이상|~/);
   });
 });
 
-test('new stream already running at reconnect: gap is measured to that stream own start', async (t) => {
+test('socket down 00:00, old stream stops 00:20, new one starts 00:21, reconnect 00:30: no off-air claim', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { obs, reports } = setup();
   await quiet(async () => {
     await reports.start();
     t.mock.timers.tick(60 * 60000);
     obs.emit('disconnected');
+    t.mock.timers.tick(30000);
+    await reports.obsReconnected({ outputActive: true, outputDuration: 9000 }); // new output began at 00:21
+    const text = reports.cur.problems.at(-1).text;
+    assert.match(text, /OBS 연결이 30초 동안 끊겼다가/);
+    assert.doesNotMatch(text, /21|최소|이상/);
+  });
+});
+
+test('link-down time is rounded down, also in minutes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
+    t.mock.timers.tick(119000);
+    await reports.obsReconnected({ outputActive: false });
+    await reports.finish();
+    await reports.start();
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 1분 동안 끊겼다가/);
+  });
+});
+
+test('new stream already running at reconnect: restart is recorded, no off-air number', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  await quiet(async () => {
+    await reports.start();
+    const before = reports.cur.restarts || 0;
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
     t.mock.timers.tick(40000);
-    await reports.obsReconnected({ outputActive: true, outputDuration: 12000 }); // started 28 s after the disconnect
-    assert.match(reports.cur.problems.at(-1).text, /최소 28초 이상/);
+    await reports.obsReconnected({ outputActive: true, outputDuration: 12000 });
+    assert.match(reports.cur.problems.at(-1).text, /OBS 연결이 40초 동안 끊겼다가/);
+    assert.equal(reports.cur.restarts, before + 1);
   });
 });
 
@@ -311,4 +339,49 @@ test('ordinary same-output reconnect and Allmind starting mid-stream leave the B
   await onObsReconnect({ st: { outputActive: true, outputDuration: 900000 }, reports: e.reports, bgm: e.bgm, wasStreaming: false, firstConnect: true });
   await onObsReconnect({ st: { outputActive: false }, reports: e.reports, bgm: e.bgm, wasStreaming: false, firstConnect: false });
   assert.deepEqual(e.calls, []);
+});
+
+test('real 12-13 sequence: inactive reconnect -> restart -> final stop gives one ready toast, at the end', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  const ready = [];
+  reports.on('ready', (r) => ready.push(r.id));
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
+    t.mock.timers.tick(27000);
+    await reports.obsReconnected({ outputActive: false });
+    await reports.finish(); // setStreaming(false) at reconnect
+    assert.equal(ready.length, 0, 'the report may still merge into a restart');
+    t.mock.timers.tick(8000);
+    await reports.start(); // restart merges the report away
+    t.mock.timers.tick(11 * 60000);
+    assert.equal(ready.length, 0, 'the cancelled notice must never fire');
+    t.mock.timers.tick(30 * 60000);
+    const rep = await reports.finish();
+    assert.equal(ready.length, 1);
+    assert.equal(ready[0], rep.id);
+    t.mock.timers.tick(11 * 60000);
+    assert.equal(ready.length, 1);
+  });
+});
+
+test('inactive reconnect and no restart: one ready toast after the merge window', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { obs, reports } = setup();
+  const ready = [];
+  reports.on('ready', (r) => ready.push(r.id));
+  await quiet(async () => {
+    await reports.start();
+    t.mock.timers.tick(60 * 60000);
+    obs.emit('disconnected');
+    t.mock.timers.tick(27000);
+    await reports.obsReconnected({ outputActive: false });
+    const rep = await reports.finish();
+    t.mock.timers.tick(9 * 60000);
+    assert.equal(ready.length, 0);
+    t.mock.timers.tick(61000);
+    assert.deepEqual(ready, [rep.id]);
+  });
 });
