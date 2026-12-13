@@ -17,6 +17,8 @@ export const isWin = process.platform === 'win32';
 export const isDev = process.env.ALLMIND_DEV === '1';
 export const desktop = isWin && !isDev; // real Windows desktop side effects (tray, app windows, taskbar tagging…)
 const OBS_DEBUG_ARGS = ['--remote-debugging-port=9222', '--remote-allow-origins=*'];
+// --disable-shutdown-check: no "Unclean shutdown detected" Safe Mode prompt after a crash (frontend/obs-main.cpp, OBS 31.1.2)
+const OBS_LAUNCH_ARGS = [...OBS_DEBUG_ARGS, '--disable-shutdown-check'];
 
 function run(file, args, opts = {}) {
   return new Promise((resolve) => {
@@ -123,14 +125,21 @@ foreach ($d in $dirs) {
 // browser-debugging flags. Goes through Start-Process (the same path as a
 // double-click), so an OBS set to "Run as administrator" shows the normal
 // Windows admin prompt instead of failing silently.
-export async function launchObs(exe) {
-  if (!isWin) throw new Error('OBS can only be started on Windows');
+// `deps` lets tests stub the platform.
+export async function launchObs(exe, deps = {}) {
+  const { isWin: onWin = isWin, isRunning = isObsRunning, powershell: ps = powershell, spawn: spawnFn = spawn } = deps;
+  if (!onWin) throw new Error('OBS can only be started on Windows');
+  // fresh check right before starting: a cached "not running" must never open a second OBS next to the user's own launch
+  if (await isRunning()) {
+    console.log('[obs] launch skipped: obs64.exe is already running');
+    return { skipped: true };
+  }
   const dir = path.dirname(exe);
   console.log(`[obs] launching ${exe}`);
-  const r = await powershell(
+  const r = await ps(
     `$ErrorActionPreference = 'Stop'
 try {
-  Start-Process -FilePath $env:SD_OBS -WorkingDirectory $env:SD_DIR -WindowStyle Normal -ArgumentList @('--remote-debugging-port=9222', '--remote-allow-origins=*')
+  Start-Process -FilePath $env:SD_OBS -WorkingDirectory $env:SD_DIR -WindowStyle Normal -ArgumentList @(${OBS_LAUNCH_ARGS.map((a) => `'${a}'`).join(', ')})
   [Console]::Out.Write('ok')
 } catch {
   [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -142,15 +151,15 @@ try {
   // PowerShell writes its progress bar to stderr as CLIXML ("#< CLIXML …") — noise, not an error
   const err = String(r.stderr || '').trim();
   console.log(`[obs] Start-Process -> ${out || '(no output)'}${err && !err.startsWith('#< CLIXML') ? ` stderr: ${err.slice(0, 300)}` : ''}`);
-  if (out === 'ok') return;
+  if (out === 'ok') return { started: true };
   // Rare: PowerShell itself unavailable. Fall back to a direct launch.
   if (!out.startsWith('ERR:')) {
     await new Promise((resolve, reject) => {
-      const child = spawn(exe, OBS_DEBUG_ARGS, { cwd: dir, detached: true, stdio: 'ignore' });
+      const child = spawnFn(exe, OBS_LAUNCH_ARGS, { cwd: dir, detached: true, stdio: 'ignore' });
       child.once('spawn', () => { child.unref(); resolve(); });
       child.once('error', (e) => reject(new Error(e.code === 'UNKNOWN' || e.errno === -4094 ? '관리자 권한이 필요해요' : e.message)));
     });
-    return;
+    return { started: true };
   }
   const msg = out.slice(4);
   // "The operation was canceled by the user" = the admin prompt was declined.

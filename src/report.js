@@ -59,7 +59,12 @@ export class StreamReports extends EventEmitter {
       if (b && b.privacy !== 'private' && b.life === 'live') this.problem('ytpublic', `유튜브가 ${b.privacy}로 바뀌었어요 (Allmind가 비공개로 되돌림)`);
       if (youtube.alert) this.problem('ytalert', String(youtube.alert.text || youtube.alert));
     });
-    obs.on('disconnected', () => { if (this.cur) this.problem('obs', 'OBS 연결이 끊겼어요'); });
+    obs.on('disconnected', () => {
+      if (!this.cur) return;
+      // if OBS comes back with its stream output off, the stream went off air now, not when we noticed
+      if (!this.cur.obsLostAt) { this.cur.obsLostAt = Date.now(); this._dirty(true); }
+      this.problem('obs', 'OBS 연결이 끊겼어요');
+    });
     markers.on('change', () => {
       const r = this.cur;
       if (!r) return;
@@ -91,6 +96,11 @@ export class StreamReports extends EventEmitter {
       const [st, ss] = await Promise.all([this.c.obs.call('GetStats'), this.c.obs.call('GetStreamStatus')]);
       return { netSkip: ss.outputSkippedFrames ?? 0, netTotal: ss.outputTotalFrames ?? 0, renSkip: st.renderSkippedFrames ?? 0, renTotal: st.renderTotalFrames ?? 0, encSkip: st.outputSkippedFrames ?? 0, encTotal: st.outputTotalFrames ?? 0 };
     } catch { return null; }
+  }
+
+  // OBS reconnected and its stream output is still active: the disconnect was only the websocket
+  obsStillStreaming() {
+    if (this.cur?.obsLostAt) { delete this.cur.obsLostAt; this._dirty(true); }
   }
 
   // OBS stream output started
@@ -136,8 +146,9 @@ export class StreamReports extends EventEmitter {
     if (!r) return null;
     this.cur = null;
     saveState('report-current', null);
-    r.endedAt = stale ? r.lastAt || r.startedAt : Date.now();
-    if (!r.statsEnd && !stale) r.statsEnd = await this._stats();
+    // after a crash OBS's counters belong to a new process, so no final stats
+    r.endedAt = stale ? r.lastAt || r.startedAt : r.obsLostAt || Date.now();
+    if (!r.statsEnd && !stale && !r.obsLostAt) r.statsEnd = await this._stats();
     const a = r.statsStart, b = r.statsEnd;
     const pct = (k) => {
       if (!b) return null;

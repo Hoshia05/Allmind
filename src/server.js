@@ -566,6 +566,7 @@ async function main() {
     else if (/STOPPED$/.test(s)) setStreaming(false);
   });
   obs.on('connected', () => obs.call('GetStreamStatus').then((st) => {
+    if (st.outputActive) reports?.obsStillStreaming(); // the websocket dropped but OBS kept streaming: no outage
     setStreaming(!!st.outputActive);
     if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
   }, () => {}));
@@ -753,7 +754,10 @@ async function main() {
     const info = await obsInfo();
     if (info.running) throw new Error('OBS가 이미 실행 중이에요');
     if (!info.exe) throw new Error('OBS를 찾을 수 없어요 — 설정에서 OBS 위치를 지정해 주세요');
-    await win.launchObs(info.exe);
+    if ((await win.launchObs(info.exe)).skipped) {
+      runningCache = { at: Date.now(), value: true };
+      throw new Error('OBS가 이미 실행 중이에요');
+    }
     runningCache.at = 0;
     // Confirm it actually came up (it can take a while on first launch).
     for (let i = 0; i < 30; i++) {
