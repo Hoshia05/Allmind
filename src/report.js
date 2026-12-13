@@ -98,9 +98,24 @@ export class StreamReports extends EventEmitter {
     } catch { return null; }
   }
 
-  // OBS reconnected and its stream output is still active: the disconnect was only the websocket
-  obsStillStreaming() {
-    if (this.cur?.obsLostAt) { delete this.cur.obsLostAt; this._dirty(true); }
+  // OBS websocket is back; `st` is GetStreamStatus. A disconnect only proves the stream was alive until then:
+  // - output active and older than the gap: the same output survived (websocket-only blip)
+  // - output active but younger than the gap: OBS crashed and a new stream is already running
+  // - output inactive: it ended somewhere between the disconnect and now
+  async obsReconnected(st) {
+    const r = this.cur;
+    if (!r?.obsLostAt) return;
+    const now = Date.now();
+    if (st?.outputActive) {
+      const age = Number(st.outputDuration);
+      if (!(age + 1000 < now - r.obsLostAt)) { delete r.obsLostAt; delete r.obsBackAt; this._dirty(true); return; }
+      r.obsBackAt = now;
+      await this.finish(); // counters of the old OBS process end here; start() below begins fresh ones
+      await this.start();
+      return;
+    }
+    r.obsBackAt = now;
+    this._dirty(true);
   }
 
   // OBS stream output started
@@ -114,10 +129,17 @@ export class StreamReports extends EventEmitter {
       const i = this.list.findIndex((x) => x.id === rep.id);
       if (i >= 0) { this.list.splice(i, 1); saveState('reports', this.list); }
       const gapS = Math.round((Date.now() - rep.endedAt) / 1000);
-      const gap = gapS < 60 ? `${gapS}초` : `${Math.round(gapS / 60)}분`;
+      const fmt = (n) => (n < 60 ? `${n}` : `${Math.round(n / 60)}`);
+      const unit = (n) => (n < 60 ? '초' : '분');
+      let gap = `${fmt(gapS)}${unit(gapS)}`;
+      if (rep.endRange) { // the real end is unknown: the gap is somewhere between these
+        const minS = Math.max(0, Math.round((Date.now() - rep.endRange[1]) / 1000));
+        gap = unit(minS) === unit(gapS) ? `약 ${fmt(minS)}~${fmt(gapS)}${unit(gapS)}` : `약 ${fmt(minS)}${unit(minS)}~${fmt(gapS)}${unit(gapS)}`;
+      }
+      delete r.obsLostAt; delete r.obsBackAt; // belongs to the part that just ended
       r.endedAt = null; r.statsEnd = null; r.restarts = (r.restarts || 0) + 1;
       r.statsStart = await this._stats(); // OBS counts again from zero for the new output: health is the latest part
-      r.problems.push({ key: `restart:${Date.now()}`, text: `방송이 꺼졌다가 ${gap} 뒤 다시 시작됐어요`, at: Date.now() });
+      r.problems.push({ key: `restart:${Date.now()}`, text: `방송이 꺼졌다가 ${gap} 뒤 다시 시작됐어요${rep.endRange ? ' (정확한 꺼진 시각은 알 수 없어요)' : ''}`, at: Date.now() });
       this.cur = r;
       this._dirty(true);
       this.emit('change');
@@ -148,6 +170,9 @@ export class StreamReports extends EventEmitter {
     saveState('report-current', null);
     // after a crash OBS's counters belong to a new process, so no final stats
     r.endedAt = stale ? r.lastAt || r.startedAt : r.obsLostAt || Date.now();
+    // the disconnect is only a lower bound for the end: keep the range so nothing claims an exact time
+    const endRange = !stale && r.obsLostAt ? [r.obsLostAt, r.obsBackAt || Date.now()] : null;
+    if (endRange) r.problems.push({ key: `endrange:${Date.now()}`, text: 'OBS 연결이 끊긴 사이 방송이 끝났어요 (끝난 시각은 정확히 알 수 없어요)', at: Date.now() });
     if (!r.statsEnd && !stale && !r.obsLostAt) r.statsEnd = await this._stats();
     const a = r.statsStart, b = r.statsEnd;
     const pct = (k) => {
@@ -157,7 +182,7 @@ export class StreamReports extends EventEmitter {
       return dt > 0 ? Math.round((10000 * Math.max(0, ds)) / dt) / 100 : null;
     };
     const rep = {
-      id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, stale,
+      id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, stale, ...(endRange ? { endRange } : {}),
       title: r.titles.at(-1) || '', titles: r.titles.slice(-5), category: r.category,
       peak: r.peak, chats: r.chats, chatters: r.chatters.length, newChatters: r.newChatters,
       donations: r.donations, cheese: r.cheese, videos: r.videos, subs: r.subs, marks: r.marks,

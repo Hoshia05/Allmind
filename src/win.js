@@ -126,7 +126,15 @@ foreach ($d in $dirs) {
 // double-click), so an OBS set to "Run as administrator" shows the normal
 // Windows admin prompt instead of failing silently.
 // `deps` lets tests stub the platform.
-export async function launchObs(exe, deps = {}) {
+let launchChain = Promise.resolve();
+export function launchObs(exe, deps = {}) {
+  // one launch at a time: a second request waits, then sees the OBS the first one started
+  const run = launchChain.then(() => launchObsNow(exe, deps));
+  launchChain = run.catch(() => {});
+  return run;
+}
+
+async function launchObsNow(exe, deps) {
   const { isWin: onWin = isWin, isRunning = isObsRunning, powershell: ps = powershell, spawn: spawnFn = spawn } = deps;
   if (!onWin) throw new Error('OBS can only be started on Windows');
   // fresh check right before starting: a cached "not running" must never open a second OBS next to the user's own launch
@@ -154,6 +162,10 @@ try {
   if (out === 'ok') return { started: true };
   // Rare: PowerShell itself unavailable. Fall back to a direct launch.
   if (!out.startsWith('ERR:')) {
+    if (await isRunning()) { // PowerShell was slow: OBS may have been opened meanwhile
+      console.log('[obs] launch skipped: obs64.exe is already running');
+      return { skipped: true };
+    }
     await new Promise((resolve, reject) => {
       const child = spawnFn(exe, OBS_LAUNCH_ARGS, { cwd: dir, detached: true, stdio: 'ignore' });
       child.once('spawn', () => { child.unref(); resolve(); });

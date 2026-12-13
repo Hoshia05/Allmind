@@ -565,8 +565,8 @@ async function main() {
     if (/STARTED$/.test(s)) { setStreaming(true); bgm.streamStarted(); }
     else if (/STOPPED$/.test(s)) setStreaming(false);
   });
-  obs.on('connected', () => obs.call('GetStreamStatus').then((st) => {
-    if (st.outputActive) reports?.obsStillStreaming(); // the websocket dropped but OBS kept streaming: no outage
+  obs.on('connected', () => obs.call('GetStreamStatus').then(async (st) => {
+    await reports?.obsReconnected(st).catch((e) => console.warn('[report]', e.message)); // outage vs websocket-only blip
     setStreaming(!!st.outputActive);
     if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
   }, () => {}));
