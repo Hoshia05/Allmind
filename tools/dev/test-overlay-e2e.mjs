@@ -4,6 +4,7 @@
 // Usage:
 //   node --test tools/dev/test-overlay-e2e.mjs
 //   ALLMIND_RUNNING=1 node --test tools/dev/test-overlay-e2e.mjs   (use already-running :8080)
+// It starts its own stack in .dev-overlay-e2e/; ALLMIND_URL + MOCK_OBS_PORT / MOCK_CDP_PORT / MOCK_CHZZK_PORT run it beside another one.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -11,10 +12,13 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { isolatedStack } from './lib/dev-stack.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BASE = process.env.ALLMIND_URL || 'http://127.0.0.1:8080';
 const USE_RUNNING = process.env.ALLMIND_RUNNING === '1' || process.argv.includes('--running');
+// Its own folder (.dev-overlay-e2e/), so the layout state this test rewrites never reaches .dev/ (smoke.mjs)
+const stack = isolatedStack('overlay-e2e', { port: Number(new URL(BASE).port) || 80 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let browser;
@@ -94,7 +98,8 @@ function attachErrorListeners(page, bucket) {
 
 before(async () => {
   if (!USE_RUNNING) {
-    const up = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit' });
+    stack.wipeState();
+    const up = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit', env: stack.env });
     if (up.status !== 0) throw new Error(`tools/dev/up.sh failed with status ${up.status}`);
     startedMock = true;
   }
@@ -110,7 +115,7 @@ before(async () => {
 after(async () => {
   if (browser) await browser.close();
   if (startedMock) {
-    spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit' });
+    spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit', env: stack.env });
   }
 });
 

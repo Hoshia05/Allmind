@@ -1,6 +1,6 @@
 // Fake OBS for testing Allmind without the stream PC.
-//  - obs-websocket v5 on ws://127.0.0.1:4455 (password via MOCK_OBS_PASSWORD)
-//  - Chrome DevTools endpoint on http://127.0.0.1:9222 pretending to be the 영도 browser source
+//  - obs-websocket v5 on ws://127.0.0.1:4455 (MOCK_OBS_PORT) (password via MOCK_OBS_PASSWORD)
+//  - Chrome DevTools endpoint on http://127.0.0.1:9222 (MOCK_CDP_PORT) pretending to be the 영도 browser source
 // Simulates: a BGM media source that "plays" (20s per track), a 영도 that
 // makes sound for 8s every 25s, and a YouTube ad with a skip button.
 // Run: npm install && npm run mock
@@ -13,6 +13,10 @@ const DONATION = process.env.MOCK_DONATION || '영도';
 const MOCK_START = Date.now();
 const BGM = process.env.MOCK_BGM || 'BGM Player';
 const PASSWORD = process.env.MOCK_OBS_PASSWORD || '';
+// Ports: the defaults match a real setup; parallel sessions override them (MOCK_OBS_PORT / MOCK_CDP_PORT / MOCK_CHZZK_PORT).
+const OBS_PORT = Number(process.env.MOCK_OBS_PORT || 4455);
+const CDP_PORT = Number(process.env.MOCK_CDP_PORT || 9222);
+const CHZZK_PORT = Number(process.env.MOCK_CHZZK_PORT || 9333);
 const TRACK_MS = Number(process.env.MOCK_TRACK_MS || 20000);
 
 const inputs = new Map([
@@ -65,7 +69,7 @@ const NO_SCREENCAST = !!process.env.MOCK_NO_SCREENCAST;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 // ---------------- obs-websocket ----------------
-const wss = new WebSocketServer({ port: 4455 });
+const wss = new WebSocketServer({ port: OBS_PORT });
 const clients = new Set();
 function broadcast(eventType, eventData, mask) {
   for (const c of clients) {
@@ -435,10 +439,10 @@ const cdpHttp = http.createServer((req, res) => {
   } else if (req.url.startsWith('/json')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify([
-      { id: 'dock1', type: 'page', title: 'Chat dock', url: 'https://chzzk.naver.com/live/abc/chat', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/dock1' },
-      { id: 'yd1', type: 'page', title: '영도', url: inputs.get(DONATION).settings.url, webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/yd1' },
-      { id: 'al1', type: 'page', title: 'Alerts', url: 'https://example.com/alerts', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/al1' },
-      ...(process.env.MOCK_NO_REMOTE ? [] : [{ id: 'rc1', type: 'page', title: '호시아의 치지직 스튜디오', url: `https://studio.chzzk.naver.com/${rcCtl.channel}/remotecontrol`, webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/rc1' }]),
+      { id: 'dock1', type: 'page', title: 'Chat dock', url: 'https://chzzk.naver.com/live/abc/chat', webSocketDebuggerUrl: `ws://127.0.0.1:${CDP_PORT}/devtools/page/dock1` },
+      { id: 'yd1', type: 'page', title: '영도', url: inputs.get(DONATION).settings.url, webSocketDebuggerUrl: `ws://127.0.0.1:${CDP_PORT}/devtools/page/yd1` },
+      { id: 'al1', type: 'page', title: 'Alerts', url: 'https://example.com/alerts', webSocketDebuggerUrl: `ws://127.0.0.1:${CDP_PORT}/devtools/page/al1` },
+      ...(process.env.MOCK_NO_REMOTE ? [] : [{ id: 'rc1', type: 'page', title: '호시아의 치지직 스튜디오', url: `https://studio.chzzk.naver.com/${rcCtl.channel}/remotecontrol`, webSocketDebuggerUrl: `ws://127.0.0.1:${CDP_PORT}/devtools/page/rc1` }]),
     ]));
   } else {
     res.writeHead(404).end();
@@ -570,11 +574,11 @@ cdpWss.on('connection', (ws, req) => {
   });
 });
 // MOCK_NO_DEBUG=1: OBS was opened from its own shortcut, without --remote-debugging-port
-if (!process.env.MOCK_NO_DEBUG) cdpHttp.listen(9222, '127.0.0.1');
+if (!process.env.MOCK_NO_DEBUG) cdpHttp.listen(CDP_PORT, '127.0.0.1');
 
-log(`mock OBS on ws://127.0.0.1:4455${PASSWORD ? ' (password set)' : ''}, DevTools on http://127.0.0.1:9222`);
+log(`mock OBS on ws://127.0.0.1:${OBS_PORT}${PASSWORD ? ' (password set)' : ''}, DevTools on http://127.0.0.1:${CDP_PORT}`);
 
-// ---------------- fake Chzzk (live info + chat) on :9333 ----------------
+// ---------------- fake Chzzk (live info + chat) on :9333 (MOCK_CHZZK_PORT) ----------------
 // Point the helper at it with chzzk.apiBase / gameApiBase = http://127.0.0.1:9333
 // and chzzk.chatServer = ws://127.0.0.1:9333/chat
 const CHAT_CID = 'N1mockChat';
@@ -637,8 +641,8 @@ function updateRoutes(req, res) {
       tag_name: `v${UPD}`, name: `Allmind ${UPD}`,
       body: '## 0.99 테스트 릴리스\n- 업데이트 기능 시험용 가짜 릴리스예요\n- 두 번째 줄',
       assets: [
-        { name: 'THIRD_PARTY_NOTICES.txt', size: 10, browser_download_url: 'http://127.0.0.1:9333/mock-release/notices.txt' },
-        { name: `Allmind-${UPD}.exe`, size: updExe.length, browser_download_url: `http://127.0.0.1:9333/mock-release/Allmind-${UPD}.exe`, ...(process.env.MOCK_UPDATE_NODIGEST ? {} : { digest: 'sha256:' + (process.env.MOCK_UPDATE_BAD === 'hash' ? '0'.repeat(64) : updHash) }) },
+        { name: 'THIRD_PARTY_NOTICES.txt', size: 10, browser_download_url: `http://127.0.0.1:${CHZZK_PORT}/mock-release/notices.txt` },
+        { name: `Allmind-${UPD}.exe`, size: updExe.length, browser_download_url: `http://127.0.0.1:${CHZZK_PORT}/mock-release/Allmind-${UPD}.exe`, ...(process.env.MOCK_UPDATE_NODIGEST ? {} : { digest: 'sha256:' + (process.env.MOCK_UPDATE_BAD === 'hash' ? '0'.repeat(64) : updHash) }) },
       ],
     }));
     return true;
@@ -715,7 +719,7 @@ chatWss.on('connection', (ws) => {
   });
   ws.on('close', () => timers.forEach((t) => { clearInterval(t); clearTimeout(t); }));
 });
-chzzkHttp.listen(9333, '127.0.0.1');
+chzzkHttp.listen(CHZZK_PORT, '127.0.0.1');
 
 function fakeProgram() {
   const t = ((Date.now() - t0) / 1000);
@@ -919,7 +923,7 @@ async function mockApis(req, res) {
   if (p === '/g/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'resumable') {
     const sid = 's' + (++drv.n);
     drv.sessions.set(sid, { meta: j, size: Number(req.headers['x-upload-content-length']), got: 0, parts: [] });
-    return out(200, {}, { Location: `http://127.0.0.1:9333/g/upload/session/${sid}` });
+    return out(200, {}, { Location: `http://127.0.0.1:${CHZZK_PORT}/g/upload/session/${sid}` });
   }
   if (p.startsWith('/g/upload/session/')) {
     const s = drv.sessions.get(p.split('/').pop());
