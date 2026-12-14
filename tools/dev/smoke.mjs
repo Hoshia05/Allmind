@@ -204,6 +204,7 @@ check('platform', 'v1-info', async () => {
   const r = await get('/api/v1/info', { headers: auth() });
   const j = r.json || {};
   if (j.version !== VERSION) throw new Error(`info.version ${j.version} != ${VERSION}`);
+  if (!Array.isArray(j.allowedScenes)) throw new Error('info.allowedScenes is not an array');
   return {
     status: r.status, keys: Object.keys(j).sort(), apiLevel: j.apiLevel,
     modules: Array.isArray(j.modules) ? j.modules.map((m) => m.id) : null,
@@ -267,8 +268,12 @@ check('v1', 'commands', async () => {
     await s.wait((e) => e.event === 'hello');
     const out = {};
     await post('/api/launcher/api-scenes', { scenes: [] });
+    const infoEmpty = (await get('/api/v1/info', { headers: auth() })).json;
+    if (JSON.stringify(infoEmpty?.allowedScenes) !== '[]') throw new Error(`info.allowedScenes before allow: ${JSON.stringify(infoEmpty?.allowedScenes)}`);
     out.sceneNotAllowed = v1(await v1post('/api/v1/scene', { name: 'BRB' }));
     out.allow = (await post('/api/launcher/api-scenes', { scenes: ['BRB', 'Main'] })).status;
+    const infoAllowed = (await get('/api/v1/info', { headers: auth() })).json;
+    if (JSON.stringify(infoAllowed?.allowedScenes) !== '["BRB","Main"]') throw new Error(`info.allowedScenes after allow: ${JSON.stringify(infoAllowed?.allowedScenes)}`);
     out.scene = v1(await v1post('/api/v1/scene', { name: 'BRB' }));
     out.sceneEvent = (await s.wait((e) => e.event === 'stream' && e.data?.what === 'scene' && e.data?.scene === 'BRB')).event;
     out.sceneBack = v1(await v1post('/api/v1/scene', { name: 'Main' }));
