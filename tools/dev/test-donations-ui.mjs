@@ -112,6 +112,14 @@ try {
   for (const [t, on] of [['CHAT', 1], ['CHAT', 0], ['VIDEO', 1], ['VIDEO', 0]]) {
     assert.ok(await page.locator(`#donPop button[data-don="${t}"][data-on="${on}"]`).isVisible(), `popover: ${t} ${on ? '켜기' : '끄기'} visible`);
   }
+
+  for (const [row, name, state] of [["donChatRow","채팅 후원","donChatState"],["donVideoRow","영상 후원","donVideoState"]]) {
+    const n = page.locator(`#${row} .don-name`), st = page.locator(`#${state}`);
+    assert.ok(await n.isVisible() && (await n.textContent()).trim() === name, `${name} stays visible in the unknown state`);
+    assert.ok(await st.isVisible() && /확인 안 됨/.test(await st.textContent()), `${name}: 확인 안 됨 is visible`);
+    const box = await page.locator(`#${row}`).boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0);
+  }
   const c0 = puts('CHAT'), v0 = puts('VIDEO');
   await page.locator('#donPop button[data-don="CHAT"][data-on="1"]').click(); // first tap, ON
   await page.waitForFunction(() => { const i = document.getElementById('donChat'); return !i.closest('label').hidden && i.checked === true && !i.disabled; });
@@ -134,6 +142,14 @@ try {
   for (const [t, on] of [['CHAT', 1], ['CHAT', 0], ['VIDEO', 1], ['VIDEO', 0]]) {
     assert.ok(await page.locator(`#homePanel button[data-don="${t}"][data-on="${on}"]`).isVisible(), `phone: ${t} ${on ? '켜기' : '끄기'} visible`);
   }
+
+  for (const [row, name, state] of [["homeDonChatRow","채팅 후원","homeDonChatState"],["homeDonVideoRow","영상 후원","homeDonVideoState"]]) {
+    const n = page.locator(`#${row} .don-name`), st = page.locator(`#${state}`);
+    assert.ok(await n.isVisible() && (await n.textContent()).trim() === name, `${name} stays visible in the unknown state`);
+    assert.ok(await st.isVisible() && /확인 안 됨/.test(await st.textContent()), `${name}: 확인 안 됨 is visible`);
+    const box = await page.locator(`#${row}`).boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0);
+  }
   await click(page, '#homePanel button[data-don="CHAT"][data-on="0"]');
   await page.waitForFunction(() => { const i = document.getElementById('homeDonChat'); return !i.closest('label').hidden && i.checked === false && !i.disabled; });
   await click(page, '#homePanel button[data-don="VIDEO"][data-on="1"]');
@@ -141,6 +157,8 @@ try {
   assert.ok(await page.locator('#homeDonChatRow label').isVisible() && !(await page.locator('#homeDonChat').isChecked()));
   assert.ok(await page.locator('#homeDonVideoRow label').isVisible() && await page.locator('#homeDonVideo').isChecked());
   await waitText(page, '후원 · 채팅 OFF');
+  assert.ok(await page.locator('#homeDonChatState').isHidden() && await page.locator('#homeDonVideoState').isHidden(), 'phone: 확인 안 됨 disappears once known');
+  assert.ok(await page.locator('#homeDonChatRow .don-name').isVisible());
   await page.close();
 
   console.log('donation popover UI: all checks passed (mock only)');

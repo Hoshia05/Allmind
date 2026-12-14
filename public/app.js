@@ -602,8 +602,8 @@ function renderRemote() {
 
 // 채팅 후원 / 영상 후원 ON/OFF (the 리모컨 dock's Chzzk login does the PUT). null = Chzzk's state is not known yet.
 const DON_KINDS = [
-  { type: 'CHAT', key: 'chat', name: '채팅 후원', short: '채팅', sw: ['donChat', 'homeDonChat'], row: ['donChatRow', 'homeDonChatRow'], state: 'donChatState' },
-  { type: 'VIDEO', key: 'video', name: '영상 후원', short: '영도', sw: ['donVideo', 'homeDonVideo'], row: ['donVideoRow', 'homeDonVideoRow'], state: 'donVideoState' },
+  { type: 'CHAT', key: 'chat', name: '채팅 후원', short: '채팅', sw: ['donChat', 'homeDonChat'], row: ['donChatRow', 'homeDonChatRow'], state: ['donChatState', 'homeDonChatState'] },
+  { type: 'VIDEO', key: 'video', name: '영상 후원', short: '영도', sw: ['donVideo', 'homeDonVideo'], row: ['donVideoRow', 'homeDonVideoRow'], state: ['donVideoState', 'homeDonVideoState'] },
 ];
 function renderDonations(ok, why) {
   const r = S.remote;
@@ -617,14 +617,15 @@ function renderDonations(ok, why) {
       const input = $(k.sw[i]);
       // unknown is never drawn as ON: 켜기 / 끄기 send the wanted state on the very first tap
       input.checked = d[k.key] === true;
-      input.closest('label').hidden = unknown;
+      input.closest('label').hidden = unknown; // the name next to it stays
       row.querySelector('.don-pair').hidden = !unknown;
       input.disabled = donPending[k.type];
       for (const b of row.querySelectorAll('button[data-don]')) b.disabled = donPending[k.type];
       row.classList.toggle('off', !ok);
       row.title = why || (unknown ? '상태 확인 안 됨 — 켜기 또는 끄기를 눌러 주세요' : '');
     }
-    $(k.state).textContent = unknown ? '확인 안 됨' : d[k.key] ? 'ON' : 'OFF';
+    $(k.state[0]).textContent = unknown ? '확인 안 됨' : d[k.key] ? 'ON' : 'OFF';
+    $(k.state[1]).hidden = !unknown; // the phone card only says it while the state is unknown
   }
   // the top-bar button stays quiet while everything is on, and says what is off so it is not forgotten
   const badge = off.length === 2 ? 'OFF' : off.length === 1 ? `${off[0].short} OFF` : paused ? '정지중' : '';
