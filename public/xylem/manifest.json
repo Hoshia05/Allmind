@@ -1,8 +1,8 @@
 {
-  "version": "2.2.5",
+  "version": "2.2.6",
   "minAllmind": "0.59.5",
   "overlayLayoutVersion": 2,
-  "notes": "눈·장식 다시 켜기, 포커 더블 탭·친구 테스트 모드, 프리셋 가져오기 뒤 되돌리기 문제를 고쳤어요",
+  "notes": "좁은 화면 가독성과 포커·패널 대비를 높이고, 포커 진행 중 내 차례 버튼을 맨 위로 올렸어요",
   "modules": [
     {
       "id": "layout",
