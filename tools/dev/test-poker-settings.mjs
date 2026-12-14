@@ -13,7 +13,7 @@ test('defaults are the ones in the spec table', () => {
   assert.deepEqual(DEFAULTS, {
     betting: 'fixed', maxRaises: 4, stack: 1000, sb: 10, bb: 20, voteSec: 20, fallback: 'passive', endMode: 'either', hands: 10,
     reward: 'none', rewardText: '', rewardSound: '', notices: true, teamPage: true, friendTest: false,
-    sound: { on: true, volume: 35 }, felt: 'burgundy',
+    sound: { on: true, volume: 35 }, felt: 'burgundy', showQr: true,
   });
   assert.deepEqual(clean(), DEFAULTS);
 });
@@ -148,14 +148,16 @@ test('sound and felt: validation, partial updates, junk ignored', () => {
 test('loading a rules preset keeps the table color and sound Stan chose', () => {
   fakeHost();
   const st = new PokerStore();
-  st.update({ felt: 'charcoal', sound: { on: false, volume: 60 } });
+  st.update({ felt: 'charcoal', sound: { on: false, volume: 60 }, showQr: false });
   st.loadPreset('빠른 판');
   assert.equal(st.settings.voteSec, 10);
   assert.equal(st.settings.felt, 'charcoal');
   assert.deepEqual(st.settings.sound, { on: false, volume: 60 });
+  assert.equal(st.settings.showQr, false);
   const again = new PokerStore();
   assert.equal(again.settings.felt, 'charcoal', 'survives a restart');
   assert.deepEqual(again.settings.sound, { on: false, volume: 60 });
+  assert.equal(again.settings.showQr, false);
 });
 
 test('felt palette: four colors, defined in one file only', () => {

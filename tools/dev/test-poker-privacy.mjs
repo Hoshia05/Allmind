@@ -469,7 +469,15 @@ test('same public actions, different hole cards: identical sounds and identical 
     assert.ok(heard(a).length, `${script}: something was heard`);
     assert.deepEqual(heard(a), heard(b), String(script));
     assert.deepEqual(a.map((x) => x.at), b.map((x) => x.at), `${script}: frame timing`);
-    const beforeReveal = (f) => f.filter((x) => !x.frame.result?.reveal).map((x) => x.frame);
+    const stripFairness = (frame) => {
+      if (!frame.fairness) return frame;
+      assert.match(frame.fairness.commit, /^[0-9a-f]{64}$/);
+      assert.equal(frame.fairness.short, frame.fairness.commit.slice(0, 12));
+      assert.equal(frame.fairness.reveal, null, 'pre-showdown reveal must be null');
+      const { commit, short, ...restFairness } = frame.fairness;
+      return { ...frame, fairness: restFairness };
+    };
+    const beforeReveal = (f) => f.filter((x) => !x.frame.result?.reveal).map((x) => stripFairness(x.frame));
     assert.deepEqual(beforeReveal(a), beforeReveal(b), `${script}: identical frames until a showdown`);
   }
 });

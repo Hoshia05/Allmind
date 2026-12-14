@@ -7,6 +7,8 @@ import { Session, makeDeck, shuffle } from './poker-engine.js';
 import { parseVote, VoteBox, resolveVote } from './poker-votes.js';
 import { PokerStore, clean } from './poker-settings.js';
 import { overlayView, teamView, stanView, actionLabel, whoLabel } from './poker-views.js';
+import { cardStr } from './poker-eval.js';
+import { fairnessPreimage } from '../../public/xylem/poker-fairness.js';
 import crypto from 'node:crypto';
 import { readAsset } from './host.js';
 
@@ -18,7 +20,7 @@ const LINK_MAX = 100; // chat's message limit (src/chzzkopen.js sendChat)
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
 
 export class Poker {
-  constructor({ chat, pack, chatSender = null, tts = null, soundboard = null, publicPage = null, clock = realClock, deal = null, firstButton = null, delays = {}, log = () => {} }) {
+  constructor({ chat, pack, chatSender = null, tts = null, soundboard = null, publicPage = null, clock = realClock, deal = null, makeSalt = null, firstButton = null, delays = {}, log = () => {} }) {
     this.chat = chat;
     this.chatSender = chatSender;
     this.tts = tts;
@@ -28,6 +30,7 @@ export class Poker {
     this.delays = { ...DELAYS, ...delays };
     this.log = log;
     this.deal = deal || (() => shuffle(makeDeck()));
+    this.makeSalt = makeSalt || (() => crypto.randomBytes(32).toString('hex'));
     this.firstButton = firstButton;
     this.store = new PokerStore();
     this.phase = 'idle'; // idle | hand | between | ended
@@ -39,6 +42,8 @@ export class Poker {
     this.last = null;         // the last action, for the overlay
     this.actionNo = 0;        // public actions this session: the overlay tells a new action from a missed one
     this.sessionEnd = null;   // { reason, winner } once the session is over
+    this.fairness = null;
+    this.fairnessHistory = [];
     this.pageInfo = null;     // { token, base, port } while the public listener is open
     this.warning = null;
     this.timers = { vote: null, runout: null, next: null, end: null, state: null, notice: null, page: null };
@@ -74,9 +79,13 @@ export class Poker {
 
   // ---------- views ----------
   get friendOn() { return !!(this.settings.friendTest && this.pageInfo); }
-  get link() { return this.settings.teamPage && this.pageInfo && this.store.publicUrl ? `${this.store.publicUrl}${this.pageInfo.base}` : null; }
+  get link() {
+    return this._alive() && this.settings.teamPage && this.pageInfo && this.store.publicUrl
+      ? `${this.store.publicUrl}${this.pageInfo.base}`
+      : null;
+  }
   _snap() {
-    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, actionNo: this.actionNo, felt: this.settings.felt, sound: this.settings.sound, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, friend: this.friendOn, now: this.clock.now() };
+    return { phase: this.phase, handNo: this.handNo, cfg: this.cfg, session: this.session, hand: this.hand, vote: this.vote, last: this.last, actionNo: this.actionNo, felt: this.settings.felt, sound: this.settings.sound, showQr: this.settings.showQr, fairness: this.fairness, fairnessHistory: this.fairnessHistory, sessionEnd: this.sessionEnd, link: this.link, warning: this.warning, friend: this.friendOn, now: this.clock.now() };
   }
   overlayView() { return overlayView(this._snap()); }
   teamView() { return teamView(this._snap()); }
@@ -150,6 +159,8 @@ export class Poker {
       this.handNo = 0;
       this.last = null;
       this.actionNo = 0;
+      this.fairness = null;
+      this.fairnessHistory = [];
       this.noticeQueue = [];
       this.session = new Session({ stack: cfg.stack, firstButton: this.firstButton });
       this.cfg = cfg;
@@ -270,6 +281,8 @@ export class Poker {
     this.sessionEnd = null;
     this.handNo = 0;
     this.actionNo = 0;
+    this.fairness = null;
+    this.fairnessHistory = [];
     if (this.settings.friendTest) this.store.update({ friendTest: false }); // the test switch is for one session
     await this._queuePage(() => this._closePage('over'));
     this._flush();
@@ -282,16 +295,36 @@ export class Poker {
 
   _beginHand() {
     const cfg = clean(this.settings); // a new hand picks up every change made since the last one
-    const hand = this.session.startHand(cfg, this.deal(this.handNo + 1));
+    const nextHandNo = this.handNo + 1;
+    const deck = this.deal(nextHandNo);
+    const deckStr = deck.map(cardStr).join(' ');
+    const salt = this.makeSalt(nextHandNo);
+    const commit = crypto.createHash('sha256').update(fairnessPreimage(nextHandNo, salt, deckStr)).digest('hex');
+    const fairness = {
+      v: 1,
+      handNo: nextHandNo,
+      commit,
+      salt,
+      deck: deckStr,
+      outcome: null,
+      revealed: false,
+      boardLen: 0,
+      holes: null,
+      board: [],
+    };
+    const hand = this.session.startHand(cfg, deck);
     this.cfg = cfg;
     this.hand = hand;
-    this.handNo++;
+    this.handNo = nextHandNo;
+    this.fairness = fairness;
+    this.fairnessHistory.push(fairness);
+    if (this.fairnessHistory.length > 500) this.fairnessHistory.shift();
     this.phase = 'hand';
     this.vote = null;
     this.last = null;
     const { team, stan } = this.session.stacks;
     for (const side of this.session.rebought) this._notice(`🔁 ${whoLabel(side)} 리바이! 칩 ${this.session.initial}으로 다시 시작`);
-    this._notice(`🃏 ${this.handNo}번째 판! 채팅 팀 ${team} vs 호시아 ${stan}`);
+    this._notice(`🃏 ${this.handNo}번째 판! 채팅 팀 ${team} vs 호시아 ${stan} (해시 ${commit.slice(0, 8)})`);
     this._turn();
   }
 
@@ -354,6 +387,15 @@ export class Poker {
     this.session.finishHand(h);
     this.phase = 'between';
     const r = h.result;
+    if (this.fairness) {
+      this.fairness.outcome = r.reason;
+      this.fairness.board = h.board.map(cardStr);
+      this.fairness.boardLen = this.fairness.board.length;
+      if (r.reveal) {
+        this.fairness.revealed = true;
+        this.fairness.holes = { team: h.cards('team'), stan: h.cards('stan') };
+      }
+    }
     const winner = r.split ? '무승부' : `${whoLabel(r.winners[0])} 승리`;
     this._notice(`🏁 ${this.handNo}번째 판 결과: ${winner} (팟 ${r.pot})`);
     const end = this.session.over(clean(this.settings));
@@ -372,6 +414,11 @@ export class Poker {
   _endSession(end) {
     this.phase = 'ended';
     this.sessionEnd = end;
+    if (end.reason !== 'error') {
+      for (const entry of this.fairnessHistory) {
+        if (entry.outcome !== null) entry.revealed = true;
+      }
+    }
     const { team, stan } = this.session.stacks;
     this._notice(`🎉 포커 끝! ${end.winner ? `${whoLabel(end.winner)} 승리` : '무승부'} (채팅 팀 ${team} : 호시아 ${stan})`);
     if (end.winner) this._reward();
