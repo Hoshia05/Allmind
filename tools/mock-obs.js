@@ -420,14 +420,25 @@ function fakeFrame() {
 }
 
 // ---------------- fake DevTools (the 영도 browser source) ----------------
+// runtime controls for the 리모컨 dock: /mock/remote?channel=<id>&get=<mode>&getDelay=<ms>&putDelay=<ms>; changing the channel drops the dock sockets so Allmind reconnects
+const rcCtl = { channel: '0e0fbee493aba6660d50a0ca215ebe10', get: process.env.MOCK_DONATION_GET, getDelay: 0, putDelay: 0 };
+const rcSockets = new Set();
 const cdpHttp = http.createServer((req, res) => {
-  if (req.url.startsWith('/json')) {
+  if (req.url.startsWith('/mock/remote')) {
+    const q = new URL(req.url, 'http://x').searchParams;
+    if (q.has('channel')) rcCtl.channel = q.get('channel');
+    if (q.has('get')) rcCtl.get = q.get('get') || undefined;
+    if (q.has('getDelay')) rcCtl.getDelay = Number(q.get('getDelay')) || 0;
+    if (q.has('putDelay')) rcCtl.putDelay = Number(q.get('putDelay')) || 0;
+    if (q.has('channel') || q.has('drop')) for (const w of rcSockets) w.close();
+    res.writeHead(200).end('ok');
+  } else if (req.url.startsWith('/json')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify([
       { id: 'dock1', type: 'page', title: 'Chat dock', url: 'https://chzzk.naver.com/live/abc/chat', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/dock1' },
       { id: 'yd1', type: 'page', title: '영도', url: inputs.get(DONATION).settings.url, webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/yd1' },
       { id: 'al1', type: 'page', title: 'Alerts', url: 'https://example.com/alerts', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/al1' },
-      ...(process.env.MOCK_NO_REMOTE ? [] : [{ id: 'rc1', type: 'page', title: '호시아의 치지직 스튜디오', url: 'https://studio.chzzk.naver.com/0e0fbee493aba6660d50a0ca215ebe10/remotecontrol', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/rc1' }]),
+      ...(process.env.MOCK_NO_REMOTE ? [] : [{ id: 'rc1', type: 'page', title: '호시아의 치지직 스튜디오', url: `https://studio.chzzk.naver.com/${rcCtl.channel}/remotecontrol`, webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/rc1' }]),
     ]));
   } else {
     res.writeHead(404).end();
@@ -467,8 +478,9 @@ function dockFetch(REQ) {
   if (/\/donations\/active-setting$/.test(path)) {
     // GET shape: MOCK_DONATION_GET = (unset: array) | object | 404 | weird
     if (REQ.method === 'GET') {
-      const g = process.env.MOCK_DONATION_GET;
+      const g = rcCtl.get;
       if (g === '404') return { status: 404, text: JSON.stringify({ code: 404, message: 'mock: no GET' }) };
+      if (g === 'partial') return ok({ chatDonationActive: true });
       if (g === 'weird') return ok({ hello: 'world' });
       if (g === 'object') return ok({ chatDonationActive: donationActive.CHAT, videoDonationActive: donationActive.VIDEO });
       return ok(Object.entries(donationActive).map(([donationType, active]) => ({ donationType, active })));
@@ -481,14 +493,18 @@ function dockFetch(REQ) {
   return { status: 404, text: JSON.stringify({ code: 404, message: 'mock: unknown path' }) };
 }
 function remoteDock(ws) {
+  rcSockets.add(ws);
+  ws.on('close', () => rcSockets.delete(ws));
   ws.on('message', (raw) => {
     const { id, method, params } = JSON.parse(raw);
     let value = null;
+    let delay = 0;
     if (method === 'Runtime.evaluate') {
       const buttons = ['전체', '영상 후원', '미션 후원', '파티', 'TTS 넘기기', rcPaused ? '알림 재시작' : '알림 정지'];
       if (params.expression.includes('const REQ = ')) {
         const REQ = JSON.parse(/const REQ = (\{.*?\});\n/s.exec(params.expression)[1]);
         value = dockFetch(REQ);
+        if (/active-setting/.test(REQ.url)) delay = REQ.method === 'GET' ? rcCtl.getDelay : rcCtl.putDelay;
       } else if (params.expression.includes('isGreen')) {
         const playing = donationLoud() && !videoStopped;
         if (playing && params.expression.includes('CLICK = true')) { videoStopped = true; log('리모컨: pressed ■ (stop 영도)'); }
@@ -503,7 +519,8 @@ function remoteDock(ws) {
         value = { buttons, needsLogin: !!process.env.MOCK_REMOTE_LOGIN, title: '리모컨' };
       }
     }
-    ws.send(JSON.stringify({ id, result: { result: { type: 'object', value } } }));
+    const out = JSON.stringify({ id, result: { result: { type: 'object', value } } });
+    if (delay) setTimeout(() => ws.readyState === 1 && ws.send(out), delay); else ws.send(out);
   });
 }
 

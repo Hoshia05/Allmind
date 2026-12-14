@@ -184,3 +184,74 @@ describe('donation toggles while the 리모컨 dock is logged out', () => {
     assert.match(st.donations.error || '', /로그인/);
   });
 });
+
+// ---- review fixes: ordering of GET vs PUT, and state belongs to one dock connection ----
+const ctl = (qs) => new Promise((resolve, reject) => http.get(`http://127.0.0.1:9222/mock/remote?${qs}`, (r) => { r.resume(); r.on('end', resolve); }).on('error', reject));
+const mockCount = (re) => (mockLog().match(re) || []).length;
+// every `state` snapshot's donations for `ms`, in order
+function collectDonations(ms) {
+  const seen = [];
+  return new Promise((resolve) => {
+    let buf = '';
+    const req = http.get({ host: '127.0.0.1', port: 8080, path: '/api/events' }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (c) => {
+        buf += c;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const blk = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (!/^event: state$/m.test(blk)) continue;
+          try { const d = JSON.parse((/^data: (.*)$/m.exec(blk) || [])[1]).remote?.donations; if (d) seen.push({ ...d }); } catch {}
+        }
+      });
+    });
+    req.on('error', () => {});
+    setTimeout(() => { req.destroy(); resolve(seen); }, ms);
+  });
+}
+
+describe('a late GET never overwrites a PUT', () => {
+  before(() => up());
+  after(down);
+  it('keeps the PUT value when the GET answer (taken before the PUT) arrives afterwards', async () => {
+    await remoteState((x) => x.connected && x.donations?.chat === true);
+    await ctl('getDelay=3000&drop=1'); // next dock connection: its GET answers 3 s late
+    const gets = mockCount(/GET \/manage\/v1\/channels\/[0-9a-f]+\/donations\/active-setting/g);
+    for (let i = 0; i < 60 && mockCount(/GET \/manage\/v1\/channels\/[0-9a-f]+\/donations\/active-setting/g) === gets; i++) await sleep(250);
+    const seen = collectDonations(5000);
+    await sleep(200);
+    const r = await toggle('CHAT', false); // the mock's GET answer already holds chat:true
+    assert.equal(r.status, 200, r.text);
+    const states = await seen;
+    const afterPut = states.slice(states.findIndex((d) => d.chat === false));
+    assert.ok(afterPut.length > 0 && afterPut.every((d) => d.chat === false), `reverted: ${JSON.stringify(states)}`);
+    assert.equal((await remoteState((x) => x.connected)).donations.chat, false);
+    await ctl('getDelay=0');
+  });
+});
+
+describe('donation state belongs to one dock connection', () => {
+  before(() => up());
+  after(down);
+  it('clears the old channel\'s values when the dock reconnects to another channel and GET fails', async () => {
+    await remoteState((x) => x.connected && x.donations?.chat === true && x.donations?.video === true);
+    assert.equal((await toggle('CHAT', false)).status, 200);
+    assert.equal((await toggle('VIDEO', false)).status, 200);
+    await ctl('channel=11111111111111111111111111111111&get=404');
+    const r = await remoteState((x) => x.connected && x.donations?.chat === null && x.donations?.video === null);
+    assert.deepEqual(r.donations, { chat: null, video: null, error: null });
+  });
+  it('keeps nothing of the old channel when the new channel\'s GET answers only partly', async () => {
+    assert.equal((await toggle('VIDEO', false)).status, 200);
+    await ctl('channel=22222222222222222222222222222222&get=partial');
+    const r = await remoteState((x) => x.connected && x.donations?.chat === true);
+    assert.deepEqual(r.donations, { chat: true, video: null, error: null });
+    assert.match(mockLog(), /PUT \/manage\/v1\/channels\/11111111111111111111111111111111\//);
+  });
+  it('clears the state while the dock is gone', async () => {
+    await toggle('CHAT', false);
+    await ctl('drop=1&get=404');
+    const r = await remoteState((x) => !x.connected);
+    assert.deepEqual({ chat: r.donations.chat, video: r.donations.video }, { chat: null, video: null });
+  });
+});

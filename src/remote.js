@@ -101,6 +101,8 @@ export class ChzzkRemote extends EventEmitter {
     this._donationGetLogged = false;
     this._donationGetAt = 0;
     this._donationQueue = Promise.resolve();
+    this._gen = 0; // bumped by every PUT and every reset: an older GET answer is dropped
+    this._epoch = 0; // bumped when the dock connection or its channel changes: nothing from before it may land
     this.nextId = 1;
     this.pending = new Map();
     this._loop();
@@ -137,7 +139,9 @@ export class ChzzkRemote extends EventEmitter {
     }
     const t = list.find((x) => x.type === 'page' && /studio\.chzzk\.naver\.com\/.+\/remotecontrol/.test(x.url));
     if (!t) throw new Error('OBS에 치지직 리모컨 독이 없어요');
-    this.channelId = /studio\.chzzk\.naver\.com\/([^/]+)\/remotecontrol/.exec(t.url)?.[1] || null;
+    const channelId = /studio\.chzzk\.naver\.com\/([^/]+)\/remotecontrol/.exec(t.url)?.[1] || null;
+    if (channelId !== this.channelId) this._resetDonations();
+    this.channelId = channelId;
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(t.webSocketDebuggerUrl);
       let ended = false;
@@ -149,6 +153,7 @@ export class ChzzkRemote extends EventEmitter {
         this.ws = null;
         for (const p of this.pending.values()) p.reject(new Error('closed'));
         this.pending.clear();
+        this._resetDonations();
         this._set({ connected: false, error: '리모컨 독 연결이 끊김 — 다시 연결 중…' });
       };
       ws.addEventListener('open', () => {
@@ -212,6 +217,14 @@ export class ChzzkRemote extends EventEmitter {
     return `https://api.chzzk.naver.com/manage/v1/channels/${id}/donations/active-setting`;
   }
 
+  // 채팅/영상 후원 state is only valid for one dock connection on one channel: forget it and invalidate what is in flight
+  _resetDonations() {
+    this._epoch++;
+    this._gen++;
+    this._donationGetAt = 0;
+    this.donations = { chat: null, video: null, error: null };
+  }
+
   _setDonations(patch) {
     this._set({ donations: { ...this.donations, ...patch } });
   }
@@ -224,9 +237,11 @@ export class ChzzkRemote extends EventEmitter {
     const known = this.donations.chat !== null && this.donations.video !== null;
     if (!force && (known || Date.now() - this._donationGetAt < 30000)) return this.donations;
     this._donationGetAt = Date.now();
+    const gen = this._gen;
     try {
       const content = await this.request(this._donationUrl());
       const parsed = parseDonationSettings(content);
+      if (gen !== this._gen) return this.donations; // a PUT or a reconnect happened meanwhile: this answer is old
       if (parsed) {
         this._setDonations({ chat: parsed.chat ?? this.donations.chat, video: parsed.video ?? this.donations.video });
       } else {
@@ -249,8 +264,12 @@ export class ChzzkRemote extends EventEmitter {
     if (type !== 'CHAT' && type !== 'VIDEO') return Promise.reject(new Error('후원 종류가 올바르지 않아요'));
     if (typeof active !== 'boolean') return Promise.reject(new Error('켜짐/꺼짐 값이 올바르지 않아요'));
     const run = async () => {
+      const epoch = this._epoch;
+      this._gen++; // a GET still on its way must not land on top of this change
       try {
         const content = await this.request(this._donationUrl(), { method: 'PUT', body: { donationType: type, active } });
+        this._gen++;
+        if (epoch !== this._epoch) return { donations: this.donations }; // the dock reconnected meanwhile: this belongs to the old connection
         const answered = parseDonationSettings(content);
         const key = type === 'CHAT' ? 'chat' : 'video';
         this._setDonations({ ...(answered ? { chat: answered.chat ?? this.donations.chat, video: answered.video ?? this.donations.video } : {}), [key]: active, error: null });

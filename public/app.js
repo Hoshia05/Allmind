@@ -611,13 +611,20 @@ function renderDonations(ok, why) {
   const paused = /재개|시작|켜기/.test(r.pauseLabel || '');
   const off = DON_KINDS.filter((k) => d[k.key] === false);
   for (const k of DON_KINDS) {
-    for (const id of k.sw) $(id).checked = d[k.key] !== false;
-    for (const id of k.row) {
-      $(id).classList.toggle('unknown', d[k.key] === null);
-      $(id).classList.toggle('off', !ok);
-      $(id).title = why || (d[k.key] === null ? '상태 확인 안 됨 — 눌러서 끄기' : '');
+    const unknown = d[k.key] === null || d[k.key] === undefined;
+    for (let i = 0; i < 2; i++) {
+      const row = $(k.row[i]);
+      const input = $(k.sw[i]);
+      // unknown is never drawn as ON: 켜기 / 끄기 send the wanted state on the very first tap
+      input.checked = d[k.key] === true;
+      input.closest('label').hidden = unknown;
+      row.querySelector('.don-pair').hidden = !unknown;
+      input.disabled = donPending[k.type];
+      for (const b of row.querySelectorAll('button[data-don]')) b.disabled = donPending[k.type];
+      row.classList.toggle('off', !ok);
+      row.title = why || (unknown ? '상태 확인 안 됨 — 켜기 또는 끄기를 눌러 주세요' : '');
     }
-    $(k.state).textContent = d[k.key] === null ? '확인 안 됨' : d[k.key] ? 'ON' : 'OFF';
+    $(k.state).textContent = unknown ? '확인 안 됨' : d[k.key] ? 'ON' : 'OFF';
   }
   // the top-bar button stays quiet while everything is on, and says what is off so it is not forgotten
   const badge = off.length === 2 ? 'OFF' : off.length === 1 ? `${off[0].short} OFF` : paused ? '정지중' : '';
@@ -630,15 +637,27 @@ function renderDonations(ok, why) {
   $('donNote').hidden = !note;
   $('donNote').textContent = note;
 }
+const donPending = { CHAT: false, VIDEO: false }; // a PUT for this type is on its way: its controls (popover and 홈 tab) are locked
 async function setDonation(kind, active) {
+  if (donPending[kind.type]) return;
   buzz();
   const r = S.remote;
   if (!r.connected) return toast(`${r.error || '치지직 리모컨에 연결되지 않음'} — 방송 PC의 Allmind 창에서 설정 방법을 확인하세요`, true);
   if (r.needsLogin) return toast('OBS의 치지직 리모컨 독에서 네이버에 로그인해 주세요', true);
-  const res = await api('remote/donation-active', { type: kind.type, active });
-  if (res.ok) toast(`${kind.name}을 ${active ? '켰어요' : '껐어요'}`);
-  else renderRemote(); // put the switch back to what Chzzk really has
+  donPending[kind.type] = true;
+  renderRemote();
+  try {
+    const res = await api('remote/donation-active', { type: kind.type, active });
+    if (res.ok) toast(`${kind.name}을 ${active ? '켰어요' : '껐어요'}`);
+  } finally {
+    donPending[kind.type] = false;
+    renderRemote(); // the switch shows what Chzzk really has
+  }
 }
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest?.('button[data-don]');
+  if (b) setDonation(DON_KINDS.find((k) => k.type === b.dataset.don), b.dataset.on === '1');
+});
 for (const k of DON_KINDS) {
   for (const id of k.sw) {
     $(id).addEventListener('click', (ev) => {
