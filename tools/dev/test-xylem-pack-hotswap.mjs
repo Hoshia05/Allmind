@@ -3,9 +3,9 @@
 // Mock only: the pack is served by a local HTTP server, OBS/Chzzk are unreachable, no window opens.
 // Contract: a newer pack is downloaded, verified and switched to WITHOUT restarting Allmind; the served manifest and files follow
 // the new pack, the Xylem page channel (/api/xylem/events) and the unified overlay channel (/api/xylem/overlay/events) both get
-// `reload`, a pack that fails verification changes nothing and sends no `reload` that was emitted before the final barrier (step 10,
-// plus a 300 ms settle heuristic; a stray reload that arrives later than that is NOT covered), and `use` rolls back.
-// It does not run the browser code (`location.reload()` in public/xylem/xylem.js, overlay.js, legacy-host.js).
+// `reload`, a pack that fails verification changes nothing and sends no `reload` before the closing barrier (step 10: the streams are
+// ordered, and a final rollback must be the next reload after the forward switch), and `use` rolls back.
+// The browser side (`location.reload()` in public/xylem/xylem.js, overlay.js, legacy-host.js) is in test-xylem-reload-browser.mjs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -357,15 +357,18 @@ test('hot-swap: built-in pack -> downloaded pack without a restart, then a bad p
   assert.equal((await servedManifest()).version, NEW_VERSION);
   assert.equal((await get('/xylem/roulette.html')).text, NEW_OVERLAY);
 
-  // 10. refusal check, last: each stream is ordered and step 9's reload is the barrier, so a reload from the refused pack that was
-  // emitted before it shows up in the list; the 300 ms settle below is only a heuristic for a slightly delayed one. A reload emitted
-  // or delivered later than that (e.g. a timer of several hundred ms, or a loaded machine) is NOT covered.
+  // 10. refusal check, last: each stream is ordered, so a reload from the refused pack was emitted before step 9's reload and shows up
+  // ahead of it in the list. A final rollback is the closing barrier: once it has arrived on both streams, every reload emitted
+  // up to then has been delivered, so the list is complete without waiting a fixed time.
   assert.equal((await page.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(page).length >= pageSeen + 2)).data.version, NEW_VERSION);
   assert.equal((await overlay.wait((e) => e.event === 'reload' && e.data.version === NEW_VERSION && reloads(overlay).length >= overlaySeen + 2)).data.version, NEW_VERSION);
-  await sleep(300); // settle heuristic only: not a deterministic barrier
+  const closing = await post('/api/xylem/use', { version: null });
+  assert.equal(closing.status, 200, closing.text);
+  await page.wait((e) => e.event === 'reload' && e.data.version === builtin.version && reloads(page).length >= pageSeen + 3);
+  await overlay.wait((e) => e.event === 'reload' && e.data.version === builtin.version && reloads(overlay).length >= overlaySeen + 3);
   for (const [name, c, seen] of [['page', page, pageSeen], ['overlay', overlay, overlaySeen]]) {
     const vs = reloads(c).map((e) => e.data.version);
-    assert.deepEqual(vs.slice(seen), [builtin.version, NEW_VERSION], `${name}: only the rollback and the forward switch may reload after the refused pack, got ${JSON.stringify(vs)}`);
+    assert.deepEqual(vs.slice(seen), [builtin.version, NEW_VERSION, builtin.version], `${name}: only the rollback, the forward switch and the closing rollback may reload after the refused pack, got ${JSON.stringify(vs)}`);
   }
 
   assert.equal(server.pid, pid);
