@@ -36,6 +36,12 @@ try {
   const btn = page.locator('#remoteBtn');
   const text = () => btn.textContent();
 
+  // every switch has an accessible name: its aria-labelledby points at the visible 채팅 후원 / 영상 후원
+  for (const [id, name] of [['donChat', '채팅 후원'], ['donVideo', '영상 후원'], ['homeDonChat', '채팅 후원'], ['homeDonVideo', '영상 후원']]) {
+    const got = await page.evaluate((id) => { const i = document.getElementById(id); const n = document.getElementById(i.getAttribute('aria-labelledby') || ''); return n ? n.textContent.trim() : null; }, id);
+    assert.equal(got, name, `#${id} accessible name`);
+  }
+
   assert.equal(await text(), '후원');
   assert.ok(!(await btn.evaluate((e) => e.classList.contains('don-warn'))), 'quiet while everything is on');
   assert.ok(await page.locator('#donPop').isHidden());
