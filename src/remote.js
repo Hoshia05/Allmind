@@ -63,6 +63,30 @@ function clickScript(pattern) {
   })()`;
 }
 
+const CHANNEL_ID = /^[0-9a-f]{32}$/i;
+const bool = (v) => (typeof v === 'boolean' ? v : null);
+
+// What Chzzk answers for the donation on/off settings. Only the PUT was captured from Chzzk Studio, so the GET
+// shape is a guess: take an array of { donationType, active }, or an object with the flat / short / upper-case keys,
+// or either of those under activeSettings. Anything else is "unknown" (null), never an exception.
+export function parseDonationSettings(c) {
+  if (Array.isArray(c)) {
+    const out = { chat: null, video: null };
+    for (const it of c) {
+      const a = bool(it?.active);
+      if (a === null) continue;
+      if (it.donationType === 'CHAT') out.chat = a;
+      else if (it.donationType === 'VIDEO') out.video = a;
+    }
+    return out.chat === null && out.video === null ? null : out;
+  }
+  if (!c || typeof c !== 'object') return null;
+  const chat = [c.chatDonationActive, c.chat, c.CHAT].map(bool).find((v) => v !== null) ?? null;
+  const video = [c.videoDonationActive, c.video, c.VIDEO].map(bool).find((v) => v !== null) ?? null;
+  if (chat !== null || video !== null) return { chat, video };
+  return c.activeSettings && typeof c.activeSettings === 'object' ? parseDonationSettings(c.activeSettings) : null;
+}
+
 export class ChzzkRemote extends EventEmitter {
   constructor(config) {
     super();
@@ -71,6 +95,12 @@ export class ChzzkRemote extends EventEmitter {
     this.connected = false;
     this.error = null;
     this.state = { buttons: [], needsLogin: false };
+    this.channelId = null; // from the dock's own address; fallbackChannelId() is the configured one
+    this.fallbackChannelId = () => config.chzzk?.channelId || null;
+    this.donations = { chat: null, video: null, error: null }; // 채팅 후원 / 영상 후원 on? null = not known (yet)
+    this._donationGetLogged = false;
+    this._donationGetAt = 0;
+    this._donationQueue = Promise.resolve();
     this.nextId = 1;
     this.pending = new Map();
     this._loop();
@@ -107,6 +137,7 @@ export class ChzzkRemote extends EventEmitter {
     }
     const t = list.find((x) => x.type === 'page' && /studio\.chzzk\.naver\.com\/.+\/remotecontrol/.test(x.url));
     if (!t) throw new Error('OBS에 치지직 리모컨 독이 없어요');
+    this.channelId = /studio\.chzzk\.naver\.com\/([^/]+)\/remotecontrol/.exec(t.url)?.[1] || null;
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(t.webSocketDebuggerUrl);
       let ended = false;
@@ -137,6 +168,7 @@ export class ChzzkRemote extends EventEmitter {
       ws.addEventListener('close', end);
     });
     await this._read();
+    this.refreshDonations(true).catch(() => {});
   }
 
   _eval(expression, { awaitPromise = false, timeoutMs = 3000 } = {}) {
@@ -172,6 +204,66 @@ export class ChzzkRemote extends EventEmitter {
       throw new Error(j?.message || `치지직 오류 (HTTP ${r.status})`);
     }
     return j?.content ?? j;
+  }
+
+  _donationUrl() {
+    const id = [this.channelId, this.fallbackChannelId()].find((x) => CHANNEL_ID.test(x || ''));
+    if (!id) throw new Error('치지직 채널을 먼저 연결해 주세요');
+    return `https://api.chzzk.naver.com/manage/v1/channels/${id}/donations/active-setting`;
+  }
+
+  _setDonations(patch) {
+    this._set({ donations: { ...this.donations, ...patch } });
+  }
+
+  // Reads the current 채팅 후원 / 영상 후원 state. Runs on dock connect and when the 후원 popover opens with
+  // an unknown state (not on the 2 s poll). A failing GET is logged once and leaves the state unknown:
+  // the PUT toggles keep working without it.
+  async refreshDonations(force = false) {
+    if (!this.connected) return this.donations;
+    const known = this.donations.chat !== null && this.donations.video !== null;
+    if (!force && (known || Date.now() - this._donationGetAt < 30000)) return this.donations;
+    this._donationGetAt = Date.now();
+    try {
+      const content = await this.request(this._donationUrl());
+      const parsed = parseDonationSettings(content);
+      if (parsed) {
+        this._setDonations({ chat: parsed.chat ?? this.donations.chat, video: parsed.video ?? this.donations.video });
+      } else {
+        this._logDonationGet(`unknown answer (${content && typeof content === 'object' ? Object.keys(content).join(',') || 'empty' : typeof content})`);
+      }
+    } catch (e) {
+      this._logDonationGet(e.message);
+    }
+    return this.donations;
+  }
+
+  _logDonationGet(why) {
+    if (this._donationGetLogged) return;
+    this._donationGetLogged = true;
+    console.log(`[remote] donation setting GET not usable, state stays unknown: ${why}`);
+  }
+
+  // type: 'CHAT' | 'VIDEO'. Changes go through one at a time so two quick taps can't land out of order.
+  setDonationActive(type, active) {
+    if (type !== 'CHAT' && type !== 'VIDEO') return Promise.reject(new Error('후원 종류가 올바르지 않아요'));
+    if (typeof active !== 'boolean') return Promise.reject(new Error('켜짐/꺼짐 값이 올바르지 않아요'));
+    const run = async () => {
+      try {
+        const content = await this.request(this._donationUrl(), { method: 'PUT', body: { donationType: type, active } });
+        const answered = parseDonationSettings(content);
+        const key = type === 'CHAT' ? 'chat' : 'video';
+        this._setDonations({ ...(answered ? { chat: answered.chat ?? this.donations.chat, video: answered.video ?? this.donations.video } : {}), [key]: active, error: null });
+        console.log(`[remote] ${type === 'CHAT' ? '채팅' : '영상'} 후원 ${active ? 'ON' : 'OFF'}`);
+        return { donations: this.donations };
+      } catch (e) {
+        this._setDonations({ error: e.message });
+        throw e;
+      }
+    };
+    const p = this._donationQueue.then(run, run);
+    this._donationQueue = p.catch(() => {});
+    return p;
   }
 
   async _read() {
@@ -224,6 +316,7 @@ export class ChzzkRemote extends EventEmitter {
       videoInfo: this.state?.video?.info || null,
       pauseLabel: buttons.find((b) => PAUSE.test(b)) || null,
       buttons,
+      donations: this.donations,
     };
   }
 }

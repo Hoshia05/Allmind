@@ -38,7 +38,16 @@
     <button class="btn ghost small-btn top-badge" id="checkBtn" title="방송 전 점검 — OBS·녹화·유튜브·로그인 등을 한 번에 확인">점검<b id="checkBadge" hidden></b></button>
     <button class="btn ghost small-btn top-badge" id="reportBtn" title="지난 방송들의 리포트">방송 기록<b id="reportDot" class="dot" hidden></b></button>
     <button class="btn ghost small-btn" id="prepBtn" title="방송 제목·카테고리·태그를 치지직, 유튜브 아카이브, 녹화 파일 이름에 한 번에 적용">방송 준비</button>
-    <button class="btn ghost small-btn" id="remoteBtn" title="치지직 리모컨을 옆 창으로 열기">리모컨</button>
+    <span class="don-pop-wrap" id="donPopWrap">
+      <button class="btn ghost small-btn" id="remoteBtn" title="채팅 후원 · 영상 후원 · 알림 정지" aria-haspopup="true" aria-expanded="false">후원</button>
+      <div class="don-pop" id="donPop" hidden>
+        <label class="switch don-row" id="donChatRow"><input type="checkbox" id="donChat"><span></span><b>채팅 후원</b><i class="don-state" id="donChatState"></i></label>
+        <label class="switch don-row" id="donVideoRow"><input type="checkbox" id="donVideo"><span></span><b>영상 후원</b><i class="don-state" id="donVideoState"></i></label>
+        <button class="btn rc" id="donPopPause">알림 정지</button>
+        <div class="don-note" id="donNote" hidden></div>
+        <button class="btn ghost small-btn" id="donPopOpen" title="치지직 리모컨을 옆 창으로 열기">치지직 리모컨 창 열기 ↗</button>
+      </div>
+    </span>
     <button class="btn ghost small-btn" id="chatToggle" title="Show / hide the chat column">채팅 숨기기</button>
     <button class="btn ghost icon small-btn" id="devBtn" title="이 기기 설정">⚙</button>
   </div>
@@ -65,6 +74,10 @@
         <button class="btn rc" id="homeRcSkip">넘기기</button>
         <button class="btn accent" id="homeSkipAd">광고 스킵</button>
         <button class="btn rc" id="homeRcPause">알림 정지</button>
+      </div>
+      <div class="home-row home-don">
+        <label class="switch" id="homeDonChatRow"><input type="checkbox" id="homeDonChat"><span></span>채팅 후원</label>
+        <label class="switch" id="homeDonVideoRow"><input type="checkbox" id="homeDonVideo"><span></span>영상 후원</label>
       </div>
       <div class="home-obs-slot" id="homeObsSlot"></div>
       <div class="home-card home-todo" id="homeTodo">

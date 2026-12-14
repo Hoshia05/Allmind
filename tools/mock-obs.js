@@ -445,6 +445,7 @@ function mockProfileCard(uid) {
   const p = JSON.parse(fakeProfile(nick, mod.roles.get(uid) || (nick === '호시아팬1호' ? 'streaming_chat_manager' : 'common_user')));
   return { ...p, userIdHash: uid, profileImageUrl: SUB_BADGE('#7aa7ff'), streamingProperty: { ...p.streamingProperty, following: nick === '새벽감성' ? null : { followDate: '2024-02-26 21:13:05' } } };
 }
+const donationActive = { CHAT: true, VIDEO: true };
 function dockFetch(REQ) {
   const ok = (content) => ({ status: 200, text: JSON.stringify({ code: 200, message: null, content }) });
   const body = REQ.body ? JSON.parse(REQ.body) : {};
@@ -463,6 +464,18 @@ function dockFetch(REQ) {
   if (/\/temporary-restrict-users$/.test(path)) { mod.temp.set(body.targetId, (mod.temp.get(body.targetId) || 0) + 1); return ok({ userIdHash: body.targetId }); }
   if (/\/restrict-users$/.test(path) && REQ.method === 'POST') { mod.restricted.add(body.targetId); mod.restrictCount.set(body.targetId, (mod.restrictCount.get(body.targetId) || 0) + 1); return ok({ userIdHash: body.targetId }); }
   if ((m = /\/restrict-users\/([0-9a-f]{32})$/.exec(path)) && REQ.method === 'DELETE') { mod.restricted.delete(m[1]); return ok(null); }
+  if (/\/donations\/active-setting$/.test(path)) {
+    // GET shape: MOCK_DONATION_GET = (unset: array) | object | 404 | weird
+    if (REQ.method === 'GET') {
+      const g = process.env.MOCK_DONATION_GET;
+      if (g === '404') return { status: 404, text: JSON.stringify({ code: 404, message: 'mock: no GET' }) };
+      if (g === 'weird') return ok({ hello: 'world' });
+      if (g === 'object') return ok({ chatDonationActive: donationActive.CHAT, videoDonationActive: donationActive.VIDEO });
+      return ok(Object.entries(donationActive).map(([donationType, active]) => ({ donationType, active })));
+    }
+    if (REQ.method === 'PUT' && (body.donationType === 'CHAT' || body.donationType === 'VIDEO') && typeof body.active === 'boolean') { donationActive[body.donationType] = body.active; return ok(null); }
+    return { status: 400, text: JSON.stringify({ code: 400, message: 'mock: bad donation setting' }) };
+  }
   if (/\/chats\/notices$/.test(path)) return ok(null);
   if (/\/chats\/blind-message$/.test(path)) { for (const push of chatPushers) push(94008, { messageTime: body.messageTime, userId: body.messageUserIdHash }); return ok(null); }
   return { status: 404, text: JSON.stringify({ code: 404, message: 'mock: unknown path' }) };

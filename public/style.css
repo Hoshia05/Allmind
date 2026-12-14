@@ -347,8 +347,21 @@ button.live-pill:hover { border-color: var(--accent); }
 .btn.rc.paused { background: #7d6bff; border-color: #7d6bff; color: #fff; }
 
 /* ---------- 치지직 리모컨 ---------- */
-.livebar #remoteBtn { margin-left: auto; }
-.livebar #remoteBtn + #chatToggle { margin-left: 0; }
+.livebar #donPopWrap { margin-left: auto; position: relative; }
+.livebar #donPopWrap + #chatToggle { margin-left: 0; }
+#remoteBtn.don-warn { color: #231400; background: var(--warn); border-color: var(--warn); font-weight: 700; }
+.don-pop {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 40; width: 250px; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+}
+.don-pop[hidden] { display: none; }
+.don-row { justify-content: flex-start; font-size: 13px; }
+.don-row b { font-weight: 600; }
+.don-state { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); }
+.switch.unknown span { opacity: .55; }
+.don-note { font-size: 12px; line-height: 1.4; color: var(--warn); }
+.home-don { display: flex; gap: 10px; }
+.home-don > .switch { flex: 1; min-height: 44px; justify-content: center; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; }
 
 /* ---------- medium windows: chat moves under the 영도 ---------- */
 @media (max-width: 1380px) {
@@ -522,7 +535,7 @@ body.phone-mode #chatToggle,
 body.phone-mode #checkBtn,
 body.phone-mode #reportBtn,
 body.phone-mode #prepBtn,
-body.phone-mode #remoteBtn,
+body.phone-mode #donPopWrap,
 body.phone-mode .stat.title,
 body.phone-mode .spark,
 body.phone-mode .livebar .stat:nth-of-type(2) { display: none !important; }
@@ -696,7 +709,7 @@ body.phone-mode .devmenu { top: auto; bottom: calc(60px + env(safe-area-inset-bo
   .livebar .stat-label { display: none; }
   #viewers::after { content: "명"; font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 2px; }
   #uptime { font-size: 12.5px; }
-  .livebar #remoteBtn { display: none; }
+  .livebar #donPopWrap { display: none; }
   #devRemote { display: block; }
   #devBtn { margin-left: auto; }
   .health.ok .h-drop, .health:not(.ok) .h-rate { display: none; }
