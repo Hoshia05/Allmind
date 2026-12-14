@@ -12,7 +12,7 @@ const DEFAULT_TEAMS = [{ name: '레드', color: TEAM_COLORS[0] }, { name: '블�
 
 // mode: 'solo' | 'team'; teams: 2–4 of { name, color }
 // overlay options (they used to be /dogfight?lobby=…&fighters=… URL parameters; the unified overlay reads them from here):
-// lobby seconds, fighters, boss every N rounds (0 = never), scoreboard / command help / weather on-off
+// lobby seconds, fighters, boss every N rounds (0 = never), scoreboard / command help / weather / winter theme on-off
 const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) && n !== 0 ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
 const flag = (v, d) => (v === undefined ? d : !(v === false || v === 0 || v === '0' || v === 'false'));
 export function cleanMode(input, old = { mode: 'solo', teams: DEFAULT_TEAMS.slice(0, 2) }) {
@@ -28,7 +28,7 @@ export function cleanMode(input, old = { mode: 'solo', teams: DEFAULT_TEAMS.slic
   return {
     mode: s.mode === 'team' ? 'team' : 'solo', teams,
     lobby: num(s.lobby, 5, 300, 25), fighters: num(s.fighters, 2, 12, 4), boss: Math.max(0, Math.min(50, Math.round(Number(s.boss)) || 0)),
-    board: flag(s.board, true), help: flag(s.help, true), weather: flag(s.weather, true),
+    board: flag(s.board, true), help: flag(s.help, true), weather: flag(s.weather, true), winter: flag(s.winter, false),
   };
 }
 

@@ -341,6 +341,16 @@ test('dogfight cleanMode clamps the overlay options and keeps the old fields', (
   assert.equal(cleanMode({ mode: 'team' }, cleanMode({ lobby: 40 })).lobby, 40, 'unrelated updates keep the saved options');
 });
 
+test('dogfight cleanMode: winter defaults off, coerces like the other flags and survives unrelated updates', () => {
+  assert.equal(cleanMode({}).winter, false);
+  assert.equal(cleanMode({ winter: true }).winter, true);
+  assert.equal(cleanMode({ winter: 1 }).winter, true);
+  assert.equal(cleanMode({ winter: '0' }).winter, false);
+  assert.equal(cleanMode({ winter: 'false' }).winter, false);
+  assert.equal(cleanMode({ mode: 'team' }, cleanMode({ winter: true })).winter, true, 'a mode change keeps winter');
+  assert.equal(cleanMode({ lobby: 40 }, cleanMode({ winter: true })).winter, true, 'a lobby change keeps winter');
+});
+
 // ---------- the shipped manifest ----------
 test('the real pack manifest declares valid layers for every overlay feature', () => {
   const m = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));

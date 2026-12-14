@@ -2,6 +2,10 @@
 // Layer of the unified overlay (docs/plans/unified-overlay.md §5.2), ported from dogfight.html; the old per-feature page now runs this same file through legacy-host.js (for
 // 2 more releases). Runs inside a ShadowRoot: its CSS can't leak out, and unmount() stops every timer, frame and sound it started.
 import { createKit } from './layer-kit.js';
+import {
+  SANTA_NAME, SANTA_LIMIT, SANTA_MIN_ESCORTS, SANTA_WAVE_TIMES, SANTA_DROP_TIMES, BANDIT_NAMES, WINTER_PALETTE, SANTA_RADIO,
+  queueSpecial, resolveRoundKind, santaMaxHp, santaWaveSpec, santaPathTarget, pickEscortTarget, applySupplyDrop, evalSantaOutcome, pickSantaMvp,
+} from './dogfight-winter.js';
 
 const CSS = `
   canvas { display: block; width: 1920px; height: 1080px; }
@@ -21,7 +25,8 @@ export function mount(root, api) {
   const Q = kit.query();
   const DEMO = api.demo;
   // the options live on the server now (Xylem → 공중전 → 설정) and arrive with the 'mode' event; these are the defaults until then
-  let LOBBY_S = 25, FIGHTERS = 4, SHOW_BOARD = true, SHOW_HELP = true, BOSS_EVERY = 0, WEATHER = true;
+  let LOBBY_S = 25, FIGHTERS = 4, SHOW_BOARD = true, SHOW_HELP = true, BOSS_EVERY = 0, WEATHER = true, WINTER = false;
+  let nextSpecial = null;     // 'boss' | 'santa': what the streamer queued for the next round
   // An option the layer was given itself (the old /dogfight?lobby=… address, via legacy-host.js) wins over the server's saved one.
   function applyOpts(c, own = false) {
     if (!c) return;
@@ -32,6 +37,8 @@ export function mount(root, api) {
     if (use('help')) SHOW_HELP = c.help !== false;
     if (use('boss')) BOSS_EVERY = Math.max(0, Number(c.boss) || 0);
     if (use('weather')) WEATHER = c.weather !== false;
+    if (use('winter')) WINTER = c.winter === true;
+    if (own && c.santa === true) nextSpecial = 'santa'; // ?santa=1 (demo / legacy address)
   }
   applyOpts(api.opts, true);
   const TEAM_LIMIT = 100;      // seconds for a team round; then the team with more jets (then HP) left wins
@@ -76,7 +83,6 @@ export function mount(root, api) {
   let winner = null;
   let botSeq = 0;
   let boss = null;            // the fortress during a boss round
-  let bossNext = false;       // !보스 queued the next round
   let roundNo = 0;
   let bossWon = false;        // result of the last boss round
   let mode = { mode: 'solo', teams: [{ name: '레드', color: '#ff5a5a' }, { name: '블루', color: '#4f9dff' }] }; // from Allmind
@@ -84,6 +90,13 @@ export function mount(root, api) {
   let teamWin = null;         // { idx, name, color, tie } after a team fight
   let teamStats = [];         // per team at the end: { name, color, alive, jets, kills }
   let clouds = [], sun = null;
+  // winter theme + 오퍼레이션 레드 노즈 (the Santa escort round)
+  let roundWinter = false;    // latched when a round starts: WINTER, or a Santa round
+  let santaRound = false, santa = null, santaWon = false, santaWhy = '';
+  let flakes = [], snowSprite = null;
+  const isWinterNow = () => (phase === 'lobby' ? WINTER : roundWinter);
+  const BANDIT_HP_K = 0.34;   // spec hp → hit points of one bandit
+  const SNOW_CAP = api.preview ? 16 : 48;
 
   function makeJet(p, i, n, fight) {
     // In a team fight every jet gets the same autopilot (bots' one), so a team with idle viewers isn't
@@ -102,7 +115,7 @@ export function mount(root, api) {
       spCd: h ? 0 : rnd(18, 30), cobraCd: 0, cobra: 0, evade: 0, laser: 0, laserTarget: null,
       target: null, retarget: 0, jink: 0, jinkDir: 1, wp: null, trail: [], trailT: 0, flash: 0,
       style: p.style || (p.human ? 'normal' : STYLE_KEYS[Math.floor(Math.random() * STYLE_KEYS.length)]),
-      team: p.team ?? null, lastHitBy: null, lastHitAt: -99,
+      team: p.team ?? null, lastHitBy: null, lastHitAt: -99, santaDmg: 0,
     };
     return j;
   }
@@ -189,10 +202,14 @@ export function mount(root, api) {
   function startFight() {
     roundNo++;
     makeWeather();
-    teamRound = false; teamWin = null;
-    if (bossNext || (BOSS_EVERY && roundNo % BOSS_EVERY === 0)) { bossNext = false; return startBoss(); }
+    teamRound = false; teamWin = null; santaRound = false; santa = null;
+    const rk = resolveRoundKind({ nextSpecial, roundNo, bossEvery: BOSS_EVERY, teamsOn: teamsOn() });
+    nextSpecial = rk.nextSpecial;
+    roundWinter = WINTER || rk.kind === 'santa';
+    if (rk.kind === 'santa') return startSanta();
+    if (rk.kind === 'boss') return startBoss();
     boss = null;
-    if (teamsOn()) return startTeams();
+    if (rk.kind === 'team') return startTeams();
     const humans = [...roster.values()];
     const list = humans.slice();
     const nBots = Math.max(0, FIGHTERS - humans.length);
@@ -263,6 +280,7 @@ export function mount(root, api) {
 
   function endFight() {
     if (boss) return endBoss();
+    if (santaRound) return endSanta();
     if (teamRound) return endTeams();
     const alive = jets.filter((j) => j.alive);
     const pool = alive.length ? alive : jets;
@@ -276,6 +294,7 @@ export function mount(root, api) {
 
   function backToLobby() {
     boss = null; teamRound = false; teamWin = null; clouds = []; sun = null;
+    santaRound = false; santa = null; roundWinter = false;
     phase = 'lobby'; phaseT = 0; lobbyLeft = LOBBY_S;
     bullets = []; missiles = []; flares = []; beams = [];
     jets = jets.filter((j) => j.human && roster.has(j.uid));
@@ -299,7 +318,11 @@ export function mount(root, api) {
       return;
     }
     if (['!보스', '!보스전', '!boss'].includes(t) && boss_) {
-      if (!bossNext) { bossNext = true; say(`⚠ 다음 라운드는 보스전 — ${BOSS_NAME}`, '#ff6b6b', true); }
+      if (nextSpecial !== 'boss') { nextSpecial = queueSpecial(nextSpecial, t); say(`⚠ 다음 라운드는 보스전 — ${BOSS_NAME}`, '#ff6b6b', true); }
+      return;
+    }
+    if (['!산타', '!산타호위', '!레드노즈', '!santa'].includes(t) && boss_) {
+      if (nextSpecial !== 'santa') { nextSpecial = queueSpecial(nextSpecial, t); say(SANTA_RADIO.queued, WINTER_PALETTE.gold, true); }
       return;
     }
     const MSSL = ['!미사일', '!fox2', '!missile', '!발사'];
@@ -348,7 +371,9 @@ export function mount(root, api) {
     floatText(j, 'FOX 2!', '#ffd34d');
     return true;
   }
-  const foe = (a, b) => a !== b && b.alive && !(teamRound && a.team === b.team);
+  // same side: a teammate in a team fight, or any other escort / any other bandit in the Santa round
+  const friendly = (a, b) => (teamRound && a.team === b.team) || (santaRound && !!a.bandit === !!b.bandit);
+  const foe = (a, b) => a !== b && b.alive && !friendly(a, b);
   function enemiesBy(j, maxD = 1e9) {
     if (boss) return boss.alive ? [boss] : [];
     return jets.filter((o) => foe(j, o) && dist(j, o) < maxD).sort((a, b) => dist(j, a) - dist(j, b));
@@ -407,6 +432,7 @@ export function mount(root, api) {
     if (boss) return boss.alive ? boss : null;
     let best = null, bd = 1e9;
     for (const o of jets) if (foe(j, o)) { const d = dist(from, o); if (d < bd) { bd = d; best = o; } }
+    if (santaRound && j.bandit && santa.alive && dist(from, santa) < bd) best = santa;
     return best;
   }
 
@@ -459,18 +485,20 @@ export function mount(root, api) {
   function drawWeather() {
     if (sun) {
       const gr = g.createRadialGradient(sun.x, sun.y, 0, sun.x, sun.y, 300);
-      gr.addColorStop(0, 'rgba(255,250,225,.55)'); gr.addColorStop(0.25, 'rgba(255,235,170,.22)'); gr.addColorStop(1, 'rgba(255,220,140,0)');
+      if (isWinterNow()) { const [a0, a1, a2] = WINTER_PALETTE.aurora; gr.addColorStop(0, a0); gr.addColorStop(0.25, a1); gr.addColorStop(1, a2); } // cold aurora / moonlight, same glare rules
+      else { gr.addColorStop(0, 'rgba(255,250,225,.55)'); gr.addColorStop(0.25, 'rgba(255,235,170,.22)'); gr.addColorStop(1, 'rgba(255,220,140,0)'); }
       g.fillStyle = gr; g.beginPath(); g.arc(sun.x, sun.y, 300, 0, Math.PI * 2); g.fill();
       // a few lens-flare rings toward the centre
       for (const [k, r, a] of [[0.35, 26, 0.12], [0.55, 14, 0.14], [0.8, 40, 0.07]]) {
         const x = sun.x + (W / 2 - sun.x) * k, y = sun.y + (H / 2 - sun.y) * k;
-        g.fillStyle = `rgba(255,240,200,${a})`; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+        g.fillStyle = isWinterNow() ? `rgba(200,235,255,${a})` : `rgba(255,240,200,${a})`; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
       }
     }
     for (const c of clouds) for (const p of c.puffs) {
       const x = c.x + p.x, y = c.y + p.y;
       const gr = g.createRadialGradient(x, y, p.r * 0.2, x, y, p.r);
-      gr.addColorStop(0, 'rgba(236,243,246,.62)'); gr.addColorStop(0.7, 'rgba(220,232,238,.4)'); gr.addColorStop(1, 'rgba(210,225,232,0)');
+      if (isWinterNow()) { const [c0, c1, c2] = WINTER_PALETTE.cloud; gr.addColorStop(0, c0); gr.addColorStop(0.7, c1); gr.addColorStop(1, c2); }
+      else { gr.addColorStop(0, 'rgba(236,243,246,.62)'); gr.addColorStop(0.7, 'rgba(220,232,238,.4)'); gr.addColorStop(1, 'rgba(210,225,232,0)'); }
       g.fillStyle = gr; g.beginPath(); g.arc(x, y, p.r, 0, Math.PI * 2); g.fill();
     }
   }
@@ -495,7 +523,10 @@ export function mount(root, api) {
     if (!v.alive) return;
     if (v.isBoss) return hitBoss(amount, from);
     if (boss && v.evade > 0 && how === '하전입자포') amount *= 0.15; // a cobra mostly dodges the beam
+    if (v.isSanta) amount *= SANTA_ARMOR;
+    if (santaRound && v.bandit && from && from.santaDmg !== undefined) from.santaDmg += Math.min(amount, v.hp);
     v.hp -= amount; v.flash = 0.12;
+    if (v.isSanta && !santa.lowWarned && v.hp < v.max * 0.3 && v.hp > 0) { santa.lowWarned = true; say(SANTA_RADIO.lowHp, WINTER_PALETTE.crimson, true); }
     if (from && from !== v && !from.isBoss) { v.lastHitBy = from; v.lastHitAt = roundT; }
     if (v.hp <= 0) kill(v, from, how);
   }
@@ -570,6 +601,9 @@ export function mount(root, api) {
       // 호위형 with nothing near its buddy: stay on the buddy's wing
       const fx = buddy.x - Math.cos(buddy.a) * 90 + Math.cos(buddy.a + Math.PI / 2) * 70, fy = buddy.y - Math.sin(buddy.a) * 90 + Math.sin(buddy.a + Math.PI / 2) * 70;
       want = Math.atan2(fy - j.y, fx - j.x);
+    } else if (santaRound && !j.bandit && !t) {
+      const k = (jets.indexOf(j) % 6) - 2.5; // fly a loose formation round her
+      want = Math.atan2(santa.y + k * 70 - j.y, santa.x - 160 - j.x);
     } else if (t) {
       const d = dist(j, t);
       if (t.isBoss) {
@@ -607,6 +641,11 @@ export function mount(root, api) {
   // who to chase: 호위형 guards a teammate (whoever is after them), or hits back at its last attacker
   function pickTarget(j) {
     if (boss) return nearestEnemy(j);
+    if (santaRound) {
+      if (!j.bandit) return pickEscortTarget(j, jets.filter((o) => o.bandit), santa);
+      if (santa.alive && Math.random() < 0.7) return santa;
+      return nearestEnemy(j);
+    }
     if (j.style === 'escort') {
       const b = buddyOf(j);
       if (b) {
@@ -650,13 +689,15 @@ export function mount(root, api) {
       updateWeather(dt);
       for (const j of jets) if (j.alive) { flyFight(j, dt); moveJet(j, dt); }
       if (boss) updateBoss(dt);
+      if (santaRound) updateSanta(dt);
       for (const b of bullets) {
         b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
         if (boss && b.owner !== boss) { // allies don't hit each other in a boss round
           if (boss.alive && insideBoss(b.x, b.y)) { damage(boss, 6, b.owner, '기관포'); b.life = 0; parts.push({ x: b.x, y: b.y, vx: 0, vy: 0, life: 0.15, max: 0.15, kind: 'fire', r: 4 }); }
           continue;
         }
-        for (const j of jets) if (j.alive && j !== b.owner && !(teamRound && b.owner.team === j.team) && Math.hypot(j.x - b.x, j.y - b.y) < 18) { damage(j, b.owner === boss ? 2 : 6, b.owner, b.owner === boss ? '대공포' : '기관포'); b.life = 0; parts.push({ x: b.x, y: b.y, vx: 0, vy: 0, life: 0.15, max: 0.15, kind: 'fire', r: 4 }); break; }
+        for (const j of jets) if (j.alive && j !== b.owner && !friendly(b.owner, j) && Math.hypot(j.x - b.x, j.y - b.y) < 18) { damage(j, b.owner === boss ? 2 : 6, b.owner, b.owner === boss ? '대공포' : '기관포'); b.life = 0; parts.push({ x: b.x, y: b.y, vx: 0, vy: 0, life: 0.15, max: 0.15, kind: 'fire', r: 4 }); break; }
+        if (santaRound && b.life > 0 && b.owner.bandit && santa.alive && Math.hypot(santa.x - b.x, santa.y - b.y) < 34) { damage(santa, 6, b.owner, '기관포'); b.life = 0; parts.push({ x: b.x, y: b.y, vx: 0, vy: 0, life: 0.15, max: 0.15, kind: 'fire', r: 4 }); }
       }
       for (const m of missiles) {
         m.life -= dt; m.spd = Math.min(m.max, m.spd + m.acc * dt);
@@ -679,12 +720,14 @@ export function mount(root, api) {
       missiles = missiles.filter((m) => m.life > 0 && m.x > -200 && m.x < W + 200 && m.y > -200 && m.y < H + 200);
       const alive = jets.filter((j) => j.alive).length;
       if (boss) { if ((!boss.alive && boss.dying <= 0) || alive === 0 || roundT > BOSS_LIMIT) endFight(); }
+      else if (santaRound) { if (evalSantaOutcome({ roundT, santaLimit: SANTA_LIMIT, santaAlive: santa.alive, aliveAllies: jets.filter((j) => j.alive && !j.bandit).length })) endFight(); }
       else if (teamRound) { if (teamAlive().filter((n) => n > 0).length <= 1 || roundT > TEAM_LIMIT) endFight(); }
       else if (alive <= 1 || roundT > ROUND_LIMIT) endFight();
     } else if (phase === 'result') {
       updateWeather(dt);
       if (boss) { for (const j of jets) if (j.alive) { flyLobby(j, dt); moveJet(j, dt); } if (boss.alive) updateBoss(dt, true); }
       else if (teamRound) { for (const j of jets) if (j.alive) { flyLobby(j, dt); moveJet(j, dt); } }
+      else if (santaRound) { for (const j of jets) if (j.alive && !j.bandit) { flyLobby(j, dt); moveJet(j, dt); } if (santa.alive) moveSanta(dt); }
       else if (winner && winner.alive) { flyLobby(winner, dt); moveJet(winner, dt); }
       if (phaseT > (teamRound ? RESULT_S + 4 : RESULT_S)) backToLobby();
     }
@@ -698,6 +741,7 @@ export function mount(root, api) {
     floats = floats.filter((f) => f.life > 0);
     for (const f of feed) f.life -= dt;
     feed = feed.filter((f) => f.life > 0);
+    if (isWinterNow()) { updateSnow(dt); capEntities(); }
   }
 
   // ---------- boss round: everyone vs. the aerial fortress ----------
@@ -829,6 +873,141 @@ export function mount(root, api) {
     }
   }
 
+  // ---------- 오퍼레이션 레드 노즈: everyone escorts Santa against waves of bandits ----------
+  const SANTA_ARMOR = 0.33;    // share of every hit that gets through: she is sturdier than a jet
+  function startSanta() {
+    santaRound = true; boss = null;
+    const humans = [...roster.values()];
+    const list = humans.slice();
+    const names = BOT_NAMES.slice(); shuffle(names);
+    for (let i = 0; list.length < Math.max(SANTA_MIN_ESCORTS, FIGHTERS); i++) list.push({ uid: `bot:${++botSeq}`, nick: names[i % names.length], human: false });
+    jets = list.map((p, i) => { const j = makeJet(p, i, list.length, true); j.x = 200 + (i % 6) * 70; j.y = H - 260 - Math.floor(i / 6) * 70; j.a = -Math.PI / 4; return j; });
+    const n = jets.length, hp = santaMaxHp(n);
+    santa = { isSanta: true, nick: SANTA_NAME, uid: 'santa', human: false, alive: true, x: 120, y: H - 300, a: -0.5, spd: 135, hp, max: hp, flash: 0, evade: 0, flareCd: 0, trail: [], trailT: 0, waveIdx: 0, dropIdx: 0, lowWarned: false, pending: [], spawnCd: 0, banditSeq: 0 };
+    bullets = []; missiles = []; flares = []; beams = [];
+    phase = 'fight'; phaseT = 0; roundT = 0; winner = null; santaWon = false; santaWhy = '';
+    say(SANTA_RADIO.start, WINTER_PALETTE.gold, true);
+  }
+
+  function spawnBandit(ace) {
+    const side = Math.floor(Math.random() * 4);
+    const x = side === 0 ? -50 : side === 1 ? W + 50 : rnd(200, W - 200), y = side === 2 ? -50 : side === 3 ? H + 50 : rnd(150, H - 150);
+    const nick = ace.name || BANDIT_NAMES[santa.banditSeq++ % BANDIT_NAMES.length];
+    const j = makeJet({ uid: `bandit:${++botSeq}`, nick, human: false }, santa.banditSeq, 8, true);
+    j.bandit = true; j.style = 'attack'; j.x = x; j.y = y; j.a = Math.atan2(H / 2 - y, W / 2 - x);
+    j.spCd = 1e9; j.max = j.hp = Math.max(8, ace.hp * BANDIT_HP_K); j.msslCd = rnd(6, 12); j.autoMsslAt = rnd(8, 14);
+    jets.push(j);
+  }
+
+  function moveSanta(dt) {
+    const tgt = santaPathTarget(roundT, W, H);
+    steer(santa, Math.atan2(tgt.y - santa.y, tgt.x - santa.x), dt, 1.1);
+    santa.spd += (135 - santa.spd) * dt;
+    santa.x += Math.cos(santa.a) * santa.spd * dt; santa.y += Math.sin(santa.a) * santa.spd * dt;
+    santa.flash -= dt; santa.flareCd -= dt; santa.trailT -= dt;
+    if (santa.trailT <= 0) { santa.trailT = 0.04; santa.trail.push({ x: santa.x - Math.cos(santa.a) * 34, y: santa.y - Math.sin(santa.a) * 34 }); if (santa.trail.length > 34) santa.trail.shift(); }
+  }
+
+  function updateSanta(dt) {
+    if (!santa.alive) return;
+    const n = jets.filter((j) => !j.bandit).length;
+    moveSanta(dt);
+    while (santa.waveIdx < SANTA_WAVE_TIMES.length && roundT >= SANTA_WAVE_TIMES[santa.waveIdx]) {
+      const spec = santaWaveSpec(santa.waveIdx, n);
+      if (spec.ace) santa.pending.push({ hp: spec.aceHp, name: spec.aceName });
+      for (let i = 0; i < spec.count; i++) santa.pending.push({ hp: spec.hp, name: null });
+      santa.cap = spec.maxActive;
+      santa.waveIdx++;
+      say(SANTA_RADIO.wave(santa.waveIdx), WINTER_PALETTE.crimson, true);
+    }
+    santa.spawnCd -= dt;
+    if (santa.pending.length && santa.spawnCd <= 0 && jets.filter((j) => j.bandit && j.alive).length < (santa.cap || 3)) { spawnBandit(santa.pending.shift()); santa.spawnCd = 0.35; }
+    if (santa.dropIdx < SANTA_DROP_TIMES.length && roundT >= SANTA_DROP_TIMES[santa.dropIdx]) {
+      santa.dropIdx++;
+      applySupplyDrop(jets.filter((j) => !j.bandit));
+      parts.push({ x: santa.x, y: santa.y, vx: 0, vy: 0, life: 0.9, max: 0.9, kind: 'ring', r: 20 });
+      floatText(santa, '🎁 보급!', WINTER_PALETTE.gold);
+      say(SANTA_RADIO.supplyDrop, WINTER_PALETTE.gold, true);
+    }
+    // she pops a flare when an enemy missile is close: it decoys one missile
+    if (santa.flareCd <= 0) {
+      const m = missiles.find((o) => o.target === santa && !o.decoyed && !o.lost && dist(o, santa) < 300);
+      if (m) {
+        santa.flareCd = 14; m.decoyed = true;
+        for (let i = 0; i < 6; i++) flares.push({ x: santa.x, y: santa.y, vx: -Math.cos(santa.a) * rnd(60, 160) + rnd(-90, 90), vy: -Math.sin(santa.a) * rnd(60, 160) + rnd(-90, 90), life: rnd(1.2, 1.8) });
+        floatText(santa, 'FLARE', '#ff9f43');
+      }
+    }
+  }
+
+  function endSanta() {
+    const o = evalSantaOutcome({ roundT, santaLimit: SANTA_LIMIT, santaAlive: santa.alive, aliveAllies: jets.filter((j) => j.alive && !j.bandit).length }) || { won: false, reason: 'escorts-down' };
+    santaWon = o.won; santaWhy = o.reason;
+    const humans = jets.filter((j) => j.human && !j.bandit);
+    winner = pickSantaMvp(humans.length ? humans : jets.filter((j) => !j.bandit));
+    phase = 'result'; phaseT = 0;
+    say(santaWon ? SANTA_RADIO.victory : SANTA_RADIO.defeat, santaWon ? WINTER_PALETTE.gold : WINTER_PALETTE.crimson, true);
+    if (humans.length) {
+      api.post('/api/dogfight/result', { winner: santaWon && winner && winner.human ? winner.uid : null, pilots: humans.map((j) => ({ uid: j.uid, nick: j.nick, kills: j.kills })) }).then((r) => { if (r?.board) board = r.board; });
+    }
+  }
+
+  function drawSanta(now) {
+    for (let i = 1; i < santa.trail.length; i++) {
+      const k = i / santa.trail.length;
+      g.strokeStyle = `${WINTER_PALETTE.contrail}${k * 0.5})`; g.lineWidth = 2 + k * 7; g.beginPath(); g.moveTo(santa.trail[i - 1].x, santa.trail[i - 1].y); g.lineTo(santa.trail[i].x, santa.trail[i].y); g.stroke();
+      g.strokeStyle = `rgba(255,211,77,${k * 0.45})`; g.lineWidth = 2; g.stroke();
+    }
+    g.save(); g.translate(santa.x, santa.y); g.rotate(santa.a);
+    const pulse = 0.5 + 0.5 * Math.sin(now * 7);
+    // twin red-nose beacon cones ahead of the prow
+    g.fillStyle = `rgba(255,90,107,${0.16 + 0.16 * pulse})`;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(40, s * 6); g.lineTo(150, s * 46); g.lineTo(150, s * 4); g.closePath(); g.fill(); }
+    // sleigh hull
+    g.beginPath(); g.moveTo(44, 0); g.quadraticCurveTo(36, -22, 8, -24); g.lineTo(-30, -22); g.quadraticCurveTo(-42, -14, -36, 0); g.quadraticCurveTo(-42, 14, -30, 22); g.lineTo(8, 24); g.quadraticCurveTo(36, 22, 44, 0); g.closePath();
+    g.fillStyle = santa.flash > 0 ? '#fff' : '#c4283a'; g.fill();
+    g.strokeStyle = WINTER_PALETTE.gold; g.lineWidth = 4; g.stroke();
+    // runners
+    g.strokeStyle = '#e8d7a0'; g.lineWidth = 3;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(-34, s * 28); g.lineTo(26, s * 28); g.quadraticCurveTo(40, s * 28, 42, s * 20); g.stroke(); }
+    // gifts on the deck
+    const gifts = [[-22, -9, 16, 14, '#2fd8c8'], [-8, 2, 14, 16, '#ffd34d'], [-24, 6, 14, 12, '#7fb4ff']];
+    for (const [x, y, w, h, c] of gifts) { g.fillStyle = c; g.fillRect(x, y, w, h); g.fillStyle = '#c4283a'; g.fillRect(x + w / 2 - 1.5, y, 3, h); g.fillRect(x, y + h / 2 - 1.5, w, 3); }
+    // the red nose
+    g.fillStyle = `rgb(255,${70 + 60 * pulse},${80 + 40 * pulse})`; g.beginPath(); g.arc(46, 0, 7, 0, Math.PI * 2); g.fill();
+    g.restore();
+    const f = clamp(santa.hp / santa.max, 0, 1);
+    text(SANTA_NAME, santa.x, santa.y - 58, 22, WINTER_PALETTE.gold, 'center');
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(santa.x - 46, santa.y + 40, 92, 8);
+    g.fillStyle = f > 0.5 ? '#5be37d' : f > 0.25 ? '#ffc93c' : '#ff5f5f'; g.fillRect(santa.x - 46, santa.y + 40, 92 * f, 8);
+  }
+
+  // ---------- winter: a few drifting flakes (one pre-rendered sprite, a hard cap, nothing when winter is off) ----------
+  function makeSnowSprite() {
+    const c = document.createElement('canvas'); c.width = c.height = 12;
+    const sg = c.getContext('2d'), gr = sg.createRadialGradient(6, 6, 0, 6, 6, 6);
+    gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(0.5, 'rgba(235,246,255,.6)'); gr.addColorStop(1, 'rgba(235,246,255,0)');
+    sg.fillStyle = gr; sg.fillRect(0, 0, 12, 12);
+    return c;
+  }
+  function updateSnow(dt) {
+    if (!WEATHER) { if (flakes.length) flakes = []; return; }
+    while (flakes.length < SNOW_CAP) flakes.push({ x: rnd(0, W), y: rnd(-40, H), vy: rnd(30, 70), ph: rnd(0, 6.28), r: rnd(3, 6) });
+    for (const f of flakes) { f.y += f.vy * dt; f.ph += dt; f.x += Math.sin(f.ph) * 18 * dt; if (f.y > H + 10) { f.y = -10; f.x = rnd(0, W); } }
+  }
+  function drawSnow() {
+    if (!WEATHER || !flakes.length) return;
+    snowSprite ||= makeSnowSprite();
+    for (const f of flakes) g.drawImage(snowSprite, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+  }
+  // keeps a long winter / Santa round from growing without bound
+  function capEntities() {
+    if (parts.length > 240) parts.splice(0, parts.length - 240);
+    if (bullets.length > 160) bullets.splice(0, bullets.length - 160);
+    if (missiles.length > 48) missiles.splice(0, missiles.length - 48);
+    if (floats.length > 32) floats.splice(0, floats.length - 32);
+  }
+
   function drawBoss(now) {
     if (!boss || (!boss.alive && boss.dying <= 0)) return;
     // beam (under the hull)
@@ -879,11 +1058,12 @@ export function mount(root, api) {
     g.strokeText(s, x, y); g.fillStyle = color; g.fillText(s, x, y);
   }
   function panel(x, y, w, h) {
-    g.fillStyle = 'rgba(7,14,16,.72)'; g.strokeStyle = 'rgba(47,216,200,.45)'; g.lineWidth = 2;
+    g.fillStyle = 'rgba(7,14,16,.72)'; g.strokeStyle = isWinterNow() ? WINTER_PALETTE.hud : 'rgba(47,216,200,.45)'; g.lineWidth = isWinterNow() ? 3 : 2;
     g.beginPath(); g.roundRect(x, y, w, h, 14); g.fill(); g.stroke();
   }
   const showTeams = () => (phase === 'lobby' ? teamsOn() : teamRound);
   function jetColor(j, l = 62) {
+    if (j.bandit) return WINTER_PALETTE.banditBody;
     if (showTeams() && j.team != null && mode.teams[j.team]) return mode.teams[j.team].color;
     return j.human ? `hsl(${j.hue} 80% ${l}%)` : `hsl(0 10% ${l - 8}%)`;
   }
@@ -893,7 +1073,7 @@ export function mount(root, api) {
     if (j.trail.length > 1) {
       g.lineCap = 'round';
       for (let i = 1; i < j.trail.length; i++) {
-        g.strokeStyle = `rgba(255,255,255,${(i / j.trail.length) * 0.35})`; g.lineWidth = (i / j.trail.length) * 3;
+        g.strokeStyle = isWinterNow() ? `${WINTER_PALETTE.contrail}${(i / j.trail.length) * 0.5})` : `rgba(255,255,255,${(i / j.trail.length) * 0.35})`; g.lineWidth = (i / j.trail.length) * 3;
         g.beginPath(); g.moveTo(j.trail[i - 1].x, j.trail[i - 1].y); g.lineTo(j.trail[i].x, j.trail[i].y); g.stroke();
       }
     }
@@ -908,7 +1088,7 @@ export function mount(root, api) {
     SHAPE.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
     g.closePath();
     g.fillStyle = j.flash > 0 ? '#fff' : jetColor(j);
-    g.strokeStyle = 'rgba(3,10,12,.9)'; g.lineWidth = 2.5;
+    g.strokeStyle = j.bandit ? WINTER_PALETTE.banditTrim : 'rgba(3,10,12,.9)'; g.lineWidth = 2.5;
     g.fill();
     if (!j.human && j.flash <= 0 && showTeams() && j.team != null) { g.fillStyle = 'rgba(0,0,0,.38)'; g.fill(); } // team bots: darker shade of the team colour
     g.stroke();
@@ -916,16 +1096,16 @@ export function mount(root, api) {
     g.restore();
     // label + hp
     const tag = j.human && STYLES[j.style]?.tag ? ` ${STYLES[j.style].tag}` : '';
-    text(j.nick + tag, j.x, j.y - 36, 22, j.human ? jetColor(j, 74) : showTeams() && j.team != null ? jetColor(j) : '#d9b3b3', 'center');
+    text(j.nick + tag, j.x, j.y - 36, 22, j.bandit ? WINTER_PALETTE.crimson : j.human ? jetColor(j, 74) : showTeams() && j.team != null ? jetColor(j) : '#d9b3b3', 'center');
     if (phase === 'fight') {
       g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(j.x - 24, j.y + 26, 48, 6);
-      g.fillStyle = j.hp > 50 ? '#5be37d' : j.hp > 25 ? '#ffc93c' : '#ff5f5f'; g.fillRect(j.x - 24, j.y + 26, 48 * clamp(j.hp / 100, 0, 1), 6);
+      const hf = j.hp / (j.max || 100); g.fillStyle = hf > 0.5 ? '#5be37d' : hf > 0.25 ? '#ffc93c' : '#ff5f5f'; g.fillRect(j.x - 24, j.y + 26, 48 * clamp(hf, 0, 1), 6);
     }
   }
 
   function draw(now) {
     g.clearRect(0, 0, W, H);
-    for (const f of flares) { g.fillStyle = `rgba(255,${150 + Math.random() * 80},60,${clamp(f.life, 0, 1)})`; g.beginPath(); g.arc(f.x, f.y, 4 + Math.random() * 2, 0, Math.PI * 2); g.fill(); }
+    for (const f of flares) { g.fillStyle = isWinterNow() ? `rgba(${WINTER_PALETTE.flare[Math.floor(f.life * 7) % 3]},${clamp(f.life, 0, 1)})` : `rgba(255,${150 + Math.random() * 80},60,${clamp(f.life, 0, 1)})`; g.beginPath(); g.arc(f.x, f.y, 4 + Math.random() * 2, 0, Math.PI * 2); g.fill(); }
     for (const m of missiles) {
       for (let i = 1; i < m.trail.length; i++) { g.strokeStyle = `${m.smoke}${(i / m.trail.length) * 0.5})`; g.lineWidth = 3 * m.size; g.beginPath(); g.moveTo(m.trail[i - 1].x, m.trail[i - 1].y); g.lineTo(m.trail[i].x, m.trail[i].y); g.stroke(); }
       g.save(); g.translate(m.x, m.y); g.rotate(m.a); g.scale(m.size, m.size); g.fillStyle = m.color; g.fillRect(-7, -2, 14, 4); g.fillStyle = '#ffb347'; g.fillRect(-11, -1.5, 4, 3); g.restore();
@@ -940,7 +1120,9 @@ export function mount(root, api) {
     }
     drawBoss(now);
     for (const j of jets) if (j.alive) drawJet(j, now);
+    if (santaRound && santa.alive) drawSanta(now);
     drawWeather(); // over the jets: a jet in a cloud is hidden in it
+    if (isWinterNow()) drawSnow();
     for (const p of parts) {
       const k = clamp(p.life / p.max, 0, 1);
       if (p.kind === 'vapor') { g.strokeStyle = `rgba(220,245,255,${k * 0.8})`; g.lineWidth = 4; g.beginPath(); g.arc(p.x, p.y, p.r, 0, Math.PI * 2); g.stroke(); continue; }
@@ -950,6 +1132,13 @@ export function mount(root, api) {
     }
     for (const f of floats) text(f.text, f.x, f.y, 20, f.color, 'center', 800);
     drawHud();
+  }
+
+  // "출격까지 N초 · 조종사 N명", or the queued special round's own wording
+  function lobbyCountdown(rx, y, n) {
+    const special = nextSpecial || (BOSS_EVERY && (roundNo + 1) % BOSS_EVERY === 0 ? 'boss' : null);
+    const label = special === 'santa' ? '🎄 산타 호위' : special === 'boss' ? '⚠ 보스전' : '출격';
+    text(n ? `${label}까지 ${Math.ceil(lobbyLeft)}초  ·  조종사 ${n}명` : '조종사 대기 중', rx, y, 24, special === 'santa' ? WINTER_PALETTE.gold : special ? '#ff6b6b' : '#e8f6f4', 'right');
   }
 
   function drawHud() {
@@ -962,9 +1151,8 @@ export function mount(root, api) {
       const n = roster.size, T = mode.teams;
       const w = 1000, x = (W - w) / 2, hh = SHOW_HELP ? 300 : 232, y = H - 40 - hh;
       panel(x, y, w, hh);
-      text('공중전 · 팀전', x + 28, y + 34, 30, ACCENT, 'left', 900);
-      const nextBoss = bossNext || (BOSS_EVERY && (roundNo + 1) % BOSS_EVERY === 0);
-      text(n ? `${nextBoss ? '⚠ 보스전 ' : '출격'}까지 ${Math.ceil(lobbyLeft)}초  ·  조종사 ${n}명` : '조종사 대기 중', x + w - 28, y + 34, 24, nextBoss ? '#ff6b6b' : '#e8f6f4', 'right');
+      text(WINTER ? '공중전 · 팀전 · 겨울' : '공중전 · 팀전', x + 28, y + 34, 30, WINTER ? WINTER_PALETTE.hud : ACCENT, 'left', 900);
+      lobbyCountdown(x + w - 28, y + 34, n);
       const bw = (w - 56 - (T.length - 1) * 14) / T.length;
       T.forEach((t, i) => {
         const bx = x + 28 + i * (bw + 14), by = y + 62;
@@ -983,14 +1171,30 @@ export function mount(root, api) {
       const n = roster.size;
       const w = 860, x = (W - w) / 2, hh = SHOW_HELP ? 234 : 110, y = H - 40 - hh;
       panel(x, y, w, hh);
-      text('공중전', x + 28, y + 34, 30, ACCENT, 'left', 900);
-      const nextBoss = bossNext || (BOSS_EVERY && (roundNo + 1) % BOSS_EVERY === 0);
-      text(n ? `${nextBoss ? '⚠ 보스전 ' : '출격'}까지 ${Math.ceil(lobbyLeft)}초  ·  조종사 ${n}명` : '조종사 대기 중', x + w - 28, y + 34, 24, nextBoss ? '#ff6b6b' : '#e8f6f4', 'right');
+      text(WINTER ? '공중전 · 겨울' : '공중전', x + 28, y + 34, 30, WINTER ? WINTER_PALETTE.hud : ACCENT, 'left', 900);
+      lobbyCountdown(x + w - 28, y + 34, n);
       text('채팅에  !출격  을 입력해서 참전하세요', x + 28, y + 78, 24, '#ffd34d', 'left', 800);
       if (SHOW_HELP) {
         cmdRow(x + 28, y + 124, [['!미사일', '미사일'], ['!플레어', '플레어'], ['!회피', '코브라 기동'], ['!특수', '특수무기']]);
         cmdRow(x + 28, y + 162, [['!귀환', '나가기'], ['!시작', '바로 시작'], ['!보스', '보스전 예약'], ['', '(방송인·매니저)']]);
         cmdRow(x + 28, y + 200, [['자동 조종', ''], ['!공격형', ''], ['!회피형', '구름·태양으로'], ['!호위형', '반격'], ['!기본형', '']]);
+      }
+    } else if (phase === 'fight' && santaRound) {
+      const allies = jets.filter((j) => !j.bandit), alive = allies.filter((j) => j.alive).length, foes = jets.filter((j) => j.bandit && j.alive).length;
+      const left = Math.max(0, SANTA_LIMIT - roundT), w = 1000, x = W / 2 - w / 2;
+      panel(x, 24, w, 96);
+      text('🎄 산타 1호기', x + 24, 46, 24, WINTER_PALETTE.gold, 'left', 900);
+      text(`호위기 ${alive} / ${allies.length}   적기 ${foes}   ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`, x + w - 24, 46, 22, left < 10 ? '#ff5f5f' : '#e8f6f4', 'right', 800);
+      g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x + 24, 64, w - 48, 14);
+      const sf = clamp(santa.hp / santa.max, 0, 1);
+      g.fillStyle = sf > 0.5 ? '#5be37d' : sf > 0.25 ? '#ffc93c' : '#ff5f5f'; g.fillRect(x + 24, 64, (w - 48) * sf, 14);
+      g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x + 24, 86, w - 48, 10);
+      g.fillStyle = WINTER_PALETTE.hud; g.fillRect(x + 24, 86, (w - 48) * clamp(roundT / SANTA_LIMIT, 0, 1), 10);
+      text(`배달 ${Math.round(clamp(roundT / SANTA_LIMIT, 0, 1) * 100)}%`, x + w / 2, 106, 16, WINTER_PALETTE.hud, 'center', 800);
+      if (SHOW_HELP) {
+        const cw = 980;
+        panel(W / 2 - cw / 2, 132, cw, 48);
+        cmdRow(W / 2 - cw / 2 + 24, 156, [['!미사일', '미사일 7초'], ['!플레어', '플레어'], ['!회피', '코브라'], ['!특수', `특수무기 ${SP_CD}초`], ['!호위형', '산타 지키기']], 20);
       }
     } else if (phase === 'fight' && boss) {
       const alive = jets.filter((j) => j.alive).length;
@@ -1029,6 +1233,13 @@ export function mount(root, api) {
         panel(W / 2 - cw / 2, 96, cw, 48);
         cmdRow(W / 2 - cw / 2 + 24, 120, [['!미사일', '미사일 7초'], ['!플레어', '플레어'], ['!회피', '코브라'], ['!특수', `특수무기 ${SP_CD}초`]], 20);
       }
+    } else if (phase === 'result' && santaRound) {
+      g.globalAlpha = clamp(phaseT * 2, 0, 1);
+      panel(W / 2 - 440, H / 2 - 120, 880, 220);
+      text(santaWon ? 'OPERATION RED NOSE COMPLETE' : 'MISSION FAILED', W / 2, H / 2 - 60, 34, santaWon ? WINTER_PALETTE.gold : WINTER_PALETTE.crimson, 'center', 900);
+      text(santaWon ? '산타 1호기 배달 성공!' : santaWhy === 'santa-down' ? '산타 1호기 추락' : '호위기 전멸', W / 2, H / 2 + 4, 52, '#e8f6f4', 'center', 900);
+      if (winner) text(`크리스마스 에이스  ${winner.nick}  ·  격추 ${winner.kills}`, W / 2, H / 2 + 66, 26, winner.human ? jetColor(winner, 72) : '#e8f6f4', 'center');
+      g.globalAlpha = 1;
     } else if (phase === 'result' && boss) {
       g.globalAlpha = clamp(phaseT * 2, 0, 1);
       panel(W / 2 - 440, H / 2 - 120, 880, 220);
@@ -1114,8 +1325,11 @@ export function mount(root, api) {
     }, 1500);
   }
 
+  // demo only: lets the headless checks run the real update loop faster than real time
+  if (DEMO) window.__dogfight = { step: (dt, n = 1) => { for (let i = 0; i < n; i++) update(dt); }, onCmd, state: () => ({ phase, roundT, kind: santaRound ? 'santa' : boss ? 'boss' : teamRound ? 'team' : 'solo', santaWon, santaWhy, santaHp: santa ? santa.hp : null, jets: jets.length, bandits: jets.filter((j) => j.bandit && j.alive).length, allies: jets.filter((j) => !j.bandit && j.alive).length, flakes: flakes.length, nextSpecial, winter: isWinterNow(), counts: { parts: parts.length, bullets: bullets.length, missiles: missiles.length, floats: floats.length } }) };
+
   return {
     resize: () => st.resize(),
-    unmount: () => { kit.unmount(); cv.width = 0; cv.height = 0; },
+    unmount: () => { kit.unmount(); snowSprite = null; flakes = []; santa = null; santaRound = false; if (DEMO) delete window.__dogfight; cv.width = 0; cv.height = 0; },
   };
 }
