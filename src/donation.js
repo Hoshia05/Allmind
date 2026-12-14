@@ -8,6 +8,7 @@
 //    pressed for you.
 import { EventEmitter } from 'node:events';
 import { loadState, saveState } from './config.js';
+import { parseFrame } from './jsonframe.js';
 
 // Picture quality for the 영도 mirror, switchable from the dashboard.
 // JPEG quality is 0–100; PNG is lossless but much bigger and slower for OBS.
@@ -237,7 +238,7 @@ export class Interact extends EventEmitter {
         this.emit('change');
         resolve();
       });
-      ws.addEventListener('message', (ev) => this._onMessage(JSON.parse(ev.data)));
+      ws.addEventListener('message', (ev) => { const msg = parseFrame(ev.data); if (msg) this._onMessage(msg); });
       let ended = false;
       const end = () => {
         if (ended) return;
@@ -267,8 +268,8 @@ export class Interact extends EventEmitter {
       msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
       return;
     }
-    if (msg.method === 'Target.attachedToTarget') this.sessions.set(msg.params.sessionId, msg.params.targetInfo?.targetId);
-    if (msg.method === 'Target.detachedFromTarget') this.sessions.delete(msg.params.sessionId);
+    if (msg.method === 'Target.attachedToTarget' && msg.params?.sessionId) this.sessions.set(msg.params.sessionId, msg.params.targetInfo?.targetId);
+    if (msg.method === 'Target.detachedFromTarget' && msg.params?.sessionId) this.sessions.delete(msg.params.sessionId);
   }
 
   send(method, params = {}, sessionId) {

@@ -727,7 +727,7 @@ async function main() {
     }
     let debugOn = false;
     try {
-      debugOn = (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(800) })).ok;
+      debugOn = (await fetch(`http://127.0.0.1:${config.interact?.debugPort || 9222}/json/version`, { signal: AbortSignal.timeout(800) })).ok;
     } catch {}
     return { exe, running, debugOn };
   }
@@ -736,7 +736,7 @@ async function main() {
   // null = don't know yet. Checked when OBS connects and, while false, by the 10-s re-check.
   async function checkObsDebug() {
     let on = false;
-    try { on = (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(800) })).ok; } catch {}
+    try { on = (await fetch(`http://127.0.0.1:${config.interact?.debugPort || 9222}/json/version`, { signal: AbortSignal.timeout(800) })).ok; } catch {}
     if (on !== obsDebug) { obsDebug = on; if (!on && obs.connected) console.log('[obs] OBS was started without Allmind\'s options: no 클릭 전달 / 리모컨'); stateChanged(); }
   }
   obs.on('connected', () => setTimeout(checkObsDebug, 4000));

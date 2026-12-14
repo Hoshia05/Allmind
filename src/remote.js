@@ -6,6 +6,7 @@
 // DevTools link it uses for the 영도. The labels we show are read live from
 // the 리모컨 itself, so they always match its real state.
 import { EventEmitter } from 'node:events';
+import { parseFrame } from './jsonframe.js';
 
 // Button text patterns (Korean UI). Kept loose on purpose; see `buttons` in
 // status() for what was actually found if Chzzk renames them.
@@ -163,8 +164,8 @@ export class ChzzkRemote extends EventEmitter {
         resolve();
       });
       ws.addEventListener('message', (ev) => {
-        const msg = JSON.parse(ev.data);
-        const p = msg.id && this.pending.get(msg.id);
+        const msg = parseFrame(ev.data);
+        const p = msg?.id && this.pending.get(msg.id);
         if (!p) return;
         this.pending.delete(msg.id);
         msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);

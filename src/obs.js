@@ -2,6 +2,7 @@
 // uses the WebSocket client built into Node 22.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
+import { parseFrame } from './jsonframe.js';
 
 const OP = { Hello: 0, Identify: 1, Identified: 2, Event: 5, Request: 6, RequestResponse: 7 };
 // All normal event categories + InputVolumeMeters (high-volume, opt-in).
@@ -34,6 +35,7 @@ export class OBSClient extends EventEmitter {
 
   stop() {
     this.stopped = true;
+    clearTimeout(this.retryTimer);
     this.ws?.close();
   }
 
@@ -70,14 +72,15 @@ export class OBSClient extends EventEmitter {
       this.emit('status');
       this._retry();
     };
-    ws.addEventListener('message', (ev) => this._onMessage(JSON.parse(ev.data)));
+    ws.addEventListener('message', (ev) => { const msg = parseFrame(ev.data); if (msg) this._onMessage(msg); });
     ws.addEventListener('error', () => end());
     ws.addEventListener('close', (ev) => end(ev.code));
   }
 
   _retry() {
     if (this.stopped) return;
-    setTimeout(() => this._connect(), this.retryMs);
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this._connect(), this.retryMs);
     this.retryMs = Math.min(this.retryMs * 2, 5000);
   }
 
@@ -91,7 +94,7 @@ export class OBSClient extends EventEmitter {
     this.ws.send(JSON.stringify({ op, d }));
   }
 
-  _onMessage({ op, d }) {
+  _onMessage({ op, d = {} }) {
     switch (op) {
       case OP.Hello: {
         const identify = { rpcVersion: 1, eventSubscriptions: EVENT_SUBSCRIPTIONS };
@@ -118,6 +121,7 @@ export class OBSClient extends EventEmitter {
         });
         break;
       case OP.Event:
+        if (!d.eventType) break;
         // another scene collection = other sources: let every module look again
         if (d.eventType === 'SceneCollectionChanged' && this.connected) setTimeout(() => this.connected && this.emit('connected'), 500);
         this.emit('event', d.eventType, d.eventData || {});

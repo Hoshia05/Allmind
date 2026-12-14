@@ -1,5 +1,7 @@
 #!/bin/sh
-# Test media for the mock setup, in .dev/ (git-ignored). Needs ffmpeg.
+# Test media for the mock setup, in .dev/ (git-ignored; ALLMIND_DEV_DIR picks another folder). Needs ffmpeg.
+# Ports (defaults match a real setup): ALLMIND_DEV_PORT 8080, MOCK_OBS_PORT 4455, MOCK_CDP_PORT 9222, MOCK_CHZZK_PORT 9333.
+# FIXTURES_CONFIG_ONLY=1 writes only config.json (no media, no ffmpeg).
 #   .dev/frames/  v00..v29.jpg + idle.jpg   (mock 영도/program pictures, MOCK_FRAMES)
 #   .dev/music/   a few songs in subfolders, one with cover art
 #   .dev/sounds/  short soundboard clips
@@ -7,9 +9,11 @@
 set -e
 cd "$(dirname "$0")/../.."
 # Node needs a native path (Git Bash on Windows: C:/… from pwd -W, not /c/…)
-HERE=$(pwd -W 2>/dev/null || pwd)
-D=.dev; mkdir -p $D/frames $D/music/Lofi $D/music/Game $D/sounds $D/data
+D=${ALLMIND_DEV_DIR:-.dev}; mkdir -p $D/frames $D/music/Lofi $D/music/Game $D/sounds $D/data
+DEV_ABS=$(cd "$D" && { pwd -W 2>/dev/null || pwd; })
+WEB=${ALLMIND_DEV_PORT:-8080}; OBSP=${MOCK_OBS_PORT:-4455}; CDP=${MOCK_CDP_PORT:-9222}; CHZZK=${MOCK_CHZZK_PORT:-9333}
 f() { ffmpeg -v error -y "$@"; }
+[ -n "$FIXTURES_CONFIG_ONLY" ] || {
 [ -f $D/frames/idle.jpg ] || {
   f -f lavfi -i testsrc2=s=1280x720:r=30:d=1 -q:v 4 -start_number 0 $D/frames/v%02d.jpg
   f -f lavfi -i color=0x111111:s=1280x720:d=1 -frames:v 1 $D/frames/idle.jpg
@@ -23,20 +27,22 @@ f() { ffmpeg -v error -y "$@"; }
 [ -f "$D/sounds/박수.mp3" ] || for n in 박수 웃음소리 빵빠레 띠용 드럼롤 "실패 효과음"; do
   f -f lavfi -i "sine=f=$((400 + ${#n} * 60)):d=1.2" -c:a libmp3lame "$D/sounds/$n.mp3"
 done
+}
 [ -f $D/config.json ] || cat > $D/config.json <<JSON
 {
-  "obs": { "password": "hunter2", "url": "ws://127.0.0.1:4455", "path": "" },
-  "bgm": { "folder": "$HERE/$D/music" },
-  "soundboard": { "folder": "$HERE/$D/sounds" },
-  "chzzk": { "apiBase": "http://127.0.0.1:9333", "gameApiBase": "http://127.0.0.1:9333", "chatServer": "ws://127.0.0.1:9333/chat", "pollSeconds": 5, "channelId": "0123456789abcdef0123456789abcdef" },
+  "obs": { "password": "hunter2", "url": "ws://127.0.0.1:$OBSP", "path": "" },
+  "bgm": { "folder": "$DEV_ABS/music" },
+  "soundboard": { "folder": "$DEV_ABS/sounds" },
+  "chzzk": { "apiBase": "http://127.0.0.1:$CHZZK", "gameApiBase": "http://127.0.0.1:$CHZZK", "chatServer": "ws://127.0.0.1:$CHZZK/chat", "pollSeconds": 5, "channelId": "0123456789abcdef0123456789abcdef" },
   "app": { "startObs": false, "openWindowOnStart": false },
-  "update": { "apiBase": "http://127.0.0.1:9333" },
-  "google": { "clientId": "mock-google-id", "clientSecret": "mock-google-secret", "authUrl": "http://127.0.0.1:9333/g/auth", "tokenUrl": "http://127.0.0.1:9333/g/token", "revokeUrl": "http://127.0.0.1:9333/g/revoke", "apiBase": "http://127.0.0.1:9333/g", "uploadBase": "http://127.0.0.1:9333/g/upload" },
-  "chzzkOpen": { "clientId": "mock-chzzk-id", "clientSecret": "mock-chzzk-secret", "authUrl": "http://127.0.0.1:9333/c/account-interlock", "apiBase": "http://127.0.0.1:9333/c" },
+  "update": { "apiBase": "http://127.0.0.1:$CHZZK" },
+  "google": { "clientId": "mock-google-id", "clientSecret": "mock-google-secret", "authUrl": "http://127.0.0.1:$CHZZK/g/auth", "tokenUrl": "http://127.0.0.1:$CHZZK/g/token", "revokeUrl": "http://127.0.0.1:$CHZZK/g/revoke", "apiBase": "http://127.0.0.1:$CHZZK/g", "uploadBase": "http://127.0.0.1:$CHZZK/g/upload" },
+  "chzzkOpen": { "clientId": "mock-chzzk-id", "clientSecret": "mock-chzzk-secret", "authUrl": "http://127.0.0.1:$CHZZK/c/account-interlock", "apiBase": "http://127.0.0.1:$CHZZK/c" },
   "sources": { "donation": "영도", "bgm": "BGM Player", "alert": "도네 알림" },
-  "xylem": { "packUrl": "http://127.0.0.1:9333/xylem-pack/" },
-  "vts": { "enabled": true, "host": "127.0.0.1:8001" },
-  "server": { "port": 8080 }
+  "xylem": { "packUrl": "http://127.0.0.1:$CHZZK/xylem-pack/" },
+  "vts": { "enabled": true, "host": "127.0.0.1:${MOCK_VTS_PORT:-8001}" },
+  "interact": { "debugPort": $CDP },
+  "server": { "port": $WEB }
 }
 JSON
 echo "fixtures ready in $D/"
