@@ -133,3 +133,14 @@ export function publicChat(m) {
   if (m.kind === 'subscription') out.months = Number.isFinite(Number(m.months)) && m.months !== null ? Number(m.months) : null;
   return ['chat', out];
 }
+
+// Normalizes the assistant-allowed OBS scene list identically for config saving, GET /api/v1/info, and POST /api/v1/scene.
+// Always returns a fresh array copy so callers cannot mutate config.
+export function normalizeAllowedScenes(list) {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(
+    list
+      .map((x) => (typeof x === 'string' ? x.trim().slice(0, 200) : ''))
+      .filter(Boolean),
+  )].slice(0, 100);
+}

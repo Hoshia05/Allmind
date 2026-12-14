@@ -45,7 +45,7 @@ import { stampTitles, trayPlan, settingsPlace } from './module-ui.js';
 import { MODES, classify, allowed, modeOf, hostFor, proxyHeader, parseDnsName } from './netmode.js';
 import { API_LEVEL, discover, createRegistry } from './modules.js';
 import { createPublicPage } from './public-page.js';
-import { ApiV1, publicChat } from './api.js';
+import { ApiV1, normalizeAllowedScenes, publicChat } from './api.js';
 import MODULE_LIST from './modules-list.js'; // null from source (discover modules/*/ at start); a static list in the exe
 
 const VERSION = '0.60.1';
@@ -1170,7 +1170,7 @@ async function main() {
     },
     'POST /api/launcher/api-token': (b) => ({ token: b.renew || !api.hasToken ? api.renew() : null, ...apiCard() }),
     'POST /api/launcher/api-scenes': (b) => {
-      const allowedScenes = [...new Set((Array.isArray(b.scenes) ? b.scenes : []).map((x) => String(x).slice(0, 200)).filter(Boolean))].slice(0, 100);
+      const allowedScenes = normalizeAllowedScenes(b.scenes);
       saveConfig({ api: { allowedScenes } });
       config.api = { ...(config.api || {}), allowedScenes };
       return apiCard();
@@ -1385,7 +1385,14 @@ async function main() {
   }
   // GET /api/v1/info — feature detection for the assistant and other local clients (docs/contracts/)
   const V1_CAPABILITIES = ['events', 'scene', 'mark', 'bgm', 'sound', 'todo', 'deck-signal'];
-  const v1Info = () => ({ ok: true, version: VERSION, apiLevel: API_LEVEL, modules: moduleReg.info(), capabilities: V1_CAPABILITIES });
+  const v1Info = () => ({
+    ok: true,
+    version: VERSION,
+    apiLevel: API_LEVEL,
+    modules: moduleReg.info(),
+    capabilities: V1_CAPABILITIES,
+    allowedScenes: normalizeAllowedScenes(config.api?.allowedScenes),
+  });
 
   // ---------- /api/v1 commands (docs/contracts/commands.md) ----------
   // Exactly these five, each wrapping what the dashboard already does. Account-level/destructive actions are never here
@@ -1396,10 +1403,10 @@ async function main() {
   const needObs = () => { if (!obs.connected) v1fail(502, 'obs-unavailable', 'OBS에 연결되어 있지 않아요'); };
   const v1Commands = {
     'POST /api/v1/scene': async (b) => {
-      const name = String(b.name || '');
+      const name = typeof b.name === 'string' ? b.name.trim() : '';
       if (!name) v1fail(400, 'bad-request', 'name(장면 이름)이 없어요');
       // a wrong scene can show a desktop or a private source: only what the owner ticked in the settings window
-      if (!(config.api?.allowedScenes || []).includes(name)) v1fail(403, 'not-allowed', '설정 창에서 어시스턴트에게 허용한 장면이 아니에요');
+      if (!normalizeAllowedScenes(config.api?.allowedScenes).includes(name)) v1fail(403, 'not-allowed', '설정 창에서 어시스턴트에게 허용한 장면이 아니에요');
       needObs();
       if (!studio.scenes.includes(name)) v1fail(400, 'bad-request', `"${name}" 장면이 OBS에 없어요`);
       await studio.setScene(name);
@@ -1458,7 +1465,7 @@ async function main() {
   };
   const lanOn = () => MODE !== 'off';
   // the settings window's API 토큰 card; `dashboards` lets a test prove /api/v1/events doesn't count as one
-  const apiCard = () => ({ ...api.status(), dashboards: clients.size, allowedScenes: config.api?.allowedScenes || [], scenes: studio.scenes || [], lanAccess: lanOn() });
+  const apiCard = () => ({ ...api.status(), dashboards: clients.size, allowedScenes: normalizeAllowedScenes(config.api?.allowedScenes), scenes: studio.scenes || [], lanAccess: lanOn() });
 
   // Every /api/v1 request: lanAccess → token → info / events / command / module command. JSON answers with a stable `code`
   // on failure; one log line per call (`[api] <caller> <METHOD route> → <status>`), never request bodies.

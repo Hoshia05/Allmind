@@ -9,11 +9,15 @@ All commands are `POST` with a JSON body (`Content-Type: application/json`), ans
 ```json
 { "ok": true, "version": "0.47.1", "apiLevel": 1,
   "modules": [ { "id": "xylem", "name": "Xylem", "version": "1.0.0", "commands": ["POST /api/v1/m/xylem/text"] } ],
-  "capabilities": [] }
+  "capabilities": [],
+  "allowedScenes": ["Main", "BRB"] }
 ```
 - `modules`: loaded optional modules; empty when Allmind runs alone. `commands`: the module's own `/api/v1/m/<id>/…` routes.
 - `capabilities` (M5): names of what this Allmind offers, so a client can check before using it:
   `events`, `scene`, `mark`, `bgm`, `sound`, `todo`, `deck-signal`. All seven are present since M5.
+- `allowedScenes` (additive): array of OBS scene names the owner ticked as **assistant-allowed** in the settings window,
+  normalized identically to `POST /api/v1/scene` (trimmed, non-empty, deduplicated strings). Returns `[]` when unset or empty;
+  never includes un-allowed OBS scenes or secrets.
 
 ## Platform commands (M5)
 
@@ -22,7 +26,7 @@ Body `{ "name": "BRB" }` (as `/api/scene`) → `{ "ok": true, "scene": "BRB" }`.
 - Only scenes the owner ticked as **assistant-allowed** in the settings window (a wrong scene can show a desktop or a private
   source). The list is empty by default, so until the owner fills it every call answers 403 `not-allowed`.
 - Unknown scene → 400 `bad-request`; OBS not connected → 502 `obs-unavailable`.
-- The allowed list is shown to clients nowhere else; `hello.state.scene` and `stream` events tell the current scene.
+- The allowed list is also exposed on `GET /api/v1/info` (`allowedScenes`); `hello.state.scene` and `stream` events tell the current scene.
 
 ### `POST /api/v1/mark`
 Body `{ "label": "디코 친구 개웃김" }` (optional, ≤ 200 characters) → `{ "ok": true, "t": 1234.5, "part": 1, "count": 3 }`.
