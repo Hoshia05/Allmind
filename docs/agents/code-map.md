@@ -128,7 +128,7 @@ Other `tools/mock-obs.js` switches: `MOCK_DONATION=<text>` (donation name of the
 `MOCK_VIDEO_FPS` / `MOCK_SCREENSHOT_MS` / `MOCK_NO_SCREENCAST=1` (cost and rate of the fake program screenshots), `MOCK_PROGRAM_JPG=<file>` (use that JPEG as the program picture),
 `MOCK_DROPS=1` (dropped frames + congestion in the stream stats), `MOCK_REAL_DURATION=1` (real media length for any file, not just `.opus`),
 `MOCK_NO_BGM=1` (no BGM input), `MOCK_BGM_INACTIVE=1` (BGM source reports not active), `MOCK_STICKY_END=1` (a loaded BGM stays ENDED), `MOCK_GROUP_OK=1` (the Music scene is not a group),
-`MOCK_NO_REMOTE=1` (no 리모컨 page for the dock), `MOCK_REMOTE_LOGIN=1` (the 리모컨 answers "login needed"), `MOCK_CHZZK_NOBLIND=1` (Chzzk answers INSUFFICIENT_SCOPE for blind actions),
+`MOCK_NO_REMOTE=1` (no 리모컨 page for the dock), `MOCK_DONATION_GET=object|404|weird` (shape of the 후원 on/off GET; default array), `MOCK_REMOTE_LOGIN=1` (the 리모컨 answers "login needed"), `MOCK_CHZZK_NOBLIND=1` (Chzzk answers INSUFFICIENT_SCOPE for blind actions),
 `MOCK_DRIVE_OLDSCOPE=1` (the Google token has only the old drive.file scope), `MOCK_DRIVE_FOLDER=<id>` (a Drive folder the owner "made in the browser", "방송 녹화").
 More mock switches: `MOCK_FRAMES=<dir>` (real JPEG frames `v00.jpg…` + `idle.jpg` for the program/영도 pictures; `up.sh` points it at `.dev/frames`), `MOCK_OBS_PASSWORD=<pw>` (obs-websocket password; `up.sh` uses `hunter2`),
 `MOCK_OBS_LOADING_MS=<ms>` (like OBS right after it starts: connections are accepted but requests fail for that long), `MOCK_REC_DIR=<dir>` (where the fake recordings go; `up.sh` uses `.dev/rec`),

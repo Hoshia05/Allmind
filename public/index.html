@@ -38,7 +38,16 @@
     <button class="btn ghost small-btn top-badge" id="checkBtn" title="방송 전 점검 — OBS·녹화·유튜브·로그인 등을 한 번에 확인">점검<b id="checkBadge" hidden></b></button>
     <button class="btn ghost small-btn top-badge" id="reportBtn" title="지난 방송들의 리포트">방송 기록<b id="reportDot" class="dot" hidden></b></button>
     <button class="btn ghost small-btn" id="prepBtn" title="방송 제목·카테고리·태그를 치지직, 유튜브 아카이브, 녹화 파일 이름에 한 번에 적용">방송 준비</button>
-    <button class="btn ghost small-btn" id="remoteBtn" title="치지직 리모컨을 옆 창으로 열기">리모컨</button>
+    <span class="don-pop-wrap" id="donPopWrap">
+      <button class="btn ghost small-btn" id="remoteBtn" title="채팅 후원 · 영상 후원 · 알림 정지" aria-haspopup="true" aria-expanded="false">후원</button>
+      <div class="don-pop" id="donPop" hidden>
+        <div class="don-row" id="donChatRow"><b class="don-name" id="donChatName">채팅 후원</b><label class="switch"><input type="checkbox" id="donChat" aria-labelledby="donChatName"><span></span></label><i class="don-state" id="donChatState"></i><span class="don-pair" hidden><button class="btn small-btn" data-don="CHAT" data-on="1">켜기</button><button class="btn small-btn" data-don="CHAT" data-on="0">끄기</button></span></div>
+        <div class="don-row" id="donVideoRow"><b class="don-name" id="donVideoName">영상 후원</b><label class="switch"><input type="checkbox" id="donVideo" aria-labelledby="donVideoName"><span></span></label><i class="don-state" id="donVideoState"></i><span class="don-pair" hidden><button class="btn small-btn" data-don="VIDEO" data-on="1">켜기</button><button class="btn small-btn" data-don="VIDEO" data-on="0">끄기</button></span></div>
+        <button class="btn rc" id="donPopPause">알림 정지</button>
+        <div class="don-note" id="donNote" hidden></div>
+        <button class="btn ghost small-btn" id="donPopOpen" title="치지직 리모컨을 옆 창으로 열기">치지직 리모컨 창 열기 ↗</button>
+      </div>
+    </span>
     <button class="btn ghost small-btn" id="chatToggle" title="Show / hide the chat column">채팅 숨기기</button>
     <button class="btn ghost icon small-btn" id="devBtn" title="이 기기 설정">⚙</button>
   </div>
@@ -65,6 +74,10 @@
         <button class="btn rc" id="homeRcSkip">넘기기</button>
         <button class="btn accent" id="homeSkipAd">광고 스킵</button>
         <button class="btn rc" id="homeRcPause">알림 정지</button>
+      </div>
+      <div class="home-row home-don">
+        <div class="don-item" id="homeDonChatRow"><b class="don-name" id="homeDonChatName">채팅 후원</b><label class="switch"><input type="checkbox" id="homeDonChat" aria-labelledby="homeDonChatName"><span></span></label><i class="don-state" id="homeDonChatState" hidden>확인 안 됨</i><span class="don-pair" hidden><button class="btn small-btn" data-don="CHAT" data-on="1">켜기</button><button class="btn small-btn" data-don="CHAT" data-on="0">끄기</button></span></div>
+        <div class="don-item" id="homeDonVideoRow"><b class="don-name" id="homeDonVideoName">영상 후원</b><label class="switch"><input type="checkbox" id="homeDonVideo" aria-labelledby="homeDonVideoName"><span></span></label><i class="don-state" id="homeDonVideoState" hidden>확인 안 됨</i><span class="don-pair" hidden><button class="btn small-btn" data-don="VIDEO" data-on="1">켜기</button><button class="btn small-btn" data-don="VIDEO" data-on="0">끄기</button></span></div>
       </div>
       <div class="home-obs-slot" id="homeObsSlot"></div>
       <div class="home-card home-todo" id="homeTodo">

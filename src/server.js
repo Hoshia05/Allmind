@@ -47,7 +47,7 @@ import { createPublicPage } from './public-page.js';
 import { ApiV1, publicChat } from './api.js';
 import MODULE_LIST from './modules-list.js'; // null from source (discover modules/*/ at start); a static list in the exe
 
-const VERSION = '0.59.5';
+const VERSION = '0.60.0';
 // Flags only (in the exe, argv[1] can be the exe path itself).
 const args = new Set(process.argv.slice(1).filter((a) => a.startsWith('--')));
 const config = loadConfig();
@@ -241,6 +241,7 @@ async function main() {
   const interact = new Interact(config);
   const alertViewer = new DonationViewer(obs, config, 'alert');
   const remote = new ChzzkRemote(config);
+  remote.fallbackChannelId = () => chzzk.channelId || config.chzzk?.channelId || null;
   // The program preview is a full-scene capture that changes every frame (game
   // footage), so it gets its own light, fixed settings instead of the 영도 quality.
   const program = new ProgramViewer(obs);
@@ -867,6 +868,8 @@ async function main() {
     'POST /api/remote/skip': () => remote.skip(),
     'POST /api/remote/pause': () => remote.togglePause(),
     'POST /api/remote/stop': () => remote.stopVideo(),
+    'POST /api/remote/donation-active': (b) => remote.setDonationActive(b.type, b.active),
+    'POST /api/remote/donations': async () => ({ donations: await remote.refreshDonations() }),
     'POST /api/scene': (b) => studio.setScene(String(b.name || '')),
     'POST /api/mark/label': (b) => markers.setLabel(Number(b.index), b.label),
     'POST /api/sb/play': (b) => soundboard.play(String(b.id || '')),

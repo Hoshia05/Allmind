@@ -597,7 +597,87 @@ function renderRemote() {
   $('homeRcPause').classList.toggle('off', !ok);
   $('homeRcPause').classList.toggle('paused', $('rcPause').classList.contains('paused'));
   $('homeRcPause').title = $('rcPause').title;
+  renderDonations(ok, why);
 }
+
+// 채팅 후원 / 영상 후원 ON/OFF (the 리모컨 dock's Chzzk login does the PUT). null = Chzzk's state is not known yet.
+const DON_KINDS = [
+  { type: 'CHAT', key: 'chat', name: '채팅 후원', short: '채팅', sw: ['donChat', 'homeDonChat'], row: ['donChatRow', 'homeDonChatRow'], state: ['donChatState', 'homeDonChatState'] },
+  { type: 'VIDEO', key: 'video', name: '영상 후원', short: '영도', sw: ['donVideo', 'homeDonVideo'], row: ['donVideoRow', 'homeDonVideoRow'], state: ['donVideoState', 'homeDonVideoState'] },
+];
+function renderDonations(ok, why) {
+  const r = S.remote;
+  const d = r.donations || { chat: null, video: null, error: null };
+  const paused = /재개|시작|켜기/.test(r.pauseLabel || '');
+  const off = DON_KINDS.filter((k) => d[k.key] === false);
+  for (const k of DON_KINDS) {
+    const unknown = d[k.key] === null || d[k.key] === undefined;
+    for (let i = 0; i < 2; i++) {
+      const row = $(k.row[i]);
+      const input = $(k.sw[i]);
+      // unknown is never drawn as ON: 켜기 / 끄기 send the wanted state on the very first tap
+      input.checked = d[k.key] === true;
+      input.closest('label').hidden = unknown; // the name next to it stays
+      row.querySelector('.don-pair').hidden = !unknown;
+      input.disabled = donPending[k.type];
+      for (const b of row.querySelectorAll('button[data-don]')) b.disabled = donPending[k.type];
+      row.classList.toggle('off', !ok);
+      row.title = why || (unknown ? '상태 확인 안 됨 — 켜기 또는 끄기를 눌러 주세요' : '');
+    }
+    $(k.state[0]).textContent = unknown ? '확인 안 됨' : d[k.key] ? 'ON' : 'OFF';
+    $(k.state[1]).hidden = !unknown; // the phone card only says it while the state is unknown
+  }
+  // the top-bar button stays quiet while everything is on, and says what is off so it is not forgotten
+  const badge = off.length === 2 ? 'OFF' : off.length === 1 ? `${off[0].short} OFF` : paused ? '정지중' : '';
+  $('remoteBtn').textContent = badge ? `후원 · ${badge}` : '후원';
+  $('remoteBtn').classList.toggle('don-warn', !!badge);
+  $('donPopPause').textContent = $('rcPause').textContent;
+  $('donPopPause').classList.toggle('paused', paused);
+  $('donPopPause').classList.toggle('off', !ok);
+  const note = why || d.error || '';
+  $('donNote').hidden = !note;
+  $('donNote').textContent = note;
+}
+const donPending = { CHAT: false, VIDEO: false }; // a PUT for this type is on its way: its controls (popover and 홈 tab) are locked
+async function setDonation(kind, active) {
+  if (donPending[kind.type]) return;
+  buzz();
+  const r = S.remote;
+  if (!r.connected) return toast(`${r.error || '치지직 리모컨에 연결되지 않음'} — 방송 PC의 Allmind 창에서 설정 방법을 확인하세요`, true);
+  if (r.needsLogin) return toast('OBS의 치지직 리모컨 독에서 네이버에 로그인해 주세요', true);
+  donPending[kind.type] = true;
+  renderRemote();
+  try {
+    const res = await api('remote/donation-active', { type: kind.type, active });
+    if (res.ok) toast(`${kind.name}을 ${active ? '켰어요' : '껐어요'}`);
+  } finally {
+    donPending[kind.type] = false;
+    renderRemote(); // the switch shows what Chzzk really has
+  }
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest?.('button[data-don]');
+  if (b) setDonation(DON_KINDS.find((k) => k.type === b.dataset.don), b.dataset.on === '1');
+});
+for (const k of DON_KINDS) {
+  for (const id of k.sw) {
+    $(id).addEventListener('click', (ev) => {
+      ev.preventDefault(); // the switch only moves once the server's state comes back
+      setDonation(k, S.remote.donations?.[k.key] === false);
+    });
+  }
+}
+function setDonPop(open) {
+  $('donPop').hidden = !open;
+  $('remoteBtn').setAttribute('aria-expanded', String(open));
+  const d = S.remote.donations;
+  if (open && S.remote.connected && (d?.chat == null || d?.video == null)) api('remote/donations');
+}
+$('remoteBtn').addEventListener('click', () => setDonPop($('donPop').hidden));
+$('donPopPause').addEventListener('click', () => $('rcPause').click());
+$('donPopOpen').addEventListener('click', () => { setDonPop(false); openRemoteWindow(); });
+document.addEventListener('click', (ev) => { if (!$('donPop').hidden && !$('donPopWrap').contains(ev.target)) setDonPop(false); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('donPop').hidden) { setDonPop(false); $('remoteBtn').focus(); } });
 async function remotePress(path) {
   buzz();
   const r = S.remote;
@@ -1299,7 +1379,6 @@ function renderChatState() {
   const { channelId, chat } = S.chzzk;
   $('channelForm').hidden = !!channelId;
   if (!channelId && chatTab === 'donations') $('donList').innerHTML = '<li class="don-empty">치지직 채널을 연결하면 후원이 여기에 모여요</li>';
-  $('remoteBtn').disabled = !channelId;
   const dot = $('chatDot');
   dot.className = 'state-dot ' + (chat.state === 'connected' ? 'ok' : chat.state === 'error' ? 'bad' : channelId ? 'warn' : '');
   const yc = S.ytChat;
@@ -1352,7 +1431,6 @@ function openRemoteWindow() {
   remoteWin = window.open(url, 'chzzkRemote', `popup=yes,width=${w},height=${h},left=${left},top=${top}`);
   if (!remoteWin) toast('팝업이 막혔어요 — 주소창 오른쪽에서 팝업을 허용해 주세요', true);
 }
-$('remoteBtn').addEventListener('click', openRemoteWindow);
 
 // ---------------- 후원 tab ----------------
 // Donations and subscriptions for this broadcast, newest on top.
