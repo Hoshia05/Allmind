@@ -5,6 +5,7 @@
 import { createKit } from './layer-kit.js';
 import { feltId, feltStyle } from './poker-felt.js';
 import { soundsFor, SOUND_GAP } from './poker-sound-events.js';
+import { qrSvg } from './poker-qr.js';
 
 const W = 960, H = 480;
 const CSS = `
@@ -183,7 +184,9 @@ const CSS = `
   .timer-ring span { position: relative; z-index: 1; font-family: var(--font-num); font-weight: 700; font-size: 14px; color: var(--gold-bright); font-variant-numeric: tabular-nums; }
 
   .vote-list { display: flex; flex-direction: column; gap: 9px; margin: 6px 0; }
+  .vote-list.dense { gap: 4px; margin: 3px 0; }
   .vote-row { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+  .vote-list.dense .vote-row { padding: 3px 7px; font-size: 13px; }
   .vote-row.leader { color: var(--gold-bright); background: rgba(232, 196, 106, 0.12); border: 1px solid rgba(232, 196, 106, 0.45); }
   .vote-cmd { width: 78px; flex-shrink: 0; white-space: nowrap; font-weight: 800; }
   .vote-track { flex: 1; height: 13px; border-radius: 999px; background: rgba(0, 0, 0, 0.48); border: 1px solid rgba(255, 255, 255, 0.12); overflow: hidden; padding: 1px; }
@@ -226,6 +229,26 @@ const CSS = `
   }
   .team-link-box strong { color: var(--gold); flex-shrink: 0; }
   .team-link-box span { font-family: 'Consolas', monospace; font-size: 12px; color: #e4ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .team-join-box {
+    display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 10px;
+    background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(232, 196, 106, 0.32);
+  }
+  .team-qr-wrap {
+    width: 124px; height: 124px; padding: 0; border-radius: 6px; border: 2px solid var(--gold);
+    background: #ffffff; flex-shrink: 0; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+  .team-qr-wrap svg { width: 100%; height: 100%; display: block; }
+  .team-join-info { width: 146px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .team-join-title { font-size: 13px; font-weight: 800; color: var(--gold-bright); }
+  .team-join-sub { font-size: 11.5px; color: var(--text-sub); }
+  .team-join-url { font-family: 'Consolas', monospace; font-size: 11px; color: #e4ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fairness-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 9px; border-radius: 8px; background: rgba(0, 0, 0, 0.34);
+    border: 1px solid rgba(232, 196, 106, 0.22); font-size: 11.5px; color: var(--text-sub);
+  }
+  .fairness-strip .f-label { font-weight: 700; color: var(--gold); }
+  .fairness-strip .f-hash { font-family: 'Consolas', monospace; font-size: 11.5px; color: var(--text-main); }
 `;
 
 const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
@@ -255,6 +278,8 @@ const DEMO = {
   holes: { team: null, stan: null },
   vote: { endsAt: 0, counts: { call: 12, raise: 7, fold: 3 }, total: 22, options: ['call', 'raise', 'fold'] },
   last: { label: '호시아: 레이즈 40' }, result: null, session: { over: false }, link: 'https://poker.example.com/aNRwgy8yfYhe',
+  showQr: true,
+  fairness: { v: 1, handNo: 3, commit: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0', short: 'a1b2c3d4e5f6', outcome: null, board: null, holes: null, reveal: null },
 };
 
 export function mount(root, api) {
@@ -300,14 +325,27 @@ export function mount(root, api) {
   }
   function consoleHtml() {
     const v = view;
-    const linkBox = v.link ? `<div class="team-link-box"><strong>팀 카드</strong><span>${esc(v.link.replace(/^https?:\/\//, ''))}</span></div>` : '';
+    const f = v.fairness;
+    const fairnessHtml = f
+      ? `<div class="fairness-strip"><span class="f-label">${f.reveal ? '✓ 해시 공개됨' : f.outcome === 'fold' ? '🔒 폴드 비공개' : '🔒 덱 해시'}</span><span class="f-hash">${esc(f.short)}</span></div>`
+      : '';
+    let linkBox = '';
+    if (v.link) {
+      const dispUrl = esc(v.link.replace(/^https?:\/\//, ''));
+      if (v.showQr) {
+        linkBox = `<div class="team-join-box"><div class="team-qr-wrap">${qrSvg(v.link)}</div>`
+          + `<div class="team-join-info"><div class="team-join-title">팀 카드 참가</div><div class="team-join-sub">폰 카메라로 스캔</div><div class="team-join-url">${dispUrl}</div></div></div>`;
+      } else {
+        linkBox = `<div class="team-link-box"><strong>팀 카드</strong><span>${dispUrl}</span></div>`;
+      }
+    }
     if (v.session?.over) {
       const msg = v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`;
       return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">GAME OVER</span><div class="showdown-title">${esc(msg)}</div></div>`
         + `<div class="hand-compare">`
         + `<div class="compare-row${v.session.winner === 'team' ? ' winner' : ''}"><span class="who">채팅 팀</span><span class="hand-rank num">${num(v.stacks?.team)}</span></div>`
         + `<div class="compare-row${v.session.winner === 'stan' ? ' winner' : ''}"><span class="who">호시아</span><span class="hand-rank num">${num(v.stacks?.stan)}</span></div>`
-        + `</div>${linkBox}</aside>`;
+        + `</div>${fairnessHtml}${linkBox}</aside>`;
     }
     if (v.result) {
       const r = v.result;
@@ -317,7 +355,7 @@ export function mount(root, api) {
       const row = (side) => `<div class="compare-row${r.winners?.includes(side) ? ' winner' : ''}"><span class="who">${NAME[side]}${fmtHole(side)}</span><span class="hand-rank">${esc(r.desc?.[side] || (r.winners?.includes(side) ? '승리' : '폴드'))}</span></div>`;
       return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">${r.reveal ? 'SHOWDOWN' : 'RESULT'}</span>`
         + `<div class="showdown-title">${esc(winTitle)}</div><div class="showdown-sub">${esc(sub)}</div></div>`
-        + `<div class="hand-compare">${row('team')}${row('stan')}</div>${linkBox}</aside>`;
+        + `<div class="hand-compare">${row('team')}${row('stan')}</div>${fairnessHtml}${linkBox}</aside>`;
     }
     const vt = v.vote;
     let headHtml;
@@ -331,7 +369,8 @@ export function mount(root, api) {
       const counts = Object.values(vt.counts || {});
       const top = Math.max(0, ...counts);
       const scale = Math.max(1, top);
-      bodyHtml = `<div class="vote-list">${(vt.options || []).map((o) => {
+      const denseCls = (vt.options || []).length >= 5 ? ' dense' : '';
+      bodyHtml = `<div class="vote-list${denseCls}">${(vt.options || []).map((o) => {
         const n = vt.counts?.[o] || 0;
         const leader = top > 0 && n === top ? ' leader' : '';
         return `<div class="vote-row${leader}"><span class="vote-cmd">!${esc(LABEL[o] || o)}</span>`
@@ -345,7 +384,7 @@ export function mount(root, api) {
       bodyHtml = '<div class="vote-list"></div>';
     }
     const lastHtml = `<div class="last-action-box"><span class="last-action-label">직전 액션</span><span class="last-action-text">${esc(v.last?.label || '대기 중')}</span></div>`;
-    return `<aside class="hud-console">${headHtml}${bodyHtml}${lastHtml}${linkBox}</aside>`;
+    return `<aside class="hud-console">${headHtml}${bodyHtml}${lastHtml}${fairnessHtml}${linkBox}</aside>`;
   }
 
   function render() {

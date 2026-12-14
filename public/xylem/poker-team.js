@@ -22,7 +22,96 @@
   let sending = false;
   let notice = '';        // short feedback under the buttons when a tap was not accepted (too many requests, busy, stale vote)
   let noticeTimer = null;
+  let fairnessOpen = false;
+  const verified = new Map(); // commit -> { ok, reason, dealt }
+  const copyMsg = new Map();  // commit -> feedback text
   const RETRY = '잠시 후 다시 눌러 주세요';
+
+  // Compact pure-JS SHA-256 + commit-reveal verifier (works over plain HTTP LAN too)
+  const UTF8 = new TextEncoder();
+  const CARD_RE = /^[2-9TJQKA][cdhs]$/;
+  const K256 = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const H256 = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  function sha256HexSync(str) {
+    const bytes = UTF8.encode(String(str ?? ''));
+    const bitLen = bytes.length * 8;
+    const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+    const buf = new Uint8Array(padLen);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(padLen - 4, bitLen >>> 0, false);
+    const H = new Uint32Array(H256);
+    const W = new Uint32Array(64);
+    for (let off = 0; off < padLen; off += 64) {
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+        const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ ((~e) & g);
+        const t1 = (h + S1 + ch + K256[i] + W[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0;
+      H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0;
+      H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    let hex = '';
+    for (let i = 0; i < 8; i++) hex += H[i].toString(16).padStart(8, '0');
+    return hex;
+  }
+  async function sha256Hex(str) {
+    const s = String(str ?? '');
+    if (globalThis.crypto?.subtle?.digest) {
+      try {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', UTF8.encode(s));
+        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      } catch {}
+    }
+    return sha256HexSync(s);
+  }
+  const fairnessPreimage = (handNo, salt, deck) => `allmind-poker-v1:${handNo}:${salt}:${deck}`;
+  async function verifyFairness({ handNo, commit, salt, deck, holes, board }) {
+    const computed = await sha256Hex(fairnessPreimage(handNo, salt ?? '', deck ?? ''));
+    const hashMatch = typeof commit === 'string' && /^[0-9a-f]{64}$/i.test(commit) && computed === commit.toLowerCase();
+    const cards = typeof deck === 'string' ? deck.trim().split(/\s+/).filter(Boolean) : [];
+    const seen = new Set(cards);
+    const deckValid = cards.length === 52 && seen.size === 52 && cards.every((c) => CARD_RE.test(c));
+    const dealt = deckValid ? { team: cards.slice(0, 2), stan: cards.slice(2, 4), board: cards.slice(4, 9) } : null;
+    let cardsMatch = deckValid;
+    if (cardsMatch && holes) {
+      if (Array.isArray(holes.team) && (holes.team[0] !== dealt.team[0] || holes.team[1] !== dealt.team[1])) cardsMatch = false;
+      if (Array.isArray(holes.stan) && (holes.stan[0] !== dealt.stan[0] || holes.stan[1] !== dealt.stan[1])) cardsMatch = false;
+    }
+    if (cardsMatch && Array.isArray(board)) {
+      for (let i = 0; i < board.length; i++) if (board[i] !== dealt.board[i]) { cardsMatch = false; break; }
+    }
+    const ok = hashMatch && deckValid && cardsMatch;
+    const reason = ok ? undefined : !hashMatch ? '해시가 일치하지 않아요' : !deckValid ? '덱이 올바른 52장이 아니에요' : '공개된 카드와 덱 순서가 달라요';
+    return { ok, dealt, reason };
+  }
+  const fmtCards = (cs) => (cs || []).map((c) => rankOf(c) + (SUIT[c[1]] || '')).join(' ');
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -82,6 +171,114 @@
     return plate;
   };
 
+  function buildFairnessCard(v, isEnded = false) {
+    const cur = v?.fairness || v?.fairnessLog?.[0];
+    if (!cur) return null;
+    const entries = v?.fairnessLog?.length ? v.fairnessLog : [cur];
+    const revealedEntries = entries.filter((e) => e.reveal);
+    const open = isEnded ? (fairnessOpen || revealedEntries.length > 0) : fairnessOpen;
+
+    const box = el('section', 'plate fairness-card');
+    const head = el('div', 'fairness-head');
+    const titleWrap = el('div', 'fairness-title-wrap');
+    titleWrap.append(el('strong', 'fairness-heading', '공정성 해시'), el('span', 'fairness-meta', `#${cur.handNo} · ${cur.short}`));
+
+    const curVerified = verified.get(cur.commit);
+    const pillText = curVerified
+      ? (curVerified.ok ? '검증 완료 ✓' : '검증 실패')
+      : cur.reveal
+        ? '검증 가능'
+        : cur.outcome === 'fold'
+          ? '폴드 비공개 (종료 시 공개)'
+          : '진행 중 (잠금)';
+    const pillCls = `fairness-pill${curVerified ? (curVerified.ok ? ' ok' : ' fail') : cur.reveal ? ' ready' : ''}`;
+    const ctrl = el('div', 'fairness-ctrl');
+    ctrl.append(el('span', pillCls, pillText));
+    const toggleBtn = el('button', 'fairness-btn', open ? '접기' : '자세히');
+    toggleBtn.type = 'button';
+    toggleBtn.addEventListener('click', () => {
+      fairnessOpen = !open;
+      if (isEnded) drawEnded(ended);
+      else draw();
+    });
+    ctrl.append(toggleBtn);
+    head.append(titleWrap, ctrl);
+    box.append(head);
+
+    if (open) {
+      const body = el('div', 'fairness-body');
+      if (revealedEntries.length >= 2) {
+        const allBtn = el('button', 'fairness-btn primary fairness-verify-all', '전체 검증');
+        allBtn.type = 'button';
+        allBtn.addEventListener('click', async () => {
+          for (const e of revealedEntries) {
+            verified.set(e.commit, await verifyFairness({ handNo: e.handNo, commit: e.commit, salt: e.reveal.salt, deck: e.reveal.deck, holes: e.holes, board: e.board }));
+          }
+          if (isEnded) drawEnded(ended);
+          else draw();
+        });
+        body.append(allBtn);
+      }
+
+      for (const e of entries) {
+        const item = el('div', 'fairness-item');
+        const row = el('div', 'fairness-row');
+        const ev = verified.get(e.commit);
+        const st = ev ? (ev.ok ? '검증 완료' : '검증 실패') : e.reveal ? '검증 가능' : e.outcome === 'fold' ? '폴드 비공개 (종료 시 공개)' : '진행 중 (잠금)';
+        row.append(el('strong', '', `#${e.handNo} · ${e.short}`), el('span', `fairness-pill${ev ? (ev.ok ? ' ok' : ' fail') : e.reveal ? ' ready' : ''}`, st));
+        item.append(row, el('code', 'fairness-code', e.commit));
+
+        if (e.reveal) {
+          const actions = el('div', 'fairness-actions');
+          const vBtn = el('button', 'fairness-btn primary', '해시 검증');
+          vBtn.type = 'button';
+          vBtn.addEventListener('click', async () => {
+            verified.set(e.commit, await verifyFairness({ handNo: e.handNo, commit: e.commit, salt: e.reveal.salt, deck: e.reveal.deck, holes: e.holes, board: e.board }));
+            if (isEnded) drawEnded(ended);
+            else draw();
+          });
+          const cBtn = el('button', 'fairness-btn', '원문 복사');
+          cBtn.type = 'button';
+          cBtn.addEventListener('click', async () => {
+            const pre = fairnessPreimage(e.handNo, e.reveal.salt, e.reveal.deck);
+            try {
+              await navigator.clipboard.writeText(pre);
+              copyMsg.set(e.commit, '검증 원문을 복사했어요');
+            } catch {
+              copyMsg.set(e.commit, '복사할 수 없어요 (직접 선택해 복사해 주세요)');
+            }
+            if (isEnded) drawEnded(ended);
+            else draw();
+          });
+          actions.append(vBtn, cBtn);
+          item.append(actions);
+
+          if (ev) {
+            if (ev.ok) {
+              const okLine = el('div', 'fairness-res ok', '✓ 일치 확인 — 52장 덱과 해시가 정확히 같아요');
+              item.append(okLine);
+              if (ev.dealt) {
+                item.append(el('div', 'fairness-dealt', `채팅 팀 ${fmtCards(ev.dealt.team)} · 호시아 ${fmtCards(ev.dealt.stan)} · 보드 ${fmtCards(ev.dealt.board)}`));
+              }
+            } else {
+              item.append(el('div', 'fairness-res fail', `✕ 불일치 (${ev.reason || '검증 실패'})`));
+            }
+          }
+          if (copyMsg.get(e.commit)) {
+            item.append(el('div', 'fairness-copy-msg', copyMsg.get(e.commit)));
+          }
+          const raw = el('details', 'fairness-raw');
+          raw.append(el('summary', '', '솔트 · 52장 덱 보기'));
+          raw.append(el('code', 'fairness-code', fairnessPreimage(e.handNo, e.reveal.salt, e.reveal.deck)));
+          item.append(raw);
+        }
+        body.append(item);
+      }
+      box.append(body);
+    }
+    return box;
+  }
+
   function drawEnded(reason) {
     app.replaceChildren();
     const shell = el('main', 'team-shell felt-bg');
@@ -112,6 +309,8 @@
       }
       cardBox.append(sum);
     }
+    const fCard = buildFairnessCard(view, true);
+    if (fCard) cardBox.append(fCard);
     center.append(cardBox);
     shell.append(center);
     app.append(shell);
@@ -274,6 +473,8 @@
       shell.append(el('div', 'plate status-banner', v.last.label));
     }
 
+    const fCard = buildFairnessCard(v, false);
+    if (fCard) shell.append(fCard);
     shell.append(placard());
     app.append(shell);
   }

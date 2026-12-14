@@ -2,6 +2,8 @@
 // Start/stop a session, Stan's own cards and action buttons, the rules (settings + named presets + soundboard picker) and
 // the public tunnel address. Stan's cards come only from the PIN-protected /api/poker/* routes; the OBS overlay and the team page never get them.
 import { FELTS, feltId, feltVars } from './poker-felt.js';
+import { qrSvg } from './poker-qr.js';
+import { verifyFairness, fairnessPreimage } from './poker-fairness.js';
 
 const ACT_PAUSE = 500; // ms after Stan's action in which another tap is ignored
 const SAMPLE = [['deal', 0], ['call', 600], ['raise', 1100], ['flip', 1700], ['tick', 2400], ['tickLast', 3400], ['showdown', 4000], ['winChat', 5200]];
@@ -141,6 +143,28 @@ const CSS = `
   .pk-vol input { flex: 1; min-width: 0; accent-color: var(--gold); }
   .pk-vol output { width: 42px; text-align: right; color: var(--text-main); font-family: var(--font-num); }
   .pk-result { font-weight: 800; margin-top: 8px; color: var(--gold-bright); font-size: 14px; }
+  .pk-qr-box {
+    display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px;
+    background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(232, 196, 106, 0.32);
+  }
+  .pk-qr-box[hidden] { display: none; }
+  .pk-qr-svg { width: 160px; height: 160px; border-radius: 6px; border: 2px solid var(--gold); background: #ffffff; overflow: hidden; flex-shrink: 0; }
+  .pk-qr-svg svg { width: 100%; height: 100%; display: block; }
+  .pk-fairness {
+    margin-top: 10px; padding: 9px 11px; border-radius: 10px;
+    background: rgba(0, 0, 0, 0.32); border: 1px solid rgba(232, 196, 106, 0.25);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .pk-fairness-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .pk-fairness-hash { font-family: 'Consolas', monospace; font-size: 12px; color: var(--gold-bright); word-break: break-all; }
+  .pk-fairness-list { display: flex; flex-direction: column; gap: 6px; }
+  .pk-fairness-item {
+    padding: 7px 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(232, 196, 106, 0.18); display: flex; flex-direction: column; gap: 5px; font-size: 12px;
+  }
+  .pk-fairness-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .pk-fairness-ok { color: #7ef2ad; font-weight: 700; }
+  .pk-fairness-fail { color: #ff9c9c; font-weight: 700; }
 `;
 
 export function mount(el, x) {
@@ -163,6 +187,12 @@ export function mount(el, x) {
           <div class="pk-in-row" id="pkLinkRow" hidden>
             <input class="pk-in mono" id="pkLink" type="text" readonly>
             <button class="pk-btn leather sm" id="pkCopy" style="flex-shrink:0">복사</button>
+            <button class="pk-btn leather sm" id="pkOverlayQr" style="flex-shrink:0">오버레이 QR 켜짐</button>
+            <button class="pk-btn leather sm" id="pkPanelQrBtn" style="flex-shrink:0">QR 보기</button>
+          </div>
+          <div class="pk-qr-box" id="pkPanelQrBox" hidden>
+            <div class="pk-qr-svg" id="pkPanelQrSvg"></div>
+            <p class="pk-help">시청자 폰으로 스캔하면 팀 카드 페이지가 열려요</p>
           </div>
           <p class="pk-help">채팅 팀 vs 나. 채팅은 팀 카드 페이지(링크)에서 자기 카드를 보고, 방송 채팅에 <b>!콜 !체크 !레이즈 !폴드</b>로 투표해요. 내 카드는 이 화면에만 나와요. 시작하면 아래 <b>지금 룰</b>로 해요 (프리셋은 아래에서 <b>불러오기</b>를 눌러야 적용돼요). 룰은 다음 판부터 바뀌고, 팀 카드 페이지 켜기·끄기만 바로 적용돼요.</p>
         </section>
@@ -210,6 +240,7 @@ export function mount(el, x) {
           <label class="pk-field">볼륨<span class="pk-vol"><input type="range" id="s_volume" min="0" max="100" step="5"><output id="pkVolume"></output></span></label>
           <div class="pk-row"><button class="pk-btn leather sm" id="pkPreview">🔊 미리듣기</button><span class="pk-help">이 기기에서만 들려요</span></div>
           <label class="pk-field">테이블 색<select class="pk-sel" id="s_felt">${Object.entries(FELTS).map(([id, f]) => `<option value="${id}">${f.label}</option>`).join('')}</select></label>
+          <label class="pk-check"><input type="checkbox" id="s_showQr"><span>오버레이에 참가 QR 코드 표시</span></label>
         </section>
 
         <section class="pk-sec">
@@ -251,7 +282,10 @@ export function mount(el, x) {
     preview.clear();
     synth?.stopAll();
   }
-  const BOOLS = ['notices', 'teamPage', 'friendTest'];
+  const BOOLS = ['notices', 'teamPage', 'friendTest', 'showQr'];
+  let panelQrOpen = false;
+  let fairnessOpen = false;
+  const verified = new Map();
 
   function cardCls(c, v) {
     const r = v?.result;
@@ -281,6 +315,16 @@ export function mount(el, x) {
     const link = v?.teamLink;
     $('pkLinkRow').hidden = !link;
     $('pkLink').value = link || '';
+    const qrOn = data?.settings?.showQr ?? v?.showQr ?? true;
+    $('pkOverlayQr').textContent = qrOn ? '오버레이 QR 켜짐' : '오버레이 QR 꺼짐';
+    $('pkPanelQrBtn').textContent = panelQrOpen ? 'QR 숨기기' : 'QR 보기';
+    if (link && panelQrOpen) {
+      $('pkPanelQrSvg').innerHTML = qrSvg(link);
+      $('pkPanelQrBox').hidden = false;
+    } else {
+      $('pkPanelQrBox').hidden = true;
+      $('pkPanelQrSvg').innerHTML = '';
+    }
     if (idle) { $('pkTable').innerHTML = '<p class="pk-help">세션을 시작하면 여기에 판이 나와요.</p>'; return; }
 
     const seat = (side, name) => {
@@ -318,6 +362,36 @@ export function mount(el, x) {
       html += `<p class="pk-result">${who} · 팟 ${num(v.result.pot)}${v.result.desc ? ` (${esc(v.result.desc.team)} vs ${esc(v.result.desc.stan)})` : ''}</p>`;
     } else if (v.last?.label) html += `<p class="pk-help" style="margin-top:6px">${esc(v.last.label)}</p>`;
     if (v.session?.over) html += `<p class="pk-result">세션 끝${v.session.reason === 'error' ? ' (오류로 멈췄어요)' : ''} — ${v.session.winner === 'stan' ? '내가 이겼어요' : v.session.winner === 'team' ? '채팅 팀이 이겼어요' : '무승부'}</p>`;
+    if (v.fairness || v.fairnessLog?.length) {
+      const cur = v.fairness || v.fairnessLog[0];
+      const entries = v.fairnessLog?.length ? v.fairnessLog : [cur];
+      const revealedCount = entries.filter((e) => e.reveal).length;
+      html += `<div class="pk-fairness"><div class="pk-fairness-head"><span class="pk-help">덱 해시: <span class="pk-fairness-hash">${esc(cur.short)}</span></span>`
+        + `<button class="pk-btn leather sm" id="pkFairnessToggle">${fairnessOpen ? '접기' : '공정성 검증'}</button></div>`;
+      if (fairnessOpen) {
+        html += `<div class="pk-fairness-list">`;
+        if (revealedCount >= 2) {
+          html += `<div class="pk-row"><button class="pk-btn leather sm" data-fverify-all="1">전체 검증</button></div>`;
+        }
+        for (const e of entries) {
+          const stText = e.reveal ? '검증 가능' : e.outcome === 'fold' ? '폴드 비공개' : '진행 중';
+          const res = verified.get(e.commit);
+          html += `<div class="pk-fairness-item"><div class="pk-fairness-row"><strong>#${e.handNo} · ${esc(e.short)}</strong><span>${stText}</span></div>`;
+          if (e.reveal) {
+            html += `<div class="pk-row"><button class="pk-btn leather sm" data-fverify="${esc(e.commit)}">해시 검증</button>`
+              + `<button class="pk-btn leather sm" data-fcopy="${esc(e.commit)}">원문 복사</button></div>`;
+          }
+          if (res) {
+            html += res.ok
+              ? `<div class="pk-fairness-ok">✓ 일치 확인 — 52장 덱과 해시가 정확히 같아요</div>`
+              : `<div class="pk-fairness-fail">✕ 불일치 (${esc(res.reason || '')})</div>`;
+          }
+          html += `</div>`;
+        }
+        html += `</div>`;
+      }
+      html += `</div>`;
+    }
     $('pkTable').innerHTML = html;
   }
 
@@ -342,6 +416,7 @@ export function mount(el, x) {
     $('pkUrl').value = data.publicUrl || '';
     const names = Object.keys(data.presets || {});
     $('pkPresetList').innerHTML = names.map((n) => `<option value="${esc(n)}"${n === data.activeName ? ' selected' : ''}>${esc(n)}${n === data.defaultName ? ' (기본)' : ''}</option>`).join('');
+    $('pkOverlayQr').textContent = s.showQr ? '오버레이 QR 켜짐' : '오버레이 QR 꺼짐';
   }
 
   function apply(r) {
@@ -377,6 +452,14 @@ export function mount(el, x) {
   };
   $('s_volume').oninput = () => { $('pkVolume').textContent = `${$('s_volume').value}%`; };
   $('pkCopy').onclick = () => x.copy($('pkLink').value);
+  $('pkOverlayQr').onclick = () => {
+    const cur = !!(data?.settings?.showQr ?? true);
+    act('/api/poker/settings', { settings: { showQr: !cur } }, true);
+  };
+  $('pkPanelQrBtn').onclick = () => {
+    panelQrOpen = !panelQrOpen;
+    renderTable();
+  };
   $('pkUrlSave').onclick = () => act('/api/poker/public-url', { url: $('pkUrl').value }, true).then((r) => { if (r.ok) x.toast('저장했어요'); });
   $('pkLoad').onclick = () => act('/api/poker/preset-load', { name: $('pkPresetList').value }, true);
   $('pkDefault').onclick = () => act('/api/poker/preset-default', { name: $('pkPresetList').value }, true);
@@ -384,7 +467,40 @@ export function mount(el, x) {
   $('pkSave').onclick = () => act('/api/poker/preset-save', { name: $('pkName').value || data?.activeName || '' }, true).then((r) => { if (r.ok) { $('pkName').value = ''; x.toast('저장했어요'); } });
   // the server refuses a number it has passed; the short pause covers a double tap whose second tap lands on the redrawn buttons
   let actAfter = 0;
-  $('pkTable').onclick = (ev) => {
+  $('pkTable').onclick = async (ev) => {
+    if (ev.target.closest('#pkFairnessToggle')) {
+      fairnessOpen = !fairnessOpen;
+      renderTable();
+      return;
+    }
+    const fVerifyAll = ev.target.closest('button[data-fverify-all]');
+    if (fVerifyAll) {
+      const entries = (data?.view?.fairnessLog || []).filter((e) => e.reveal);
+      for (const e of entries) {
+        verified.set(e.commit, await verifyFairness({ handNo: e.handNo, commit: e.commit, salt: e.reveal.salt, deck: e.reveal.deck, holes: e.holes, board: e.board }));
+      }
+      renderTable();
+      return;
+    }
+    const fVerify = ev.target.closest('button[data-fverify]');
+    if (fVerify) {
+      const commit = fVerify.dataset.fverify;
+      const entries = data?.view?.fairnessLog?.length ? data.view.fairnessLog : (data?.view?.fairness ? [data.view.fairness] : []);
+      const e = entries.find((item) => item.commit === commit);
+      if (e?.reveal) {
+        verified.set(e.commit, await verifyFairness({ handNo: e.handNo, commit: e.commit, salt: e.reveal.salt, deck: e.reveal.deck, holes: e.holes, board: e.board }));
+        renderTable();
+      }
+      return;
+    }
+    const fCopy = ev.target.closest('button[data-fcopy]');
+    if (fCopy) {
+      const commit = fCopy.dataset.fcopy;
+      const entries = data?.view?.fairnessLog?.length ? data.view.fairnessLog : (data?.view?.fairness ? [data.view.fairness] : []);
+      const e = entries.find((item) => item.commit === commit);
+      if (e?.reveal) x.copy(fairnessPreimage(e.handNo, e.reveal.salt, e.reveal.deck));
+      return;
+    }
     const b = ev.target.closest('button[data-act]');
     if (!b || performance.now() < actAfter) return;
     act('/api/poker/act', { action: b.dataset.act, actionNo: Number(b.dataset.no) }).finally(() => { actAfter = performance.now() + ACT_PAUSE; });

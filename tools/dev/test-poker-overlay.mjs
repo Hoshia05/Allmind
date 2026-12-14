@@ -55,7 +55,7 @@ test('the manifest declares a `poker` layer with a script file and a panel, and 
   assert.ok(fs.existsSync(new URL(`../../public/xylem/${def.script}`, import.meta.url)));
   const mod = MANIFEST.modules.find((m) => m.id === 'poker');
   assert.ok(mod?.panel && fs.existsSync(new URL(`../../public/xylem/${mod.panel}`, import.meta.url)));
-  for (const f of [def.script, mod.panel, 'poker-team.js', 'poker-team.css']) assert.ok(MANIFEST.files[f], `${f} is in the pack file list`);
+  for (const f of [def.script, mod.panel, 'poker-team.js', 'poker-team.css', 'poker-qr.js', 'poker-fairness.js']) assert.ok(MANIFEST.files[f], `${f} is in the pack file list`);
   assert.ok(defaultLayoutFromManifest(MANIFEST).profiles.default.layers.some((l) => l.id === 'poker'), '배치 offers it');
 });
 
@@ -459,4 +459,63 @@ test('feeds: felt and sound apply at once to the overlay and team feeds, and the
   await p.stopSession();
   assert.equal(p.overlayView().felt, 'midnight', 'idle too');
   assert.equal(p.overlayView().actionNo, 0);
+});
+
+test('layer: QR join box and fairness strip follow showQr, link, and reveal state', async () => {
+  const L = await mountLayer({ createPokerSynth: () => fakeSynth() });
+  const fairnessLocked = {
+    v: 1,
+    handNo: 2,
+    commit: 'a1b2c3d4e5f6' + '0'.repeat(52),
+    short: 'a1b2c3d4e5f6',
+    outcome: null,
+    board: null,
+    holes: null,
+    reveal: null,
+  };
+  L.emit('state', {
+    ...base,
+    showQr: true,
+    link: 'https://poker.example.com/TESTTOKEN/',
+    fairness: fairnessLocked,
+    stacks: { team: 1000, stan: 1000 },
+    bets: {},
+    holes: {},
+  });
+  let h = L.html();
+  assert.ok(h.includes('<svg'), 'renders QR svg when showQr && link');
+  assert.ok(h.includes('팀 카드 참가'), 'renders QR card title');
+  assert.ok(h.includes('fairness-strip') && h.includes('a1b2c3d4e5f6'), 'renders fairness strip with short hash');
+  assert.ok(h.includes('덱 해시'));
+
+  L.emit('state', {
+    ...base,
+    showQr: false,
+    link: 'https://poker.example.com/TESTTOKEN/',
+    fairness: fairnessLocked,
+    stacks: { team: 1000, stan: 1000 },
+    bets: {},
+    holes: {},
+  });
+  h = L.html();
+  assert.ok(!h.includes('<svg'), 'omits QR svg when showQr is false');
+  assert.ok(h.includes('team-link-box') && h.includes('poker.example.com/TESTTOKEN/'), 'keeps compact text link');
+
+  L.emit('state', {
+    ...base,
+    phase: 'between',
+    showQr: true,
+    link: null,
+    fairness: { ...fairnessLocked, outcome: 'showdown', reveal: { salt: 's'.repeat(64), deck: 'As Ah' } },
+    result: { reason: 'showdown', winners: ['team'], pot: 100, reveal: true },
+    stacks: { team: 1050, stan: 950 },
+    bets: {},
+    holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+  });
+  h = L.html();
+  assert.ok(!h.includes('<svg'), 'omits QR when link is null');
+  assert.ok(!h.includes('<div class="team-link-box"'), 'omits link box when link is null');
+  assert.ok(h.includes('해시 공개됨'), 'shows revealed status after showdown');
+  assert.ok(!h.includes('s'.repeat(64)), 'never renders raw salt on overlay');
+  L.inst.unmount();
 });
