@@ -12,9 +12,23 @@ const WHO = { team: '채팅 팀', stan: '호시아' };
 export const actionLabel = (a) => LABELS[a] || a;
 export const whoLabel = (p) => WHO[p] || p;
 
-// snapshot s: { phase, handNo, cfg, session, hand, vote, last, actionNo, felt, sound, link, warning, now }
+// snapshot s: { phase, handNo, cfg, session, hand, vote, last, actionNo, felt, sound, showQr, fairness, fairnessLog, link, warning, now }
 const holeCards = (hand, side) => hand.hole[side].map(cardStr);
 const revealed = (s) => !!s.hand?.result?.reveal;
+
+function publicFairness(f) {
+  if (!f) return null;
+  return {
+    v: f.v,
+    handNo: f.handNo,
+    commit: f.commit,
+    short: f.commit.slice(0, 12),
+    outcome: f.outcome,
+    board: f.revealed ? [...f.board] : null,
+    holes: f.revealed && f.holes ? { team: [...f.holes.team], stan: [...f.holes.stan] } : null,
+    reveal: f.revealed ? { salt: f.salt, deck: f.deck } : null,
+  };
+}
 
 function publicPart(s) {
   const h = s.hand;
@@ -26,6 +40,8 @@ function publicPart(s) {
     actionNo: s.actionNo,
     felt: s.felt,
     sound: { ...s.sound },
+    showQr: !!s.showQr,
+    fairness: publicFairness(s.fairness),
     hands: s.cfg && s.cfg.endMode !== 'bust' ? s.cfg.hands : null,
     betting: s.cfg?.betting ?? null,
     hasHand: !!h,
@@ -60,6 +76,7 @@ export function teamView(s) {
   v.friend = !!s.friend;
   v.voteId = s.friend && s.vote ? s.vote.id : null; // the friend's POST must carry the id of the window it votes in
   v.link = null; // viewers are already on the page
+  v.fairnessLog = (s.fairnessHistory || []).slice(-20).reverse().map(publicFairness);
   return v;
 }
 
@@ -71,5 +88,6 @@ export function stanView(s) {
   v.legal = l ? { actions: l.actions.slice(), callAmount: l.callAmount, raiseTo: { ...l.raiseTo } } : null;
   v.warning = s.warning || null;
   v.teamLink = s.link || null;
+  v.fairnessLog = (s.fairnessHistory || []).slice(-20).reverse().map(publicFairness);
   return v;
 }

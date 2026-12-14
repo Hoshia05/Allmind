@@ -55,6 +55,11 @@ Each feed is built for its audience on the server; nothing is filtered in the br
 - The friend is **one** voter with a fixed id no chat user can have; a new tap replaces its earlier vote; Chzzk chat votes count alongside; the vote window, timer and fallback are unchanged.
 - The route returns a status only, never a view; the team feed is the same as without the mode (never Stan's cards). Turning the mode off or ending the session removes the route (404) without changing the link.
 
+**QR Code Join + Provable Fairness Hash (additive):**
+- `showQr` (boolean, default `true`, persisted in `poker.json` and preserved across rule presets, applies at once): included in `publicPart` (`overlayView`, `teamView`, `stanView`, `status()`). Controls whether the overlay renders the join QR code for `link`.
+- `fairness`: included in `publicPart` (`null` when idle). Carries `{ v: 1, handNo, commit, short, outcome, board, holes, reveal }` where `commit` is `SHA-256("allmind-poker-v1:" + handNo + ":" + salt + ":" + deckStr)` locked before any action; `reveal` (`{ salt, deck }`) is `null` mid-hand and after a fold mid-session (mucked-card secrecy), revealed immediately on showdown, and unlocked for all completed hands on natural session end.
+- `fairnessLog`: included in `teamView` and `stanView` only (omitted from `overlayView` and `status()`), capped at the 20 most recent hands in reverse chronological order.
+
 ## Not offered (stays on the Xylem page / dashboard)
 Donation-roulette test spins, any settings (roulette, draw, text styles, 공중전 mode, VTS throw settings), clearing logs or past winners,
 테스트 추첨, 다시 뽑기, the overlay pack check/apply/use (that's an update), uploading or removing VTS items, aim. Xylem's own chat

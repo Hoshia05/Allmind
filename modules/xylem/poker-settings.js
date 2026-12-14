@@ -24,6 +24,7 @@ export const DEFAULTS = {
   friendTest: false,      // test mode: one friend votes with buttons on the team page (POST <link>vote); applies at once, never part of a preset's rules
   sound: { on: true, volume: 35 }, // overlay sound effects, volume 0-100; applies at once
   felt: DEFAULT_FELT,     // table color (public/xylem/poker-felt.js); applies at once
+  showQr: true,           // show join QR code on OBS overlay; applies at once
 };
 const BETTING = ['fixed', 'nolimit'];
 const FALLBACKS = ['passive', 'checkfold'];
@@ -63,6 +64,7 @@ export function clean(input, old = DEFAULTS) {
     friendTest: bool(s.friendTest, DEFAULTS.friendTest),
     sound: { on: bool(sound.on, DEFAULTS.sound.on), volume: num(sound.volume, 0, 100, DEFAULTS.sound.volume) },
     felt: feltId(s.felt),
+    showQr: bool(s.showQr, DEFAULTS.showQr),
   };
 }
 
@@ -117,7 +119,7 @@ export class PokerStore {
   loadPreset(name) {
     const p = this.presets[cleanName(name)];
     if (!p) throw new Error('그 프리셋이 없어요');
-    this.settings = clean({ ...p, sound: this.settings.sound, felt: this.settings.felt, friendTest: this.settings.friendTest }); // look, sound and the test switch aren't rules
+    this.settings = clean({ ...p, sound: this.settings.sound, felt: this.settings.felt, showQr: this.settings.showQr, friendTest: this.settings.friendTest }); // look, sound and the test switch aren't rules
     this.activeName = cleanName(name);
     this._save();
     return this.settings;
