@@ -59,7 +59,12 @@ export class StreamReports extends EventEmitter {
       if (b && b.privacy !== 'private' && b.life === 'live') this.problem('ytpublic', `유튜브가 ${b.privacy}로 바뀌었어요 (Allmind가 비공개로 되돌림)`);
       if (youtube.alert) this.problem('ytalert', String(youtube.alert.text || youtube.alert));
     });
-    obs.on('disconnected', () => { if (this.cur) this.problem('obs', 'OBS 연결이 끊겼어요'); });
+    obs.on('disconnected', () => {
+      if (!this.cur) return;
+      // remember when the link dropped: after a reconnect it is the latest time the stream is known to have been running
+      if (!this.cur.obsLostAt) { this.cur.obsLostAt = Date.now(); this._dirty(true); }
+      this.problem('obs', 'OBS 연결이 끊겼어요');
+    });
     markers.on('change', () => {
       const r = this.cur;
       if (!r) return;
@@ -93,8 +98,31 @@ export class StreamReports extends EventEmitter {
     } catch { return null; }
   }
 
+  // OBS websocket is back; `st` is GetStreamStatus. A disconnect only proves the stream was alive until then:
+  // - output active and older than the gap: the same output survived (websocket-only blip)
+  // - output active but younger than the gap: OBS crashed and a new stream is already running
+  // - output inactive: it ended somewhere between the disconnect and now
+  // Returns { newStream: true } when OBS crashed and a new output is already running.
+  async obsReconnected(st) {
+    const r = this.cur;
+    if (!r?.obsLostAt) return { newStream: false };
+    const now = Date.now();
+    if (st?.outputActive) {
+      const age = Number(st.outputDuration);
+      if (!(age + 1000 < now - r.obsLostAt)) { delete r.obsLostAt; delete r.obsBackAt; this._dirty(true); return { newStream: false }; }
+      r.obsBackAt = now;
+      // counters of the old OBS process end here; start() below begins fresh ones. No "ready" toast: this part is merged back
+      await this.finish(false, false);
+      await this.start({ at: now - age }); // the new output's own start, not the time we noticed it
+      return { newStream: true };
+    }
+    r.obsBackAt = now;
+    this._dirty(true);
+    return { newStream: false };
+  }
+
   // OBS stream output started
-  async start() {
+  async start({ at } = {}) {
     if (this.cur && Date.now() - (this.cur.lastAt || this.cur.startedAt) < 10 * 60000) return; // Allmind restarted mid-stream: keep counting
     if (this.cur) await this.finish(true); // a stream we never saw end (Allmind was off): close it as it was
     // restarted within 10 min (OBS restarted, settings fixed, network…): it's the same stream — keep one report
@@ -103,15 +131,22 @@ export class StreamReports extends EventEmitter {
       this.recent = null;
       const i = this.list.findIndex((x) => x.id === rep.id);
       if (i >= 0) { this.list.splice(i, 1); saveState('reports', this.list); }
-      const gapS = Math.round((Date.now() - rep.endedAt) / 1000);
-      const gap = gapS < 60 ? `${gapS}초` : `${Math.round(gapS / 60)}분`;
+      const restartAt = at ?? Date.now();
+      const gapS = Math.max(0, Math.round((restartAt - rep.endedAt) / 1000));
+      const fmt = (n) => (n < 60 ? `${n}초` : `${Math.round(n / 60)}분`);
+      clearTimeout(this.readyT); this.readyT = null; // this report is merged away: its ready notice is cancelled
+      // report only what Allmind observed: how long the socket was down (rounded down); when the old stream really ended is unknown
+      const downS = rep.endRange ? Math.max(0, Math.floor((rep.endRange[1] - rep.endRange[0]) / 1000)) : 0;
+      const downFmt = downS < 60 ? `${downS}초` : `${Math.floor(downS / 60)}분`;
+      delete r.obsLostAt; delete r.obsBackAt; // belongs to the part that just ended
+      r.problems = r.problems.filter((p) => !String(p.key).startsWith('endrange:')); // the stream went on: it didn't end there
       r.endedAt = null; r.statsEnd = null; r.restarts = (r.restarts || 0) + 1;
       r.statsStart = await this._stats(); // OBS counts again from zero for the new output: health is the latest part
-      r.problems.push({ key: `restart:${Date.now()}`, text: `방송이 꺼졌다가 ${gap} 뒤 다시 시작됐어요`, at: Date.now() });
+      r.problems.push({ key: `restart:${Date.now()}`, text: rep.endRange ? `OBS 연결이 ${downFmt} 동안 끊겼고, 그 사이 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)` : `방송이 꺼졌다가 ${fmt(gapS)} 뒤 다시 시작됐어요`, at: Date.now() });
       this.cur = r;
       this._dirty(true);
       this.emit('change');
-      console.log(`[report] stream restarted after ${gapS} s — continuing the same report`);
+      console.log(rep.endRange ? `[report] stream restarted (OBS link was down ${downS} s, off-air time unknown) — continuing the same report` : `[report] stream restarted after ${gapS} s — continuing the same report`);
       return;
     }
     this.cur = {
@@ -131,13 +166,17 @@ export class StreamReports extends EventEmitter {
     if (this.cur && !this.cur.statsEnd) this.cur.statsEnd = await this._stats();
   }
 
-  async finish(stale = false) {
+  async finish(stale = false, notify = true) {
     const r = this.cur;
     if (!r) return null;
     this.cur = null;
     saveState('report-current', null);
-    r.endedAt = stale ? r.lastAt || r.startedAt : Date.now();
-    if (!r.statsEnd && !stale) r.statsEnd = await this._stats();
+    // after a crash OBS's counters belong to a new process, so no final stats
+    r.endedAt = stale ? r.lastAt || r.startedAt : r.obsLostAt || Date.now();
+    // the end is somewhere in [disconnect, reconnect]: keep the range so nothing claims an exact time
+    const endRange = !stale && r.obsLostAt ? [r.obsLostAt, r.obsBackAt || Date.now()] : null;
+    if (endRange) r.problems.push({ key: `endrange:${Date.now()}`, text: 'OBS 연결이 끊긴 사이 방송이 끝났어요 (끝난 시각은 정확히 알 수 없어요)', at: Date.now() });
+    if (!r.statsEnd && !stale && !r.obsLostAt) r.statsEnd = await this._stats();
     const a = r.statsStart, b = r.statsEnd;
     const pct = (k) => {
       if (!b) return null;
@@ -146,7 +185,7 @@ export class StreamReports extends EventEmitter {
       return dt > 0 ? Math.round((10000 * Math.max(0, ds)) / dt) / 100 : null;
     };
     const rep = {
-      id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, stale,
+      id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, stale, ...(endRange ? { endRange } : {}),
       title: r.titles.at(-1) || '', titles: r.titles.slice(-5), category: r.category,
       peak: r.peak, chats: r.chats, chatters: r.chatters.length, newChatters: r.newChatters,
       donations: r.donations, cheese: r.cheese, videos: r.videos, subs: r.subs, marks: r.marks,
@@ -161,7 +200,14 @@ export class StreamReports extends EventEmitter {
     saveState('reports', this.list);
     console.log(`[report] stream ended: ${Math.round((rep.endedAt - rep.startedAt) / 60000)} min, peak ${rep.peak}, ${rep.chats} chats, ${rep.donations} donations`);
     this.emit('change');
-    if (!stale) this.emit('ready', rep);
+    if (!stale && notify) {
+      if (!endRange) this.emit('ready', rep);
+      else { // a restart inside the merge window removes this report: announce it only once that window has passed
+        clearTimeout(this.readyT);
+        this.readyT = setTimeout(() => { this.readyT = null; this.emit('ready', rep); }, 10 * 60000);
+        this.readyT.unref?.();
+      }
+    }
     return rep;
   }
 

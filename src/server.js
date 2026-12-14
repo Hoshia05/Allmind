@@ -1,6 +1,7 @@
 // Allmind — runs on the stream PC next to OBS.
 // Serves the dashboard (open it from the main PC) and a small launcher /
 // settings window that only works on the stream PC itself.
+import { onObsReconnect } from './obsreconnect.js';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -566,7 +567,12 @@ async function main() {
     if (/STARTED$/.test(s)) { setStreaming(true); bgm.streamStarted(); }
     else if (/STOPPED$/.test(s)) setStreaming(false);
   });
-  obs.on('connected', () => obs.call('GetStreamStatus').then((st) => {
+  let obsSeenOnce = false;
+  obs.on('connected', () => obs.call('GetStreamStatus').then(async (st) => {
+    const firstConnect = !obsSeenOnce;
+    obsSeenOnce = true;
+    // outage vs websocket-only blip; a stream that began while the socket was down also releases the held BGM
+    await onObsReconnect({ st, reports, bgm, wasStreaming: obsStreaming, firstConnect }).catch((e) => console.warn('[report]', e.message));
     setStreaming(!!st.outputActive);
     if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
   }, () => {}));
@@ -754,7 +760,10 @@ async function main() {
     const info = await obsInfo();
     if (info.running) throw new Error('OBS가 이미 실행 중이에요');
     if (!info.exe) throw new Error('OBS를 찾을 수 없어요 — 설정에서 OBS 위치를 지정해 주세요');
-    await win.launchObs(info.exe);
+    if ((await win.launchObs(info.exe)).skipped) {
+      runningCache = { at: Date.now(), value: true };
+      throw new Error('OBS가 이미 실행 중이에요');
+    }
     runningCache.at = 0;
     // Confirm it actually came up (it can take a while on first launch).
     for (let i = 0; i < 30; i++) {

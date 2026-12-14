@@ -2137,9 +2137,9 @@ async function showReport(id) {
   const upHtml = up.length ? up.map((u) => `<li>${esc(u.name)} — ${u.status === 'done' ? `<span class="rep-good">올림</span>${u.url ? ` · <a href="${esc(u.url)}" target="_blank" rel="noopener">열기</a>` : ''}` : u.status === 'uploading' ? `올리는 중 ${u.pct}%` : u.status === 'error' ? `<span class="rep-bad">실패</span> ${esc(u.error || '')}` : u.status === 'skipped' ? `자동 업로드 건너뜀 · ${esc(u.skipReason || '')}` : '대기 중'}</li>`).join('') : '<li class="muted">이 방송의 녹화 업로드가 없어요</li>';
   $('reportBody').innerHTML = `
     <div class="rep-title">${esc(p.title || '제목 없음')}</div>
-    <div class="rep-when">${esc(fmtWhen(p.startedAt))} – ${esc(fmtWhen(p.endedAt))}${p.category ? ` · ${esc(p.category)}` : ''}${p.stale ? ' · Allmind가 꺼져 있어서 끝 부분은 빠졌을 수 있어요' : ''}</div>
+    <div class="rep-when">${esc(fmtWhen(p.startedAt))} – ${p.endRange ? '약 ' : ''}${esc(fmtWhen(p.endedAt))}${p.category ? ` · ${esc(p.category)}` : ''}${p.stale ? ' · Allmind가 꺼져 있어서 끝 부분은 빠졌을 수 있어요' : ''}</div>
     <div class="rep-grid">
-      ${card('방송 시간', fmtDur(p.endedAt - p.startedAt))}
+      ${card('방송 시간', `${p.endRange ? '약 ' : ''}${fmtDur(p.endedAt - p.startedAt)}`)}
       ${card('최고 시청자', p.peak.toLocaleString())}
       ${card('채팅', p.chats.toLocaleString(), `${p.chatters}명 참여 · 처음 온 ${p.newChatters}명`)}
       ${card('후원', `${p.cheese.toLocaleString()} 치즈`, `${p.donations}건${p.videos ? ` · 영도 ${p.videos}` : ''}`)}
