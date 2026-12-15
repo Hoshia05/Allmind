@@ -1,5 +1,5 @@
 {
-  "version": "2.2.7",
+  "version": "2.2.8",
   "minAllmind": "0.59.5",
   "overlayLayoutVersion": 2,
   "notes": "겨울 자일럼(산타 호위·눈/장식)과 포커 QR 참가 및 공정성 해시 검증 기능을 추가했어요",
@@ -326,6 +326,39 @@
           "fitable": true
         }
       ]
+    },
+    {
+      "id": "ravensnest",
+      "name": "레이븐즈 네스트",
+      "icon": "🤖",
+      "panel": "ravensnest.panel.js",
+      "layers": [
+        {
+          "type": "ravensnest",
+          "name": "레이븐즈 네스트 HUD",
+          "icon": "🤖",
+          "script": "ravensnest.layer.js",
+          "topic": "ravensnest",
+          "defaultRect": {
+            "x": 32,
+            "y": 24,
+            "w": 1120,
+            "h": 280,
+            "z": 25
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 560,
+            "h": 140
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     }
   ],
   "files": {
@@ -361,6 +394,9 @@
     "poker-team.js": "d076b33e6d13e2bf9977b40e6d8931670dce5d19ea5174d8e282674a3e482344",
     "poker.layer.js": "dfffac1f5d26cd059418ff481eab16976b6be3c5930ad33833983efc6d9cdcbc",
     "poker.panel.js": "42eaf3f787163a1dd0ef5d738fd577913527a459c6574df175cf80600f2b08d3",
+    "ravensnest-labels.js": "d7df68ef772428279e302a4e24c80c5ec15e0f5792a3d8d1c7763233d44ed0b9",
+    "ravensnest.layer.js": "5c8d5bb69e86353fb140f82781bcc3cb2d603d9c1846e7d2e88b4148debf8bbf",
+    "ravensnest.panel.js": "b6183c767f5b5fcc5decf50c91756eceee781e1b07236b2fc2f840be0d50cd62",
     "roulette-board.html": "f1e1da85a17e866efc6be5994ae05f96031fb89e10e777de54ff7c41007a82db",
     "roulette-board.layer.js": "f1f294a06ae0733eb085fd25ffddc23d0d8548cd9a3e835c7d33e35f02dbd599",
     "roulette.html": "9b9f3059a574fefac585561d5985940bc7010de922964a62e4c14bbf79f42db2",
