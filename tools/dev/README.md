@@ -20,7 +20,7 @@ These are not part of `npm test` and need three things the repo does not declare
 ## Raven's Nest
 
 ```sh
-node --test tools/dev/test-ravensnest-*.mjs          # in-process: contract, votes, engine, privacy (no browser)
+node --test tools/dev/test-ravensnest-contract.mjs tools/dev/test-ravensnest-votes.mjs tools/dev/test-ravensnest-engine.mjs tools/dev/test-ravensnest-privacy.mjs  # in-process (no browser)
 node --test tools/dev/test-ravensnest-ui.mjs         # browser: own stack .dev-ravensnest/ on ports 8181/4556/9323/9434
 ```
 
