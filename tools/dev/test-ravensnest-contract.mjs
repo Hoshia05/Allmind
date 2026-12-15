@@ -11,7 +11,7 @@ const dir = (sub) => fs.readdirSync(new URL(sub, FIXTURE_DIR)).sort();
 const read = (rel) => fs.readFileSync(new URL(rel, FIXTURE_DIR), 'utf8');
 
 const SHA = {
-  'invalid/boss-wrong-part.422.json': '1b5960857d06d90f', 'invalid/pending-unknown.422.json': '2979de1fb92410c4', 'invalid/settlement-not-settled.422.json': '79d33c08f0953536',
+  'invalid/boss-wrong-part.422.json': '1b5960857d06d90f', 'invalid/evasion-before-analysis.422.json': '04db90892a0514db', 'invalid/pending-unknown.422.json': '2979de1fb92410c4', 'invalid/settlement-not-settled.422.json': '79d33c08f0953536',
   'invalid/toast-too-long.422.json': 'ce2f8aa0415aa8e8', 'invalid/unknown-nested-key.422.json': 'c0010d4962f5ed2b', 'invalid/unknown-top-key.422.json': '9419a54f106a4931',
   'invalid/wrong-version.422.json': 'f286320ee8b7198c', 'valid/ah12-analyzed.json': '47fa79131797f607', 'valid/ah12-arrived.json': 'c97fd527f5c68f5f', 'valid/battle-r1.json': 'c9857e17b1e63d8c',
   'valid/briefing.json': '7a7ee484bf0b1939', 'valid/empty.json': '085bce7f4dc6a589', 'valid/heartbeat.json': 'c7a8bcfe0903b5a5', 'valid/rollback.json': '26074441ac3f8829', 'valid/settled.json': 'e8e8c7cf939843f2',
@@ -51,6 +51,7 @@ test('the error path points at the offending key', () => {
   assert.equal(path('pending-unknown.422.json'), '/state/pending');
   assert.equal(path('toast-too-long.422.json'), '/state/toasts/0/text');
   assert.equal(path('boss-wrong-part.422.json'), '/state/enemies/boss/parts/1/id');
+  assert.equal(path('evasion-before-analysis.422.json'), '/state/enemies/boss/baseEvasion');
   assert.equal(path('settlement-not-settled.422.json'), '/state/settlement');
   assert.equal(path('wrong-version.422.json'), '/v');
 });

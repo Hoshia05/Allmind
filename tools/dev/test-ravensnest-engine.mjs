@@ -418,3 +418,26 @@ test('HTTP: 200 / 400 bad content type or bad JSON / 413 over 64 KB / 422 schema
     clock.advance(1);
   } finally { await s.close(); }
 });
+
+// ---------- review follow-up (terra F1, F2) ----------
+test('F2: a duplicate hash changes nothing, not even the cached sentAt: A@100, dupA@300, B@200 → B accepted', () => {
+  const { rn, push } = env();
+  assert.deepEqual(push(BATTLE_START, { sentAt: 100 }), { status: 200, body: { ok: true } });
+  assert.deepEqual(push(BATTLE_START, { sentAt: 300 }), { status: 200, body: { ok: true, dup: true } });
+  assert.deepEqual(push(BATTLE_R1, { sentAt: 200 }), { status: 200, body: { ok: true } }, 'judged against 100, not against the duplicate\'s 300');
+  assert.equal(rn.panelView().bridge.revision, BATTLE_R1.attempt.revision);
+  assert.equal(push(BATTLE_R2, { sentAt: 199 }).status, 409, 'the stale rule still holds against the real cached sentAt (200)');
+});
+
+test('F1: analyzed:false with a baseEvasion is a 422 at baseEvasion and no audience view ever carries it', () => {
+  const { rn, push, overlay, panel, feed } = env();
+  rn.setVisible(true);
+  const bad = golden('invalid/evasion-before-analysis.422.json');
+  const r = rn.receive(bad);
+  assert.deepEqual([r.status, r.body.error, r.body.path], [422, 'schema', '/state/enemies/boss/baseEvasion']);
+  push(AH12_ARRIVED);
+  assert.equal(rn.receive(bad).status, 422);
+  const wires = () => JSON.stringify([rn.overlayView(), rn.panelView(), rn.status(), overlay, panel, feed]);
+  assert.ok(!/"baseEvasion":3/.test(wires()) && !wires().includes('회피 3'), 'the hidden value never reached any view or feed');
+  assert.equal(rn.overlayView().state.enemies.boss.baseEvasion, null);
+});

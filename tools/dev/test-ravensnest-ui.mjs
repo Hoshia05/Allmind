@@ -1,7 +1,13 @@
 // Raven's Nest in a real (headless) browser, against its own mock stack (.dev-ravensnest/, ports 8181/4556/9323/9434):
 // the /api/v1 push route over HTTP, the 1080p HUD in the unified overlay, Stan's panel (1-tap show/hide, votes, mock Chzzk !1–!4),
 // the scripted run with the leak scan on every wire, the DOM spoiler check and the phone / iPad layouts.
-//   node --test tools/dev/test-ravensnest-ui.mjs      (Playwright: npm install --no-save playwright)
+//   node --test tools/dev/test-ravensnest-ui.mjs
+// Prerequisites (not in package.json on purpose: no new runtime or dev dependency; see tools/dev/README.md):
+//   1. Node 22+ and `npm ci` in the repo root.
+//   2. Playwright, installed temporarily:  npm install --no-save playwright   then   npx playwright install chromium
+//   3. A POSIX `sh` on PATH (tools/dev/up.sh and down.sh are shell scripts): Git Bash on Windows (run this from Git Bash,
+//      or put C:/Program Files/Git/bin on PATH), any sh on macOS/Linux. WSL's sh is not supported: the stack must see the same ports.
+// A missing prerequisite stops the run at once with a message saying which one.
 // Screenshots + logs: .dev-ravensnest/shots/. Never touches OBS: the mock OBS is the stack's own.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +16,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+const prereq = (what, fix) => { throw new Error(`ravensnest-ui prerequisite missing: ${what}. ${fix} (details: tools/dev/README.md)`); };
+if (spawnSync('sh', ['-c', 'exit 0']).status !== 0) prereq('a POSIX "sh" on PATH', 'Run from Git Bash or add C:/Program Files/Git/bin to PATH');
+let chromium;
+try { ({ chromium } = await import('playwright')); } catch { prereq('the "playwright" package', 'Run: npm install --no-save playwright && npx playwright install chromium'); }
 import { isolatedStack } from './lib/dev-stack.mjs';
 import { envelope, heartbeat, SCRIPT, EMPTY, BATTLE_R1, BATTLE_R2, AH12_ARRIVED, AH12_ANALYZED, BOSS_FROM, CALLSIGN_FROM, canonicalJSON } from './lib/ravensnest-script.mjs';
 

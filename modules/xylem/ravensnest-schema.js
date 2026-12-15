@@ -103,6 +103,8 @@ function crossChecks(s, p) {
   if (s.settlement !== null && s.attempt?.phase !== 'SETTLED') return ptr(p, 'settlement');
   const i = s.order.findIndex((o) => o.unit === 'boss');
   if (i >= 0 && !s.enemies?.boss) return ptr(ptr(ptr(p, 'order'), i), 'unit'); // no boss slot before the boss has arrived
+  const b = s.enemies?.boss;
+  if (b && !b.analyzed && b.baseEvasion !== null) return ptr(ptr(ptr(p, 'enemies'), 'boss'), 'baseEvasion'); // the hidden value must not exist before the analysis
   return null;
 }
 

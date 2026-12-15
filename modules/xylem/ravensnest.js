@@ -121,7 +121,7 @@ export class RavensNest {
       return { status: 200, body: { ok: true, synced: !!this.cache && e.hash === this.cache.hash } };
     }
     if (this.cache && e.hash === this.cache.hash) {
-      this.cache.sentAt = Math.max(this.cache.sentAt, e.sentAt);
+      // a duplicate changes nothing (contract): not even the cached sentAt, or a later different snapshot could be judged against it
       this._alive();
       return { status: 200, body: { ok: true, dup: true } };
     }
