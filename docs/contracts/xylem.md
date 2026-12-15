@@ -60,6 +60,15 @@ Each feed is built for its audience on the server; nothing is filtered in the br
 - `fairness`: included in `publicPart` (`null` when idle). Carries `{ v: 1, handNo, commit, short, outcome, board, holes, reveal }` where `commit` is `SHA-256("allmind-poker-v1:" + handNo + ":" + salt + ":" + deckStr)` locked before any action; `reveal` (`{ salt, deck }`) is `null` mid-hand and after a fold mid-session (mucked-card secrecy), revealed immediately on showdown, and unlocked for all completed hands on natural session end.
 - `fairnessLog`: included in `teamView` and `stanView` only (omitted from `overlayView` and `status()`), capped at the 20 most recent hands in reverse chronological order.
 
+## Raven's Nest (M2, additive)
+A HUD for the Raven's Nest game, fed by the game's own bridge. The wire format is the bridge project's "M2 Snapshot Contract v1" (frozen); this section lists only what Allmind adds.
+- `POST /api/v1/m/xylem/ravensnest/state` (token required): body is one envelope `{v:1, kind:'snapshot'|'heartbeat', sentAt, seq, rollback, hash, state}`; the schema is closed (an unknown key at any depth is rejected) and `hash` is the first 16 hex of SHA-256 over the canonical JSON of `state` (a heartbeat carries only the hash). Answers: `200 {ok:true}` (`dup:true` for an unchanged hash; a heartbeat gets `synced: true|false`), `400` (not `application/json`, bad JSON), `409` (`sentAt` older than the last accepted state and `rollback` not set), `413` (over 64 KB), `422 {error:'schema', path}` (`path` is a JSON pointer, e.g. `/state/campaign/motto`). Error bodies are `{ok:false, code, error, path?}`. **Only `rollback:true` marks a checkpoint load**; a lower revision or seq alone never does.
+- Silence for 45 s marks the bridge `stale`; the HUD keeps showing the last state.
+- `GET /api/v1/m/xylem/ravensnest/events` (token required, read only, SSE): `hello` (summary), `milestone` (`attempt`, `rollback`, `phase`, `round`, `marker`, `boss-arrived`, `boss-analyzed`, `boss-part`, `retired`, `settled`), `vote_opened`, `vote_closed`. Payloads are small summaries, never the snapshot, and carry no AH12 detail before the boss has arrived.
+- `GET /api/v1/m/xylem/state` gains `ravensnest: {status, visible, empty, attempt, vote, lastVote}`.
+- Stan's panel (`/api/ravensnest/*`, PIN side): visibility (one tap; the HUD is hidden by default), toast clear, bridge clear, settings, and advisory chat votes (`!1`–`!4`, `!투표 N`; one vote per viewer, donations/subscriptions/the streamer never count). Vote chat notices are off by default.
+- Audience rule: the overlay and the panel each get a view built on the server; a hidden HUD receives no game state, and nothing about the boss or the callsign is sent before the game has revealed it. The vote is advisory only: it never acts in the game.
+
 ## Not offered (stays on the Xylem page / dashboard)
 Donation-roulette test spins, any settings (roulette, draw, text styles, 공중전 mode, VTS throw settings), clearing logs or past winners,
 테스트 추첨, 다시 뽑기, the overlay pack check/apply/use (that's an update), uploading or removing VTS items, aim. Xylem's own chat

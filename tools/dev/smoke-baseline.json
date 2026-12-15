@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-12-07",
-  "version": "0.59.0",
+  "recorded": "2026-12-15",
+  "version": "0.60.1",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -159,6 +159,7 @@
     "platform/v1-info": {
       "status": 200,
       "keys": [
+        "allowedScenes",
         "apiLevel",
         "capabilities",
         "modules",
@@ -458,6 +459,7 @@
         "pack",
         "pets",
         "poker",
+        "ravensnest",
         "roulette",
         "text",
         "vts"
@@ -470,6 +472,7 @@
         "layout",
         "pets",
         "poker",
+        "ravensnest",
         "roulette",
         "text",
         "vts"
@@ -505,6 +508,7 @@
         "draw",
         "pets",
         "poker",
+        "ravensnest",
         "roulette",
         "roulette-board",
         "snow",
@@ -592,12 +596,38 @@
     "xylem/tts-voices": {
       "status": 200
     },
+    "xylem/ravensnest": {
+      "noToken": 401,
+      "badBody": [
+        422,
+        "schema"
+      ],
+      "panel": [
+        200,
+        "waiting",
+        false,
+        false
+      ],
+      "presets": [
+        "tactics",
+        "target",
+        "style",
+        "either"
+      ],
+      "v1State": [
+        "waiting",
+        false,
+        null
+      ]
+    },
     "xylem/v1-commands": {
       "module": {
         "name": "Xylem",
         "commands": [
+          "GET /api/v1/m/xylem/ravensnest/events",
           "GET /api/v1/m/xylem/state",
           "POST /api/v1/m/xylem/draw",
+          "POST /api/v1/m/xylem/ravensnest/state",
           "POST /api/v1/m/xylem/text",
           "POST /api/v1/m/xylem/vts-throw",
           "POST /api/v1/m/xylem/wheel"
@@ -616,6 +646,7 @@
           "draw",
           "ok",
           "poker",
+          "ravensnest",
           "textBoxes",
           "vts",
           "wheels"

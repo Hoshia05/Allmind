@@ -16,6 +16,7 @@ import { OverlayHub } from './overlay.js';
 import { Decor, registerDecorRoutes } from './decor.js';
 import { ChristmasTree, registerChristmasTreeRoutes } from './christmas-tree.js';
 import { Poker } from './poker.js';
+import { RavensNest } from './ravensnest.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
@@ -106,6 +107,16 @@ export function register(ctx) {
   overlay.registerTopic('christmas-tree', christmasTree.ch);
   const poker = new Poker({ chat, pack: xylem, chatSender, tts, soundboard: ctx.services.soundboard, publicPage: ctx.publicPage, log: (m) => ctx.log(m) }); // 포커: chat vs Stan; the team page is on the separate public listener
   overlay.registerTopic('poker', poker.ch);
+  // 레이븐즈 네스트 (ravensnest.js): the engine's pushed snapshot → the HUD layer, Stan's panel, advisory chat votes (!1–!4), the assistant's read-only feed
+  const rnLayer = {
+    show() { // the 1-tap switch: lift the global hide, and make sure the layer is on in the scene profile that is live now
+      overlay.setLayerGlobal('ravensnest', false, overlay.revision);
+      if (overlay.isLayerVisibleInProgram('ravensnest') === false) overlay.patchLayer('ravensnest', { visible: true }, overlay.activeLayout().profile, overlay.revision);
+    },
+    hide() { overlay.setLayerGlobal('ravensnest', true, overlay.revision); },
+  };
+  const ravensnest = new RavensNest({ chat, chatSender, channel: (hello) => xylem.channel(hello), layer: rnLayer, log: (m) => ctx.log(m) });
+  overlay.registerTopic('ravensnest', ravensnest.ch);
   registerChristmasTreeRoutes(ctx, christmasTree);
   ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
   ctx.events.on('live-chat', (lines) => christmasTree.handleChat(lines));
@@ -130,6 +141,7 @@ export function register(ctx) {
     christmasTree: christmasTree.status(),
     overlay: overlay.status(),
     poker: poker.status(),
+    ravensnest: ravensnest.status(),
     vts: { ...vts.status(), throw: vtsThrow.status() },
   });
 
@@ -195,6 +207,7 @@ export function register(ctx) {
     res.end(wav);
   }, { raw: true, prefix: true, pinFree: true });
   ctx.sse('/api/poker/stan-events', (req, res) => poker.stanCh.attach(req, res));
+  ctx.sse('/api/ravensnest/events', (req, res) => ravensnest.panelCh.attach(req, res)); // Stan's panel feed (PIN-protected)
   ctx.route('GET', '/api/vts/item', (req, res, url) => {
     const buf = vtsThrow.itemFile(url.searchParams.get('file'));
     if (!buf) return sendJson(res, 404, { ok: false });
@@ -265,6 +278,16 @@ export function register(ctx) {
     'POST /api/poker/preset-delete': (b) => { poker.store.deletePreset(String(b.name || '')); return { poker: pokerPanel() }; },
     'POST /api/poker/preset-default': (b) => { poker.store.setDefault(String(b.name || '')); return { poker: pokerPanel() }; },
     'POST /api/poker/public-url': (b) => { poker.setPublicUrl(String(b.url ?? '')); return { poker: pokerPanel() }; },
+    // 레이븐즈 네스트 (ravensnest.js): Stan's panel (PIN-protected). Votes are advisory: nothing here writes to Raven's Nest.
+    'GET /api/ravensnest/panel': () => ({ ravensnest: ravensnest.panelView() }),
+    'POST /api/ravensnest/visibility': (b) => { ravensnest.setVisible(b.visible); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/toasts-clear': () => { ravensnest.clearToasts(); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/clear': () => { ravensnest.clearBridge(); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/settings': (b) => { ravensnest.updateSettings(b.settings || {}); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/vote-open': (b) => { ravensnest.openVote(b.preset ? { preset: String(b.preset), sec: b.sec } : { question: b.question, options: b.options, sec: b.sec }); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/vote-close': () => { ravensnest.closeVote(); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/vote-extend': () => { ravensnest.extendVote(); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/vote-cancel': () => { ravensnest.cancelVote(); return { ravensnest: ravensnest.panelView() }; },
     // VTS 던지기 (the VTS connection itself stays in the platform)
     'POST /api/vts/throw-settings': (b) => ({ settings: vtsThrow.setSettings(b.settings) }),
     'POST /api/vts/test-throw': (b) => {
@@ -300,7 +323,11 @@ export function register(ctx) {
     textBoxes: textBoxes.boxes.map((b) => ({ id: b.id, name: b.name, visible: b.visible })),
     vts: { ready: !!vts.ready },
     poker: poker.status(), // the public view only (what the stream shows); never a player's cards
+    ravensnest: ravensnest.status(), // additive: the feed's health + the vote (counts only); no snapshot body, never chat text
   }));
+  // Raven's Nest bridge → Allmind (docs/contracts/xylem.md): raw so the answers keep the contract's exact statuses (400/409/413/422)
+  ctx.route('POST', '/api/v1/m/xylem/ravensnest/state', (req, res) => ravensnest.handleState(req, res), { raw: true });
+  ctx.sse('/api/v1/m/xylem/ravensnest/events', (req, res) => ravensnest.events.attach(req, res));
   ctx.route('POST', '/api/v1/m/xylem/text', (b) => {
     if (typeof b.text !== 'string') throw v1Error(400, 'bad-request', 'text가 없어요');
     if (b.text.length > TEXT_MAX) throw v1Error(400, 'bad-request', `text는 ${TEXT_MAX}자까지예요`);

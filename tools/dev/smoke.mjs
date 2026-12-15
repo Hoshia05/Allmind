@@ -454,6 +454,24 @@ check('xylem', 'poker', async () => {
 });
 check('xylem', 'tts-voices', async () => ({ status: (await get('/api/draw/voices')).status }));
 
+// Raven's Nest (M2): the bridge's push route is token-only and strict; the HUD's overlay topic exists, hidden by default; Stan's panel has the vote + visibility routes.
+check('xylem', 'ravensnest', async () => {
+  const R = '/api/v1/m/xylem/ravensnest/state';
+  const st = { v: 1, kind: 'snapshot', sentAt: 1, seq: 1, rollback: false, hash: '0000000000000000', state: { empty: true } };
+  const noToken = await post(R, st);
+  const badBody = await post(R, st, { headers: auth() });
+  const panel = await get('/api/ravensnest/panel');
+  const rn = panel.json?.ravensnest || {};
+  const feed = (await get('/api/v1/m/xylem/state', { headers: auth() })).json?.ravensnest;
+  return {
+    noToken: noToken.status,
+    badBody: [badBody.status, badBody.json?.error],
+    panel: [panel.status, rn.bridge?.status, rn.visible, rn.settings?.notices],
+    presets: (rn.presets || []).map((p) => p.id),
+    v1State: feed ? [feed.status, feed.visible, feed.vote] : null,
+  };
+});
+
 // M2: Xylem's own assistant commands under /api/v1/m/xylem/* (docs/contracts/xylem.md, Gate 3). Uses TOKEN from the v1 checks.
 check('xylem', 'v1-commands', async () => {
   if (!TOKEN) await newToken();
