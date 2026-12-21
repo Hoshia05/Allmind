@@ -282,6 +282,7 @@ export function register(ctx) {
     'GET /api/ravensnest/panel': () => ({ ravensnest: ravensnest.panelView() }),
     'POST /api/ravensnest/visibility': (b) => { ravensnest.setVisible(b.visible); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/toasts-clear': () => { ravensnest.clearToasts(); return { ravensnest: ravensnest.panelView() }; },
+    'POST /api/ravensnest/subtitle-clear': () => { ravensnest.clearSubtitle(); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/clear': () => { ravensnest.clearBridge(); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/settings': (b) => { ravensnest.updateSettings(b.settings || {}); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/vote-open': (b) => { ravensnest.openVote(b.preset ? { preset: String(b.preset), sec: b.sec } : { question: b.question, options: b.options, sec: b.sec }); return { ravensnest: ravensnest.panelView() }; },
@@ -327,6 +328,7 @@ export function register(ctx) {
   }));
   // Raven's Nest bridge → Allmind (docs/contracts/xylem.md): raw so the answers keep the contract's exact statuses (400/409/413/422)
   ctx.route('POST', '/api/v1/m/xylem/ravensnest/state', (req, res) => ravensnest.handleState(req, res), { raw: true });
+  ctx.route('POST', '/api/v1/m/xylem/ravensnest/gm-line', (req, res) => ravensnest.handleGmLine(req, res), { raw: true });
   ctx.sse('/api/v1/m/xylem/ravensnest/events', (req, res) => ravensnest.events.attach(req, res));
   ctx.route('POST', '/api/v1/m/xylem/text', (b) => {
     if (typeof b.text !== 'string') throw v1Error(400, 'bad-request', 'text가 없어요');

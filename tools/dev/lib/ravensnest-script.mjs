@@ -14,10 +14,10 @@ export const hashState = (state) => crypto.createHash('sha256').update(canonical
 export const T0 = 1765800000000;
 
 export function envelope(state, { seq = 1, sentAt = T0 + seq * 1000, rollback = false } = {}) {
-  return { v: 1, kind: 'snapshot', sentAt, seq, hash: hashState(state), rollback, state };
+  return { v: 2, kind: 'snapshot', sentAt, seq, hash: hashState(state), rollback, state };
 }
 export function heartbeat(state, { seq = 1, sentAt = T0 + seq * 1000 } = {}) {
-  return { v: 1, kind: 'heartbeat', sentAt, seq, hash: hashState(state) };
+  return { v: 2, kind: 'heartbeat', sentAt, seq, hash: hashState(state) };
 }
 export const fileText = (env) => `${canonicalJSON(env)}\n`;
 
@@ -31,24 +31,42 @@ const weapons = () => [
 const wingman = (id, area, o = {}) => ({ id, area, highGround: false, lines: [50, 50, 50, 50, 50], maxPerLine: 50, movesLeft: 2, acted: false, retired: false, ...o });
 const mob = (n, area, lines, o = {}) => ({ n, area, highGround: false, lines, maxPerLine: 20, alive: lines.some((x) => x > 0), ...o });
 const bossParts = (core = [50, 50, 50], wing = [70]) => [part('core', core, 50, !core.some((x) => x > 0)), part('wing_r', wing, 70), part('wing_l', wing, 70), part('tail', [70], 70)];
+const MAP = { cols: 6, rows: 6, open: ['B2', 'C3', 'C5', 'D3', 'D4', 'D6', 'E5', 'F3', 'F4'], highGround: ['F3'] };
 
 export const EMPTY = {
-  empty: true, attempt: null, campaign: { coam: 125000, level: 11, callsign: null }, squad: null, enemies: null,
-  markers: [], order: [], activeTurn: null, pending: null, toasts: [], settlement: null,
+  campaignPhase: 'contracts',
+  empty: true,
+  attempt: null,
+  campaign: { coam: 125000, level: 11, callsign: null, step: 1, selectedBuild: 'stock' },
+  map: null,
+  squad: null,
+  enemies: null,
+  markers: [],
+  order: [],
+  activeTurn: null,
+  pending: null,
+  toasts: [],
+  settlement: null,
+  garage: null,
+  contracts: null,
+  oracle: null,
+  recap: [],
 };
 
 function base(revision, o = {}) {
   return {
+    campaignPhase: 'in_mission',
     empty: false,
-    attempt: { id: 7, missionId: 'illegal-entry', phase: 'BATTLE', round: 1, revision },
-    campaign: { coam: 125000, level: 11, callsign: null },
+    attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'BATTLE', round: 1, revision },
+    campaign: { coam: 125000, level: 11, callsign: null, step: 1, selectedBuild: 'stock' },
+    map: MAP,
     squad: {
-      pilot: { area: 'C3', highGround: false, retired: false, enPool: [3, 5, 2, 6], enMax: 5, parts: pilotParts(), weapons: weapons() },
+      pilot: { area: 'C3', highGround: false, retired: false, enPool: [3, 5, 2, 6], enMax: 5, parts: pilotParts(), weapons: weapons(), disabledReasons: [] },
       wingmen: [wingman('W1', 'D3'), wingman('W2', 'D4')],
       shared: { kits: 5, refills: 5, mentalLoad: 10, destructions: 0 },
     },
     enemies: { mobs: [mob(1, 'B2', [20, 20]), mob(3, 'C5', [20, 20]), mob(5, 'D6', [20, 20]), mob(7, 'F4', [20, 20])], mobsAnalyzed: false, boss: null },
-    markers: [{ id: 1, area: 'B2', done: false }, { id: 2, area: 'C5', done: false }, { id: 3, area: 'E5', done: false }],
+    markers: [{ id: 1, area: 'B2', kind: 'standard', done: false }, { id: 2, area: 'C5', kind: 'standard', done: false }, { id: 3, area: 'E5', kind: 'standard', done: false }],
     order: [
       { unit: 'pilot', card: 'K♠', played: false, active: true },
       { unit: 'W1', card: '9♥', played: false, active: false },
@@ -59,13 +77,17 @@ function base(revision, o = {}) {
     pending: null,
     toasts: [],
     settlement: null,
+    garage: null,
+    contracts: null,
+    oracle: null,
+    recap: [],
     ...o,
   };
 }
 const toast = (seq, kind, text) => ({ seq, kind, text });
 
 export const BRIEFING = base(1, {
-  attempt: { id: 7, missionId: 'illegal-entry', phase: 'BRIEFING', round: 0, revision: 1 },
+  attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'BRIEFING', round: 0, revision: 1 },
   enemies: { mobs: [], mobsAnalyzed: false, boss: null }, order: [], activeTurn: null,
   toasts: [toast(1, 'phase', '브리핑 시작')],
 });
@@ -76,24 +98,24 @@ export const BATTLE_R1 = base(3, {
 });
 const R2_MOBS = [mob(1, 'B2', [20, 20]), mob(3, 'C5', [0, 0]), mob(5, 'D6', [20, 20]), mob(7, 'F4', [20, 20])];
 export const BATTLE_R2 = base(4, {
-  attempt: { id: 7, missionId: 'illegal-entry', phase: 'BATTLE', round: 2, revision: 4 },
+  attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'BATTLE', round: 2, revision: 4 },
   enemies: { mobs: R2_MOBS, mobsAnalyzed: false, boss: null },
-  markers: [{ id: 1, area: 'B2', done: true }, { id: 2, area: 'C5', done: false }, { id: 3, area: 'E5', done: false }],
+  markers: [{ id: 1, area: 'B2', kind: 'standard', done: true }, { id: 2, area: 'C5', kind: 'standard', done: false }, { id: 3, area: 'E5', kind: 'standard', done: false }],
   toasts: [toast(5, 'marker', '마커 1 완료')],
 });
 export const BATTLE_R3 = base(5, {
-  attempt: { id: 7, missionId: 'illegal-entry', phase: 'BATTLE', round: 3, revision: 5 },
+  attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'BATTLE', round: 3, revision: 5 },
   enemies: { mobs: R2_MOBS.map((m) => ({ ...m, lines: m.n === 5 ? [0, 0] : m.lines, alive: m.n === 1 || m.n === 7 })), mobsAnalyzed: true, boss: null },
-  markers: [{ id: 1, area: 'B2', done: true }, { id: 2, area: 'C5', done: true }, { id: 3, area: 'E5', done: true }, { id: 4, area: 'F3', done: false }],
+  markers: [{ id: 1, area: 'B2', kind: 'standard', done: true }, { id: 2, area: 'C5', kind: 'standard', done: true }, { id: 3, area: 'E5', kind: 'standard', done: true }, { id: 4, area: 'F3', kind: 'standard', done: false }],
   toasts: [toast(6, 'marker', '마커 3 완료'), toast(7, 'info', '새 목표 확인')],
 });
 const bossArrived = (revision, o = {}) => base(revision, {
-  attempt: { id: 7, missionId: 'illegal-entry', phase: 'BATTLE', round: 4, revision },
+  attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'BATTLE', round: 4, revision },
   enemies: {
     mobs: [mob(1, 'B2', [20, 20]), mob(7, 'F4', [0, 0])], mobsAnalyzed: true,
     boss: { id: 'ah12', level: 9, area: 'F3', highGround: true, parts: bossParts(), turnBonus: 2, analyzed: false, baseEvasion: null, revealedFaces: [], ...(o.boss || {}) },
   },
-  markers: [{ id: 1, area: 'B2', done: true }, { id: 2, area: 'C5', done: true }, { id: 3, area: 'E5', done: true }, { id: 4, area: 'F3', done: true }],
+  markers: [{ id: 1, area: 'B2', kind: 'standard', done: true }, { id: 2, area: 'C5', kind: 'standard', done: true }, { id: 3, area: 'E5', kind: 'standard', done: true }, { id: 4, area: 'F3', kind: 'standard', done: true }],
   order: [
     { unit: 'pilot', card: 'Q♦', played: false, active: true },
     { unit: 'boss', card: '10♣', played: false, active: false },
@@ -108,10 +130,10 @@ export const AH12_ANALYZED = bossArrived(7, {
   toasts: [toast(9, 'check', 'AH12 해석 성공'), toast(10, 'attack', 'RF-024 → AH12 · 1히트 · 우익 명중')],
 });
 export const SETTLED = base(8, {
-  attempt: { id: 7, missionId: 'illegal-entry', phase: 'SETTLED', round: 5, revision: 8 },
-  campaign: { coam: 158300, level: 12, callsign: '레이븐' },
+  attempt: { id: 7, missionId: 'illegal-entry', sourceType: 'pack', phase: 'SETTLED', round: 5, revision: 8 },
+  campaign: { coam: 158300, level: 12, callsign: '레이븐', step: 1, selectedBuild: 'stock' },
   enemies: { mobs: [], mobsAnalyzed: true, boss: { id: 'ah12', level: 9, area: 'F3', highGround: true, parts: bossParts([0, 0, 0], [0]).map((p) => ({ ...p, lines: p.lines.map(() => 0), destroyed: true })), turnBonus: 2, analyzed: true, baseEvasion: 6, revealedFaces: [{ face: 2, part: 'core' }] } },
-  markers: [{ id: 1, area: 'B2', done: true }, { id: 2, area: 'C5', done: true }, { id: 3, area: 'E5', done: true }, { id: 4, area: 'F3', done: true }],
+  markers: [{ id: 1, area: 'B2', kind: 'standard', done: true }, { id: 2, area: 'C5', kind: 'standard', done: true }, { id: 3, area: 'E5', kind: 'standard', done: true }, { id: 4, area: 'F3', kind: 'standard', done: true }],
   order: [], activeTurn: null, pending: null,
   toasts: [toast(11, 'phase', '임무 성공')],
   settlement: { success: true, rounds: 5, signedTotal: 33300, credit: 33300, coam: 158300, level: 12 },
@@ -123,5 +145,5 @@ export const SCRIPT = [BRIEFING, BATTLE_START, BATTLE_R1, BATTLE_R2, BATTLE_R3, 
 export const BOSS_FROM = SCRIPT.indexOf(AH12_ARRIVED);
 export const CALLSIGN_FROM = SCRIPT.indexOf(SETTLED);
 
-// The golden files are Builder A's (RavensNest/test/fixtures/overlay), copied verbatim: nothing here writes them.
-export const FIXTURE_DIR = new URL('../fixtures/ravensnest/', import.meta.url);
+// The golden files are Builder A's (RavensNest/test/fixtures/overlay/v2), copied verbatim: nothing here writes them.
+export const FIXTURE_DIR = new URL('../fixtures/ravensnest/v2/', import.meta.url);

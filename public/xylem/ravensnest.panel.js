@@ -34,6 +34,8 @@ export function mount(el, x) {
         <div class="hint" id="rnInfo"></div>
         <div class="row" style="margin-top:8px"><button class="btn big" id="rnToggle">…</button></div>
         <div class="row" style="margin-top:8px">
+          <button class="btn ghost sm" id="rnMode">화면 모드: 풀스크린 씬</button>
+          <button class="btn ghost sm" id="rnSubClear">자막 지우기</button>
           <button class="btn ghost sm" id="rnToasts">토스트 지우기</button>
           <button class="btn ghost sm" id="rnClear">연결 지우기</button>
         </div>
@@ -136,6 +138,9 @@ export function mount(el, x) {
     const t = $('rnToggle');
     t.className = `btn big${data.visible ? ' on' : ''}`;
     text(t, data.visible ? '👁 오버레이 표시 중 (누르면 숨기기)' : '🚫 오버레이 숨김 (누르면 표시)');
+    const mode = data.layoutMode === 'compact' ? 'compact' : 'scene';
+    text($('rnMode'), mode === 'compact' ? '화면 모드: 상단 컴팩트' : '화면 모드: 풀스크린 씬');
+    $('rnSubClear').disabled = !data.subtitle;
     $('rnToasts').disabled = !data.toasts;
     $('rnClear').disabled = b.status === 'waiting';
     renderActive();
@@ -162,6 +167,8 @@ export function mount(el, x) {
   const stopClock = () => { if (clock !== null) { clearInterval(clock); clock = null; } };
 
   $('rnToggle').addEventListener('click', () => call('/api/ravensnest/visibility', { visible: !data?.visible }));
+  $('rnMode').addEventListener('click', () => call('/api/ravensnest/settings', { settings: { layoutMode: data?.layoutMode === 'compact' ? 'scene' : 'compact' } }));
+  $('rnSubClear').addEventListener('click', () => call('/api/ravensnest/subtitle-clear'));
   $('rnToasts').addEventListener('click', () => call('/api/ravensnest/toasts-clear'));
   $('rnClear').addEventListener('click', () => call('/api/ravensnest/clear'));
   $('rnNotices').addEventListener('change', (e) => call('/api/ravensnest/settings', { settings: { notices: e.target.checked } }));

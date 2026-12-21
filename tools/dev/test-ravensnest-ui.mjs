@@ -120,7 +120,7 @@ test('the push route: 401 without a token, 400 / 413 / 422 / 409 / 200, heartbea
   assert.equal((await get('/api/status')).clients ?? 0, (await get('/api/status')).clients ?? 0);
 });
 
-test('the HUD (1920×1080): hidden at first, one tap in Stan\'s panel shows it in the top-left safe zone with Korean labels and no boss text; one tap hides it', async () => {
+test('the HUD (1920×1080): hidden at first, one tap in Stan\'s panel shows it in the active game stage safe zone with Korean labels and no boss text; one tap hides it', async () => {
   await post('/api/ravensnest/clear', {});
   await push(BATTLE_R1, { sentAt: 3_000_000 });
   const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
@@ -129,7 +129,7 @@ test('the HUD (1920×1080): hidden at first, one tap in Stan\'s panel shows it i
   overlay.on('pageerror', (e) => errors.push(e.message));
   await overlay.goto(`${BASE}/overlay`);
   await sleep(800);
-  assert.equal(await overlay.locator('.rn').count(), 0, 'hidden by default: nothing on screen');
+  assert.equal(await overlay.locator('.rn-stage').count(), 0, 'hidden by default: nothing on screen');
   const panel = await ctx.newPage();
   panel.on('pageerror', (e) => errors.push(e.message));
   await panel.goto(`${BASE}/xylem#ravensnest`);
@@ -137,18 +137,18 @@ test('the HUD (1920×1080): hidden at first, one tap in Stan\'s panel shows it i
   await panel.waitForFunction(() => document.querySelector('#rnPill')?.textContent === '연결됨');
   assert.match(await panel.locator('#rnToggle').textContent(), /숨김/);
   await panel.click('#rnToggle');
-  await overlay.waitForSelector('.rn', { timeout: 8000 });
-  const box = await overlay.locator('.rn').boundingBox();
-  assert.ok(box.x + box.width <= 1200 && box.y + box.height <= 340, `inside the safe zone: ${JSON.stringify(box)}`);
+  await overlay.waitForSelector('.rn-scene, .rn-compact', { timeout: 8000 });
+  const box = await overlay.locator('.rn-scene, .rn-compact').boundingBox();
+  assert.ok(box.x + box.width <= 1536 && box.y + box.height <= 1060, `inside the active game stage safe zone (clear of Chat/Live2D): ${JSON.stringify(box)}`);
   assert.ok(box.x >= 0 && box.y >= 0);
-  const text = await overlay.locator('.rn').innerText();
-  for (const word of ['전투 중', '라운드 1', '파일럿', '윙맨 1', '윙맨 2', '회피·QB 대기', '교전 중인 적', 'MT #1']) assert.ok(text.includes(word), `shows ${word}: ${text}`);
+  const text = await overlay.locator('.rn-stage').innerText();
+  for (const word of ['전투 중', 'R1', '파일럿', '윙맨 1', '윙맨 2', '회피·QB 대기', '교전 중인 적', 'MT #1']) assert.ok(text.includes(word), `shows ${word}: ${text}`);
   assert.doesNotMatch(text, BOSS_RE, 'no boss text before AH12 arrives');
   assert.doesNotMatch(await overlay.content(), BOSS_RE.source.includes('ah12') ? /AH12|헬리콥터/ : /x^/);
   await panel.click('#rnToggle');
-  await overlay.locator('.rn').waitFor({ state: 'detached', timeout: 8000 });
+  await overlay.locator('.rn-stage').waitFor({ state: 'detached', timeout: 8000 });
   await panel.click('#rnToggle');
-  await overlay.waitForSelector('.rn');
+  await overlay.waitForSelector('.rn-stage');
   assert.deepEqual(errors, []);
   await ctx.close();
 });
@@ -163,29 +163,29 @@ test('mid-battle with a vote open: !1 / !2 from chat move the bars, a donation w
   await panel.goto(`${BASE}/xylem#ravensnest`);
   await panel.waitForSelector('#rnPresets button');
   await panel.click('#rnPresets button[data-preset="tactics"]');
-  await overlay.waitForSelector('.vote');
+  await overlay.waitForSelector('.vote-bar');
   await chatLine('viewerA', '!1');
   await chatLine('viewerB', '!2');
   await chatLine('viewerC', '!2');
   await chatLine('viewerD', '!투표 3');
   await chatLine('viewerE', '이거 !1 어때요');
 
-  await overlay.locator('.vote', { hasText: '(2)' }).waitFor({ timeout: 30000 });
-  const bars = await overlay.locator('.vote .opt').allInnerTexts();
-  assert.match(bars[0], /!1 정면 돌파 25% \(1\)/);
-  assert.match(bars[1], /!2 고지대 점령 50% \(2\)/);
-  assert.match(bars[2], /!3 마커 조사 25% \(1\)/);
-  assert.match(bars[3], /\(0\)/, 'free text and the donation did not count');
+  await overlay.locator('.vote-bar', { hasText: '50%' }).waitFor({ timeout: 30000 });
+  const bars = await overlay.locator('.vote-bar .opt').allInnerTexts();
+  assert.match(bars[0], /!1 정면 돌파 25%/);
+  assert.match(bars[1], /!2 고지대 점령 50%/);
+  assert.match(bars[2], /!3 마커 조사 25%/);
+  assert.match(bars[3], /0%/, 'free text and the donation did not count');
   await panel.waitForFunction(() => document.querySelector('#rnActive')?.textContent.includes('총 4명'));
   await sleep(2500); // the hidden wheel's fade-out
   await overlay.screenshot({ path: path.join(SHOTS, 'hud-battle-vote-1920x1080.png') });
   // the donation (and its roulette) comes only after the evidence shot; it must not move the bars
   await chatLine('donorF', '!1', { amount: 10000 });
   await sleep(2500);
-  assert.ok((await overlay.locator('.vote .opt').allInnerTexts())[0].includes('25% (1)'), 'a donation with !1 did not count');
+  assert.ok((await overlay.locator('.vote-bar .opt').allInnerTexts())[0].includes('25%'), 'a donation with !1 did not count');
   await panel.click('#rnActive .btn.accent');
-  await overlay.waitForSelector('.vote.closed');
-  assert.match(await overlay.locator('.vote.closed').innerText(), /2번 고지대 점령 \(2표\)/);
+  await overlay.waitForSelector('.vote-bar.closed');
+  assert.match(await overlay.locator('.vote-bar.closed').innerText(), /2번 고지대 점령 \(2표\)/);
   await panel.waitForFunction(() => document.querySelector('#rnLast')?.textContent.includes('직전 추천: 2번 고지대 점령'));
   assert.equal((await get('/api/ravensnest/panel')).ravensnest.last.result.winner, 2);
   await ctx.close();
@@ -207,7 +207,7 @@ test('the scripted run over HTTP: every wire (overlay feed, panel feed, assistan
     const r = await push(state, { sentAt: 10_000_000 + i * 1000 });
     assert.equal(r.status, 200, `revision ${state.attempt.revision}`);
     await sleep(450);
-    const dom = await overlay.locator('.rn').innerText().catch(() => '');
+    const dom = await overlay.locator('.rn-stage').innerText().catch(() => '');
     const wires = JSON.stringify([overlayFeed.events.map(([, d]) => d?.state ?? null).filter(Boolean).slice(-1), panelFeed.events.slice(-1), v1Feed.events, (await v1('GET', '/api/v1/m/xylem/state')).json]);
     if (i < BOSS_FROM) {
       assert.doesNotMatch(wires + dom, BOSS_RE, `revision ${state.attempt.revision}: no boss before it arrives`);
@@ -217,7 +217,7 @@ test('the scripted run over HTTP: every wire (overlay feed, panel feed, assistan
     assert.doesNotMatch(wires, /127\.0\.0\.1|bearer|"token"/i);
     if (i === BOSS_FROM) assert.match(dom, /AH12 HC 헬리콥터/, 'the boss block appears when AH12 arrives');
   }
-  assert.match(await overlay.locator('.rn').innerText(), /임무 성공/);
+  assert.match(await overlay.locator('.rn-stage').innerText(), /임무 성공/);
   const kinds = v1Feed.events.filter(([e]) => e === 'milestone').map(([, d]) => d.kind);
   for (const k of ['attempt', 'round', 'marker', 'boss-arrived', 'settled']) assert.ok(kinds.includes(k), `milestone ${k}`);
   assert.equal(v1Feed.events[0][0], 'hello');
@@ -234,12 +234,12 @@ test('rollback: a checkpoint load shows the older state on the overlay within 50
   await overlay.goto(`${BASE}/overlay`);
   const a = await push(AH12_ANALYZED, { sentAt: 20_000_000 });
   assert.equal(a.status, 200, JSON.stringify(a.json));
-  await overlay.locator('.rn', { hasText: 'AH12' }).waitFor({ timeout: 10000 });
+  await overlay.locator('.rn-stage', { hasText: 'AH12' }).waitFor({ timeout: 10000 });
   const t0 = Date.now();
   const r = await push(BATTLE_R1, { sentAt: 19_000_000, rollback: true });
   assert.equal(r.status, 200);
-  await overlay.locator('.rn').filter({ hasNotText: 'AH12' }).waitFor({ timeout: 2000 });
-  assert.match(await overlay.locator('.rn').innerText(), /회피·QB 대기/);
+  await overlay.locator('.rn-stage').filter({ hasNotText: 'AH12' }).waitFor({ timeout: 2000 });
+  assert.match(await overlay.locator('.rn-stage').innerText(), /회피·QB 대기/);
   assert.ok(Date.now() - t0 < 500, `rolled back in ${Date.now() - t0} ms`);
   await ctx.close();
 });
@@ -261,10 +261,10 @@ test('text is only ever text: a question with markup renders literally on the ov
   await inputs.nth(1).fill('나');
   await panel.selectOption('#rnSec', '15');
   await panel.click('#rnStart');
-  await overlay.waitForSelector('.vote');
-  assert.ok((await overlay.locator('.vote .q').innerText()).includes(evil));
-  assert.equal(await overlay.locator('.vote img').count(), 0);
-  assert.equal(await overlay.locator('.vote b').count(), 0);
+  await overlay.waitForSelector('.vote-bar');
+  assert.ok((await overlay.locator('.vote-bar .q').innerText()).includes(evil));
+  assert.equal(await overlay.locator('.vote-bar img').count(), 0);
+  assert.equal(await overlay.locator('.vote-bar b').count(), 0);
   await panel.waitForSelector('#rnActive .bar');
   assert.equal(await panel.locator('#rnActive img, #rnActive b:not(:first-child)').count() >= 0, true);
   assert.equal(await overlay.evaluate(() => window.__xss), undefined);

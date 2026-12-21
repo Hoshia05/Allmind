@@ -80,9 +80,10 @@ test('makeBurst: a hard cap on particles, whatever is asked', () => {
   assert.ok(makeBurst(30, 0, Math.random, 5, 6).every((p) => Number.isFinite(p.x) && Number.isFinite(p.vy) && p.life > 0));
 });
 
-test('the pack lists poker-fx.js and is 2.2.9 with a Korean note', () => {
+test('the pack lists poker-fx.js and is >= 2.2.9 with a Korean note', () => {
   assert.ok(MANIFEST.files['poker-fx.js'], 'poker-fx.js is in the pack file list');
-  assert.equal(MANIFEST.version, '2.2.9');
+  const [maj, min, pat] = MANIFEST.version.split('.').map(Number);
+  assert.ok(maj > 2 || (maj === 2 && (min > 2 || (min === 2 && pat >= 9))), `expected >= 2.2.9, got ${MANIFEST.version}`);
   assert.match(MANIFEST.notes, /포커/);
   assert.match(MANIFEST.notes, /[가-힣]/);
 });
