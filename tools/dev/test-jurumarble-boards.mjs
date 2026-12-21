@@ -4,6 +4,12 @@ import { CHANCE_DECK, DEFAULT_BOARD, TILE_TYPES, toSober, validateBoard } from '
 
 const clone = () => structuredClone(DEFAULT_BOARD);
 const assertError = (board, expected) => assert.ok(validateBoard(board).includes(expected), `expected ${JSON.stringify(validateBoard(board))} to include ${expected}`);
+const textOf = (value) => {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(textOf);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(textOf);
+  return [];
+};
 
 test('default board is valid and its sober version has no drink tiles', () => {
   assert.deepEqual(validateBoard(DEFAULT_BOARD), []);
@@ -13,13 +19,24 @@ test('default board is valid and its sober version has no drink tiles', () => {
   assert.ok(sober.tiles.some((tile) => tile.type === 'mission'));
 });
 
-test('chance deck has at least 16 cards and drink effects provide sober text', () => {
+test('chance deck has at least 16 cards, drink effects provide sober text, and sober conversion never grants a pass', () => {
   assert.ok(CHANCE_DECK.length >= 16);
   for (const card of CHANCE_DECK) {
     if (card.effect.kind === 'allDrink') assert.equal(typeof card.soberText, 'string', `${card.id} needs soberText`);
   }
-  const sober = toSober(DEFAULT_BOARD, CHANCE_DECK);
-  assert.equal(sober.chanceDeck.some((card) => card.effect.kind === 'allDrink'), false);
+  const sober = toSober(DEFAULT_BOARD);
+  const soberById = new Map(sober.chanceDeck.map((card) => [card.id, card]));
+  for (const card of CHANCE_DECK.filter((item) => item.effect.kind === 'allDrink')) {
+    const converted = soberById.get(card.id);
+    assert.equal(converted.effect.kind, 'mission', `${card.id} must become a mission, not a pass`);
+    assert.equal(converted.text, card.soberText, `${card.id} must show its sober mission`);
+  }
+});
+
+test('default content has 8–10 drink tiles and no optional wording', () => {
+  assert.ok(DEFAULT_BOARD.tiles.filter((tile) => tile.type === 'drink').length >= 8);
+  assert.ok(DEFAULT_BOARD.tiles.filter((tile) => tile.type === 'drink').length <= 10);
+  assert.equal(textOf([DEFAULT_BOARD, CHANCE_DECK]).some((text) => text.includes('원하면')), false);
 });
 
 test('exports the fixed tile types', () => {
@@ -63,3 +80,9 @@ test('rejects boards with fewer than 3 chance tiles', () => {
   assertError(board, 'board needs at least 3 chance tiles');
 });
 
+test('accepts mission chance effects and rejects unknown chance effect kinds', () => {
+  const board = { ...clone(), chanceDeck: [{ id: 'mission-card', text: '성대모사를 해요.', effect: { kind: 'mission' } }] };
+  assert.deepEqual(validateBoard(board), []);
+  board.chanceDeck[0].effect.kind = 'unknown';
+  assert.ok(validateBoard(board).some((error) => error.includes('chance card mission-card')));
+});

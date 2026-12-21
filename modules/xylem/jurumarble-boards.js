@@ -6,58 +6,60 @@ export const DEFAULT_BOARD = {
   id: 'honhap-v1',
   name: '혼합',
   tiles: [
-    tile('start', 'start', '출발', '출발점을 지나면 모두 건배해요.'),
-    tile('t01', 'mission', '박수 세 번', '리듬에 맞춰 박수를 세 번 쳐요.'),
-    tile('t02', 'drink', '한 모금', '원하는 음료를 한 모금 마셔요.', { amount: 'sip', target: 'self', soberText: '좋아하는 노래 제목을 말해요.' }),
+    tile('start', 'start', '출발', '출발점을 지나면 모두 잔을 들고 건배해요.'),
+    tile('t01', 'mission', '애교 한 컷', '카메라를 보고 귀여운 하트를 날려요.'),
+    tile('t02', 'drink', '한 모금', '자신이 한 모금 마셔요.', { amount: 'sip', target: 'self', soberText: '고양이처럼 야옹 하고 손하트를 해요.' }),
     tile('t03', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
-    tile('t04', 'pick', '칭찬 한마디', '다른 참가자 한 명에게 칭찬을 건네요.'),
-    tile('t05', 'penalty', '벌칙', '차례가 되면 벌칙을 골라요.', { target: 'self' }),
-    tile('t06', 'blank', '빈칸', '이번 칸은 편하게 쉬어요.'),
+    tile('t04', 'pick', '지목 한 모금', '참가자 한 명을 지목해 한 모금 마시게 해요.'),
+    tile('t05', 'drink', '왼쪽 한 잔', '왼쪽 참가자가 한 잔 마셔요.', { amount: 'glass', target: 'left', soberText: '왼쪽 참가자가 애교 포즈를 해요.' }),
+    tile('t06', 'penalty', '벌칙', '채팅이 고른 벌칙을 수행해요.', { target: 'self' }),
     tile('rest', 'rest', '휴게소', '한 차례 쉬어 가요.'),
-    tile('t08', 'drink', '함께 한 모금', '모두 원하면 한 모금씩 마셔요.', { amount: 'sip', target: 'all', soberText: '모두 돌아가며 좋아하는 계절을 말해요.' }),
-    tile('t09', 'mission', '빠른 소개', '자신을 세 단어로 소개해요.'),
+    tile('t08', 'drink', '모두 건배', '모두 한 모금 마셔요.', { amount: 'sip', target: 'all', soberText: '모두 동시에 카메라에 손하트를 해요.' }),
+    tile('t09', 'mission', '성대모사', '유명한 동물 소리를 하나 흉내 내요.'),
     tile('t10', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
-    tile('t11', 'penalty', '벌칙', '차례가 되면 벌칙을 골라요.', { target: 'pick' }),
-    tile('t12', 'pick', '손가락 투표', '주제를 정하고 다 같이 손가락으로 골라요.'),
-    tile('t13', 'mission', '흥얼흥얼', '노래 한 소절을 작게 흥얼거려요.'),
+    tile('t11', 'drink', '오른쪽 원샷', '오른쪽 참가자가 원샷해요.', { amount: 'shot', target: 'right', soberText: '오른쪽 참가자가 5초 동안 로봇처럼 말해요.' }),
+    tile('t12', 'pick', '지목 미션', '참가자 한 명을 지목해 애교 대사를 시켜요.'),
+    tile('t13', 'mission', '채팅 단어', '채팅이 정한 단어를 넣어 짧은 광고를 해요.'),
     tile('chance', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
-    tile('t15', 'drink', '한 잔 선택', '원하면 잔 음료를 한 잔 마셔요.', { amount: 'glass', target: 'self', soberText: '오늘의 기분을 색깔로 표현해요.' }),
-    tile('t16', 'blank', '빈칸', '이번 칸은 편하게 쉬어요.'),
-    tile('t17', 'mission', '표정 연기', '기쁜 표정을 3초 보여줘요.'),
-    tile('t18', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
-    tile('t19', 'pick', '주제 선택', '가고 싶은 여행 계절을 골라 말해요.'),
-    tile('t20', 'drink', '한 모금', '원하는 음료를 한 모금 마셔요.', { amount: 'sip', target: 'self', soberText: '최근에 본 하늘 모양을 이야기해요.' }),
-    tile('oneshot', 'oneshot', '원샷', '벌칙이 두 배가 되는 칸이에요.'),
-    tile('t22', 'mission', '손 인사', '카메라를 보고 손을 흔들어요.'),
-    tile('t23', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
-    tile('t24', 'drink', '함께 건배', '원하면 모두 한 모금씩 마셔요.', { amount: 'sip', target: 'all', soberText: '모두 한 단어씩 이어서 이야기를 만들어요.' }),
-    tile('t25', 'blank', '빈칸', '이번 칸은 편하게 쉬어요.'),
-    tile('t26', 'mission', '응원 한마디', '다음 참가자에게 응원 한마디를 해요.'),
+    tile('t15', 'penalty', '벌칙', '채팅이 고른 벌칙을 수행해요.', { target: 'pick' }),
+    tile('t16', 'drink', '두 모금', '자신이 두 모금 마셔요.', { amount: 'sip', target: 'self', soberText: '자신의 필살기를 3초 연기해요.' }),
+    tile('t17', 'mission', '뉴스 진행', '방금 일을 긴급 뉴스처럼 전해요.'),
+    tile('t18', 'drink', '지목 한 잔', '참가자 한 명을 지목해 한 잔 마시게 해요.', { amount: 'glass', target: 'pick', soberText: '참가자 한 명을 지목해 성대모사를 부탁해요.' }),
+    tile('t19', 'pick', '지목 원샷', '참가자 한 명을 지목해 원샷하게 해요.'),
+    tile('t20', 'blank', '빈칸', '이번 칸은 편하게 쉬어요.'),
+    tile('oneshot', 'oneshot', '원샷', '다음 벌칙의 강도가 두 배가 돼요.'),
+    tile('t22', 'mission', '엔딩 포즈', '오늘 방송의 엔딩 포즈를 보여줘요.'),
+    tile('t23', 'drink', '함께 한 잔', '모두 한 잔 마셔요.', { amount: 'glass', target: 'all', soberText: '모두 동시에 승리 포즈를 지어요.' }),
+    tile('t24', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
+    tile('t25', 'mission', '캐릭터 대사', '자신의 캐릭터 대사를 과장해서 말해요.'),
+    tile('t26', 'drink', '지목 한 모금', '참가자 한 명을 지목해 한 모금 마시게 해요.', { amount: 'sip', target: 'pick', soberText: '참가자 한 명을 지목해 손하트를 받아요.' }),
     tile('t27', 'chance', '찬스', '찬스 카드를 한 장 뽑아요.'),
   ],
 };
 
 export const CHANCE_DECK = [
   { id: 'c01', text: '두 칸 앞으로 가요.', effect: { kind: 'move', steps: 2 } },
-  { id: 'c02', text: '한 칸 뒤로 가요.', effect: { kind: 'move', steps: -1 } },
-  { id: 'c03', text: '네 칸 앞으로 가요.', effect: { kind: 'move', steps: 4 } },
-  { id: 'c04', text: '두 칸 뒤로 가요.', effect: { kind: 'move', steps: -2 } },
+  { id: 'c02', text: '모두 한 모금 마셔요.', effect: { kind: 'allDrink', amount: 'sip' }, soberText: '모두 애교 포즈를 해요.' },
+  { id: 'c03', text: '한 칸 뒤로 가요.', effect: { kind: 'move', steps: -1 } },
+  { id: 'c04', text: '참가자 한 명을 지목해 성대모사를 시켜요.', effect: { kind: 'pick' } },
   { id: 'c05', text: '원하는 참가자와 자리를 바꿔요.', effect: { kind: 'swap' } },
   { id: 'c06', text: '이번 벌칙을 면제해요.', effect: { kind: 'pass' } },
-  { id: 'c07', text: '원하면 모두 한 모금씩 마셔요.', effect: { kind: 'allDrink', amount: 'sip' }, soberText: '모두 좋아하는 간식을 하나씩 말해요.' },
-  { id: 'c08', text: '참가자 한 명을 골라요.', effect: { kind: 'pick' } },
+  { id: 'c07', text: '모두 한 모금 마셔요.', effect: { kind: 'allDrink', amount: 'sip' }, soberText: '모두 동시에 손하트를 해요.' },
+  { id: 'c08', text: '모두 한 잔 마셔요.', effect: { kind: 'allDrink', amount: 'glass' }, soberText: '참가자 한 명을 지목해 귀여운 표정을 부탁해요.' },
   { id: 'c09', text: '출발로 이동해요.', effect: { kind: 'goto', index: 0 } },
   { id: 'c10', text: '세 칸 앞으로 가요.', effect: { kind: 'move', steps: 3 } },
-  { id: 'c11', text: '원하는 참가자와 자리를 바꿔요.', effect: { kind: 'swap' } },
-  { id: 'c12', text: '원하면 모두 한 모금씩 마셔요.', effect: { kind: 'allDrink', amount: 'sip' }, soberText: '모두 오늘의 날씨를 한 단어로 말해요.' },
+  { id: 'c11', text: '참가자 한 명을 지목해 손하트를 받아요.', effect: { kind: 'pick' } },
+  { id: 'c12', text: '모두 원샷해요.', effect: { kind: 'allDrink', amount: 'shot' }, soberText: '모두 동물 소리를 한 번씩 내요.' },
   { id: 'c13', text: '휴게소로 이동해요.', effect: { kind: 'goto', index: 7 } },
-  { id: 'c14', text: '이번 벌칙을 면제해요.', effect: { kind: 'pass' } },
+  { id: 'c14', text: '다음 차례까지 면제권을 보관해요.', effect: { kind: 'pass' } },
   { id: 'c15', text: '한 칸 앞으로 가요.', effect: { kind: 'move', steps: 1 } },
-  { id: 'c16', text: '원하면 모두 한 모금씩 마셔요.', effect: { kind: 'allDrink', amount: 'sip' }, soberText: '다 같이 짧은 응원 구호를 만들어요.' },
+  { id: 'c16', text: '채팅이 고른 단어로 5초 광고를 해요.', effect: { kind: 'mission' } },
+  { id: 'c17', text: '두 칸 뒤로 가요.', effect: { kind: 'move', steps: -2 } },
+  { id: 'c18', text: '네 칸 앞으로 가요.', effect: { kind: 'move', steps: 4 } },
 ];
 
 const soberCard = (card) => card.effect?.kind === 'allDrink'
-  ? { ...card, text: card.soberText, effect: { kind: 'pass' }, sober: true }
+  ? { ...card, text: card.soberText, effect: { kind: 'mission' }, sober: true }
   : { ...card };
 
 export function toSober(board) {
@@ -66,6 +68,29 @@ export function toSober(board) {
     ? { ...item, type: 'mission', label: '미션', text: item.soberText }
     : { ...item });
   return { ...board, tiles, chanceDeck: CHANCE_DECK.map(soberCard) };
+}
+
+const CHANCE_KINDS = ['move', 'goto', 'swap', 'pass', 'allDrink', 'pick', 'mission'];
+function validateChanceDeck(deck) {
+  const errors = [];
+  if (!Array.isArray(deck)) return ['chance deck must be an array'];
+  const ids = new Set();
+  for (const card of deck) {
+    if (!card || typeof card !== 'object') { errors.push('chance card must be an object'); continue; }
+    if (typeof card.id !== 'string' || !card.id.trim()) errors.push('chance card needs an id');
+    else if (ids.has(card.id)) errors.push('chance card ids must be unique');
+    else ids.add(card.id);
+    if (typeof card.text !== 'string' || !card.text.trim() || Array.from(card.text).length > 60) errors.push(`chance card ${card.id ?? '?'} text is invalid`);
+    const effect = card.effect;
+    if (!effect || !CHANCE_KINDS.includes(effect.kind)) { errors.push(`chance card ${card.id ?? '?'} has an invalid effect kind`); continue; }
+    if (effect.kind === 'move' && (!Number.isInteger(effect.steps) || effect.steps < -6 || effect.steps > 6 || effect.steps === 0)) errors.push(`chance card ${card.id} has invalid move steps`);
+    if (effect.kind === 'goto' && (!Number.isInteger(effect.index) || effect.index < 0 || effect.index > 27)) errors.push(`chance card ${card.id} has an invalid destination`);
+    if (effect.kind === 'allDrink') {
+      if (!['sip', 'glass', 'shot'].includes(effect.amount)) errors.push(`chance card ${card.id} has an invalid drink amount`);
+      if (typeof card.soberText !== 'string' || !card.soberText.trim()) errors.push(`chance card ${card.id} needs soberText`);
+    }
+  }
+  return errors;
 }
 
 export function validateBoard(board) {
@@ -97,5 +122,6 @@ export function validateBoard(board) {
   });
   if (chances < 3) errors.push('board needs at least 3 chance tiles');
   if (penalties < 2) errors.push('board needs at least 2 penalty tiles');
+  if (board.chanceDeck !== undefined) errors.push(...validateChanceDeck(board.chanceDeck));
   return errors;
 }
