@@ -153,7 +153,7 @@ export class Jurumarble {
     this.engine.startGame({
       players: this.settings.players,
       board,
-      deck: this.settings.chanceDeck,
+      deck: this.settings.mode === 'sober' && Array.isArray(board.chanceDeck) ? board.chanceDeck : this.settings.chanceDeck,
       mode: this.settings.mode,
       endCondition: this.settings.endCondition,
       endValue: this.settings.endValue,

@@ -71,60 +71,58 @@ test('3rd consecutive double sends piece straight to rest and ends turn', () => 
 test('every tile type resolves cleanly (start, rest, chance, oneshot, drink, pick, mission, penalty, blank)', () => {
   const board = DEFAULT_BOARD;
   assert.deepEqual(validateBoard(board), []);
+  const landOn = (idx, deck = CHANCE_DECK) => {
+    const e = new JurumarbleEngine({ rng: makeRng(10 + idx) });
+    e.startGame({ players: players(3), board, deck });
+    e.rng = dieRng([1, 1]); // roll 2 (double)
+    e.state.players[0].pos = (idx - 2 + 28) % 28;
+    e.rollDice();
+    return e;
+  };
 
-  // blank (6)
-  let eng = new JurumarbleEngine({ rng: makeRng(10) });
-  eng.startGame({ players: players(3), board, deck: CHANCE_DECK });
-  eng.rng = dieRng([3, 3]);
-  eng.rollDice();
+  // blank (20)
+  let eng = landOn(board.tiles.findIndex((t) => t.type === 'blank'));
   assert.equal(eng.state.currentTile.type, 'blank');
   eng.confirmTile();
   assert.equal(eng.state.turnIndex, 0, 'double grants another roll');
 
-  // mission (1 -> pos 27 + 2 = 1, wrapped in mixed mode adds 1 drink + 1 mission)
-  eng = new JurumarbleEngine({ rng: makeRng(11) });
-  eng.startGame({ players: players(3), board, deck: CHANCE_DECK });
-  eng.rng = dieRng([1, 1]);
-  eng.state.players[0].pos = 27;
-  eng.rollDice();
+  // mission (1)
+  eng = landOn(board.tiles.findIndex((t) => t.type === 'mission'));
   assert.equal(eng.state.currentTile.type, 'mission');
   assert.equal(eng.state.players[0].missions, 1);
 
-  // drink (2 -> 1+1=2 self sip)
-  eng = new JurumarbleEngine({ rng: makeRng(12) });
-  eng.startGame({ players: players(3), board, deck: CHANCE_DECK });
-  eng.rng = dieRng([1, 1]);
-  eng.rollDice();
+  // drink self (2)
+  eng = landOn(board.tiles.findIndex((t) => t.type === 'drink' && t.target === 'self'));
   assert.equal(eng.state.currentTile.type, 'drink');
   assert.equal(eng.state.players[0].drinks, 1, 'self player drinks');
 
-  // pick (4 -> 2+2=4)
-  eng = new JurumarbleEngine({ rng: makeRng(13) });
-  eng.startGame({ players: players(3), board, deck: CHANCE_DECK });
-  eng.rng = dieRng([2, 2]);
-  eng.rollDice();
+  // pick (12)
+  eng = landOn(board.tiles.findIndex((t) => t.type === 'pick'));
   assert.equal(eng.state.currentTile.type, 'pick');
   assert.equal(eng.state.phase, 'vote_pick');
   eng.resolvePick(2);
   assert.equal(eng.state.phase, 'tile_result');
 
   // oneshot (21) sets multiplier = 2
-  eng = new JurumarbleEngine({ rng: makeRng(14) });
-  eng.startGame({ players: players(3), board, deck: CHANCE_DECK });
-  eng.rng = dieRng([1, 2]);
-  eng.state.players[0].pos = 18;
-  eng.rollDice();
+  eng = landOn(21);
   assert.equal(eng.state.currentTile.type, 'oneshot');
   assert.equal(eng.state.penaltyMultiplier, 2);
 
   // chance (3) draws a card
-  eng = new JurumarbleEngine({ rng: makeRng(15) });
-  eng.startGame({ players: players(3), board, deck: [{ id: 'p', text: '면제권', effect: { kind: 'pass' } }] });
-  eng.rng = dieRng([1, 2]);
-  eng.rollDice();
+  eng = landOn(board.tiles.findIndex((t) => t.type === 'chance'), [{ id: 'p', text: '면제권', effect: { kind: 'pass' } }]);
   assert.equal(eng.state.currentTile.type, 'chance');
   assert.equal(eng.state.players[0].passes, 1);
   assert.ok(eng.state.currentCard);
+
+  // penalty (6)
+  eng = landOn(board.tiles.findIndex((t) => t.type === 'penalty'));
+  assert.equal(eng.state.currentTile.type, 'penalty');
+  assert.equal(eng.state.players[0].penalties, 1);
+
+  // rest (7)
+  eng = landOn(7);
+  assert.equal(eng.state.currentTile.type, 'rest');
+  assert.equal(eng.state.players[0].skipTurns, 1);
 });
 
 test('chance deck handles move, goto, swap, pass, allDrink (sober-aware), pick, and reshuffle', () => {
