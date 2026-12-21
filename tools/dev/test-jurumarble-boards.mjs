@@ -39,6 +39,15 @@ test('default content has 8–10 drink tiles and no optional wording', () => {
   assert.equal(textOf([DEFAULT_BOARD, CHANCE_DECK]).some((text) => text.includes('원하면')), false);
 });
 
+test('sober board and chance deck contain no drinking prompts', () => {
+  const sober = toSober(DEFAULT_BOARD);
+  const visibleText = [
+    ...sober.tiles.flatMap((tile) => [tile.label, tile.text, tile.soberText].filter(Boolean)),
+    ...sober.chanceDeck.flatMap((card) => [card.text, card.soberText].filter(Boolean)),
+  ];
+  assert.deepEqual(visibleText.filter((text) => /마셔|마시|원샷|한 잔|모금|건배/.test(text)), []);
+});
+
 test('exports the fixed tile types', () => {
   assert.deepEqual(TILE_TYPES, ['start', 'rest', 'chance', 'oneshot', 'drink', 'pick', 'mission', 'penalty', 'blank']);
 });
