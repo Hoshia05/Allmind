@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setHost } from './host.js';
 import { XylemPack } from './pack.js';
 import { Dogfight } from './dogfight.js';
-import { Roulette } from './roulette.js';
+import { Roulette, match as matchRoulette } from './roulette.js';
 import { ViewerDraw } from './draw.js';
 import { TextBoxes } from './textbox.js';
 import { VTSThrow } from './vtsthrow.js';
@@ -17,6 +17,7 @@ import { Decor, registerDecorRoutes } from './decor.js';
 import { ChristmasTree, registerChristmasTreeRoutes } from './christmas-tree.js';
 import { Poker } from './poker.js';
 import { RavensNest } from './ravensnest.js';
+import { Jurumarble } from './jurumarble.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 const OVERLAY_PAGES = ['/dogfight', '/roulette', '/roulette-board', '/text', '/draw', '/pets', '/overlay']; // /overlay = short alias of /xylem/overlay.html (the unified overlay)
@@ -117,6 +118,21 @@ export function register(ctx) {
   };
   const ravensnest = new RavensNest({ chat, chatSender, channel: (hello) => xylem.channel(hello), layer: rnLayer, log: (m) => ctx.log(m) });
   overlay.registerTopic('ravensnest', ravensnest.ch);
+  const jurumarble = new Jurumarble({
+    chat,
+    pack: xylem,
+    chatSender,
+    load: ctx.state.load,
+    save: ctx.state.save,
+    isRouletteDonation: (d) => {
+      if (!roulette.s.enabled) return false;
+      const kind = String(d.donationType || 'CHAT').toUpperCase();
+      if (!roulette.s.kinds[kind]) return false;
+      return !!matchRoulette(roulette.s, d.amount);
+    },
+    log: (m) => ctx.log(`[jurumarble] ${m}`),
+  });
+  overlay.registerTopic('jurumarble', jurumarble.ch);
   registerChristmasTreeRoutes(ctx, christmasTree);
   ctx.events.on('stream', (active) => christmasTree.setStreaming(active));
   ctx.events.on('live-chat', (lines) => christmasTree.handleChat(lines));
@@ -142,6 +158,7 @@ export function register(ctx) {
     overlay: overlay.status(),
     poker: poker.status(),
     ravensnest: ravensnest.status(),
+    jurumarble: jurumarble.status(),
     vts: { ...vts.status(), throw: vtsThrow.status() },
   });
 
@@ -208,6 +225,7 @@ export function register(ctx) {
   }, { raw: true, prefix: true, pinFree: true });
   ctx.sse('/api/poker/stan-events', (req, res) => poker.stanCh.attach(req, res));
   ctx.sse('/api/ravensnest/events', (req, res) => ravensnest.panelCh.attach(req, res)); // Stan's panel feed (PIN-protected)
+  ctx.sse('/api/jurumarble/panel-events', (req, res) => jurumarble.panelCh.attach(req, res)); // Stan's jurumarble panel feed (PIN-protected)
   ctx.route('GET', '/api/vts/item', (req, res, url) => {
     const buf = vtsThrow.itemFile(url.searchParams.get('file'));
     if (!buf) return sendJson(res, 404, { ok: false });
@@ -289,6 +307,23 @@ export function register(ctx) {
     'POST /api/ravensnest/vote-close': () => { ravensnest.closeVote(); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/vote-extend': () => { ravensnest.extendVote(); return { ravensnest: ravensnest.panelView() }; },
     'POST /api/ravensnest/vote-cancel': () => { ravensnest.cancelVote(); return { ravensnest: ravensnest.panelView() }; },
+    // 주루마블판 (jurumarble.js)
+    'GET /api/jurumarble/panel': () => ({ jurumarble: jurumarble.panelView() }),
+    'POST /api/jurumarble/start': (b) => ({ jurumarble: jurumarble.startGame(b || {}) }),
+    'POST /api/jurumarble/roll': () => { jurumarble.rollDice(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/confirm': () => { jurumarble.confirmTile(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/undo': () => { jurumarble.undo(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/pause': () => { jurumarble.pause(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/resume': () => { jurumarble.resume(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/end': () => { jurumarble.endGame(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/veto': () => { jurumarble.vetoPenalty(); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/use-pass': (b) => { jurumarble.usePass(b?.playerIdx); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/vote-close': (b) => { jurumarble.closeVote(b?.choice === undefined ? null : Number(b.choice)); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/penalty-remove': (b) => { jurumarble.removePenalty(String(b?.id || '')); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/donation-pause': (b) => { jurumarble.setDonationPaused(!!b?.paused); return { jurumarble: jurumarble.panelView() }; },
+    'POST /api/jurumarble/settings': (b) => { jurumarble.updateSettings(b?.settings || {}); return { jurumarble: jurumarble.panelView() }; },
+    'GET /api/jurumarble/export': () => ({ pack: jurumarble.exportBoardJson() }),
+    'POST /api/jurumarble/import': (b) => { jurumarble.importBoardJson(b?.data); return { jurumarble: jurumarble.panelView() }; },
     // VTS 던지기 (the VTS connection itself stays in the platform)
     'POST /api/vts/throw-settings': (b) => ({ settings: vtsThrow.setSettings(b.settings) }),
     'POST /api/vts/test-throw': (b) => {

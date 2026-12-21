@@ -1,8 +1,8 @@
 {
-  "version": "2.2.10",
+  "version": "2.2.11",
   "minAllmind": "0.59.5",
   "overlayLayoutVersion": 2,
-  "notes": "레이븐즈 네스트 M4 풀스크린 1080p 씬, 자막(gm-line), 컴팩트 모드 전환 추가 (포커 오버레이 연출 포함)",
+  "notes": "주루마블판 v1 추가 (28칸 보드, 채팅 투표·!벌칙 대기열, 후원 효과 가드레일, 효과 끔/보통/화려; 포커 오버레이 연출 포함)",
   "modules": [
     {
       "id": "layout",
@@ -359,6 +359,39 @@
           "fitable": true
         }
       ]
+    },
+    {
+      "id": "jurumarble",
+      "name": "주루마블판",
+      "icon": "🎲",
+      "panel": "jurumarble.panel.js",
+      "layers": [
+        {
+          "type": "jurumarble",
+          "name": "주루마블판",
+          "icon": "🎲",
+          "script": "jurumarble.layer.js",
+          "topic": "jurumarble",
+          "defaultRect": {
+            "x": 0,
+            "y": 0,
+            "w": 1920,
+            "h": 1080,
+            "z": 28
+          },
+          "defaultVisible": false,
+          "minSize": {
+            "w": 640,
+            "h": 360
+          },
+          "fit": "contain",
+          "aspect": null,
+          "hasAudio": false,
+          "interactive": false,
+          "multi": false,
+          "fitable": true
+        }
+      ]
     }
   ],
   "files": {
@@ -375,6 +408,8 @@
     "draw.layer.js": "a4815e6a5248e5440bff9c162c9eb5964e666901ccc173ea5c6f951bed89c3fd",
     "draw.panel.js": "1087523d3c4649eb8f8ef7530156e91fb2da2157fde823b66c14417b2c6a62ab",
     "index.html": "a652ed27728021695f6c12cf7a7e09e44c980a621984948cf72de9c0014f8064",
+    "jurumarble.layer.js": "efd170b7b2f1c6d5a6314159ce19ca0e9b58ad9f85ab08d0bc0a268fd69cfbd0",
+    "jurumarble.panel.js": "2cd446be86bdff36a7f6529b64c4b0e4408a72bde5332eca601de17b038085ee",
     "layer-kit.js": "336ad54865daca6526d2babe8183cf6c81a2671dcfe1cc34a661f28eef5b9510",
     "layout.panel.js": "fd530ba981cd562def9217195cd6f1de19e4f8aadfe77f6f377629481ad9f4a3",
     "legacy-host.js": "46d483e7e80ca82cd4220ac1e8495deabed443f35c01b78d3f7dc2b23f7c71a6",
