@@ -494,3 +494,80 @@ test('showdown reveal timing: immediate results for 효과 끔, fold wins, and b
   assert.ok(hBl.includes('채팅 팀 승리') && hBl.includes('풀하우스') && hBl.includes('win-glow'), 'baseline shows immediately');
   bl.done();
 });
+
+const seatStacksOf = (html) => {
+  const matches = [...html.matchAll(/seat-stack-row.*?<span class=\\?"num\\?">([\d,]+)</g)];
+  return matches.map((m) => Number(m[1].replace(/,/g, '')));
+};
+
+test('showdown reveal timing: 보통/화려 hold back post-award seat stacks until the last flip completes (all-in and split)', async () => {
+  // All-in showdown (both stacks 0 before award; team gets 1960 after award)
+  for (const fx of ['normal', 'fancy']) {
+    const L = await mountLayer({ fx });
+    L.emit('state', withNow({ ...base, pot: 1960, stacks: { team: 0, stan: 0 }, bets: { team: 0, stan: 0 } }));
+    L.emit('state', withNow({
+      ...base, pot: 1960, board: [...FLOP, 'Js', '3d'], stacks: { team: 1960, stan: 0 }, bets: { team: 0, stan: 0 },
+      holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+      result: result({ pot: 1960, winners: ['team'], split: false }),
+    }));
+    // Seat order in DOM: top = stan, bottom = team
+    assert.deepEqual(seatStacksOf(markupOf(L)), [0, 0], `${fx}@0ms: pre-award stacks held`);
+    L.w.advance(300);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [0, 0], `${fx}@300ms: pre-award stacks held mid-flip`);
+    L.w.advance(360);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [0, 1960], `${fx}@660ms: post-award stacks shown after last flip`);
+    L.done();
+  }
+
+  // Direct call -> showdown where pre-award stacks differ (e.g. stan=990, team=0 -> stan=0, team=1960)
+  {
+    const L = await mountLayer({ fx: 'fancy' });
+    L.emit('state', withNow({ ...base, pot: 1960, stacks: { team: 0, stan: 990 }, bets: { team: 900, stan: 0 } }));
+    L.emit('state', withNow({
+      ...base, pot: 1960, board: [...FLOP, 'Js', '3d'], stacks: { team: 1960, stan: 0 }, bets: { team: 0, stan: 0 },
+      holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+      result: result({ pot: 1960, winners: ['team'], split: false }),
+    }));
+    L.w.advance(280);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [990, 0], 'direct-showdown mid-flip holds pre-award stacks [stan=990, team=0]');
+    L.w.advance(420);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [0, 1960], 'direct-showdown after flip shows [stan=0, team=1960]');
+    L.done();
+  }
+
+  // Split pot (pre-award 0/0 -> post-award 980/980)
+  {
+    const L = await mountLayer({ fx: 'fancy' });
+    L.emit('state', withNow({ ...base, pot: 1960, stacks: { team: 0, stan: 0 }, bets: { team: 0, stan: 0 } }));
+    L.emit('state', withNow({
+      ...base, pot: 1960, board: [...FLOP, 'Js', '3d'], stacks: { team: 980, stan: 980 }, bets: { team: 0, stan: 0 },
+      holes: { team: ['As', 'Ah'], stan: ['Ad', 'Ac'] },
+      result: result({ pot: 1960, split: true, winners: ['team', 'stan'], desc: { team: '스트레이트', stan: '스트레이트' } }),
+    }));
+    L.w.advance(300);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [0, 0], 'split mid-flip holds pre-award stacks');
+    L.w.advance(400);
+    assert.deepEqual(seatStacksOf(markupOf(L)), [980, 980], 'split after flip shows split totals');
+    L.done();
+  }
+
+  // Immediate stacks for 효과 = 끔, fold win, and baseline/reconnect
+  {
+    const off = await mountLayer({ fx: 'off' });
+    off.emit('state', withNow({ ...base, pot: 1960, stacks: { team: 0, stan: 0 } }));
+    off.emit('state', withNow({ ...base, pot: 1960, board: [...FLOP, 'Js', '3d'], stacks: { team: 1960, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1960 }) }));
+    assert.deepEqual(seatStacksOf(markupOf(off)), [0, 1960], '효과 끔 shows post-award stacks immediately');
+    off.done();
+
+    const fold = await mountLayer({ fx: 'fancy' });
+    fold.emit('state', withNow({ ...base, pot: 400, stacks: { team: 800, stan: 800 } }));
+    fold.emit('state', withNow({ ...base, pot: 400, stacks: { team: 800, stan: 1200 }, result: result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'], pot: 400 }) }));
+    assert.deepEqual(seatStacksOf(markupOf(fold)), [1200, 800], 'fold win shows post-award stacks immediately');
+    fold.done();
+
+    const bl = await mountLayer({ fx: 'fancy' });
+    bl.emit('state', withNow({ ...base, pot: 1960, board: [...FLOP, 'Js', '3d'], stacks: { team: 1960, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1960 }) }));
+    assert.deepEqual(seatStacksOf(markupOf(bl)), [0, 1960], 'baseline/reconnect shows post-award stacks immediately');
+    bl.done();
+  }
+});

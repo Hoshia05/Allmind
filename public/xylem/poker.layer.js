@@ -335,6 +335,7 @@ export function mount(root, api) {
   let fxStyleEl = null;
   const starts = new Map(); // effect key -> when it began (ms); an element drawn later resumes from here, so a re-render never restarts it
   let fxPrev = null;
+  let preFlipStacks = null;
   let allinKey = '';
   let roll = null; // { from, to, t0 }
   let rollTimer = null;
@@ -447,7 +448,7 @@ export function mount(root, api) {
   }
   function fxOff() {
     clearFxTimers();
-    starts.clear(); allinKey = '';
+    starts.clear(); allinKey = ''; preFlipStacks = null;
     stopRoll(); dropCanvas();
   }
   function fxStart(v) {
@@ -456,7 +457,7 @@ export function mount(root, api) {
     const t = clock();
     for (const [k, t0] of starts) if (t - t0 > 8000) starts.delete(k);
     for (const e of fxEvents(fxPrev, v)) {
-      if (e.type === 'deal') { clearFxTimers(); starts.set(`deal:${e.handNo}`, t); }
+      if (e.type === 'deal') { clearFxTimers(); preFlipStacks = null; starts.set(`deal:${e.handNo}`, t); }
       else if (e.type === 'board') for (let i = e.from; i < e.to; i++) starts.set(`board:${v.handNo}:${i}`, t);
       else if (e.type === 'allin') { allinKey = `allin:${v.actionNo}`; starts.set(allinKey, t); }
       else if (e.type === 'pot') startRoll(roll ? potNow() : e.from, e.to);
@@ -464,6 +465,7 @@ export function mount(root, api) {
         starts.set(`win:${v.handNo}`, t);
         starts.set(`chips:${v.handNo}`, t);
         if (e.reveal) {
+          preFlipStacks = fxPrev?.handNo === v.handNo && fxPrev?.stacks ? { team: fxPrev.stacks.team, stan: fxPrev.stacks.stan } : null;
           starts.set(`flip:${v.handNo}`, t);
           for (let idx = 0; idx < 4; idx++) {
             fxLater(() => { if (view) render(); }, idx * FLIP_GAP + FLIP_OUT + 4);
@@ -536,9 +538,10 @@ export function mount(root, api) {
       v.rebuys?.[side] ? `<span class="badge-rebuy">리바이 ${v.rebuys[side]}</span>` : '',
       isWin ? '<span class="badge-gold">승자</span>' : '',
     ].join('');
+    const displayStack = (isFlipping() && preFlipStacks ? preFlipStacks : v.stacks)?.[side];
     return `<div class="seat-wrap ${pos}"><div class="plate seat-plate${active ? ' active-turn' : ''}">${glow}<div class="seat-info">`
       + `<div class="seat-name-row"><span>${NAME[side]}</span>${badges}</div>`
-      + `<div class="seat-stack-row">${chipStack(v.stacks?.[side])}<span class="num">${num(v.stacks?.[side])}</span>${bet}</div>`
+      + `<div class="seat-stack-row">${chipStack(displayStack)}<span class="num">${num(displayStack)}</span>${bet}</div>`
       + `</div>${cardsHtml(side)}</div></div>`;
   }
   function boardHtml() {

@@ -630,19 +630,68 @@ test('privacy matrix (browser): no hole-card rank/suit leaks before showdown acr
     await inLayer(ov, "sr.querySelector('.showdown-banner')?.innerText.includes('폴드')");
     await assertNoHoleLeak(ov, secrets, 'fold-win');
 
-    // 2. All-in runout (stop before showdown)
+    // 2. All-in runout (deterministic: drive whichever side acts first to shove all-in and the other to call)
+    await api('/api/poker/stop', {});
+    await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 10, voteSec: 3, teamPage: true } });
+    assert.ok((await api('/api/poker/start', {})).ok);
+    secrets = await readSecrets();
+    await inLayer(ov, "sr.querySelector('.seat-cards .card.back')");
+    await assertNoHoleLeak(ov, secrets, 'hand2-preflop');
+    let allinDone = false;
+    let callDone = false;
+    let chatVoteSentFor = 0;
+    const seenStreets = new Set();
+    let runoutDone = false;
+    for (let i = 0; i < 120; i++) {
+      const v = await stanView();
+      if (v.result) { runoutDone = true; break; }
+      const stackZero = v.stacks?.team === 0 || v.stacks?.stan === 0;
+      if (stackZero) allinDone = true;
+      if (v.board?.length >= 3 && !v.result?.reveal) {
+        const street = v.street || `board-${v.board.length}`;
+        if (!seenStreets.has(street)) {
+          await inLayer(ov, "sr.querySelectorAll('.board-row .card:not(.empty)').length === arg", v.board.length);
+          await assertNoHoleLeak(ov, secrets, `allin-runout-${street}`);
+          seenStreets.add(street);
+        }
+      }
+      if (!allinDone) {
+        if (v.legal?.actions?.includes('allin')) {
+          const r = await api('/api/poker/act', { action: 'allin' });
+          assert.ok(r.ok, `stan all-in failed: ${JSON.stringify(r)}`);
+          allinDone = true;
+        } else if (v.vote?.options?.includes('allin') && v.vote.endsAt !== chatVoteSentFor) {
+          chatVoteSentFor = v.vote.endsAt;
+          const mr = await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: 'allinvoter', text: '!올인' }) });
+          assert.ok(mr.ok, 'mock chat !올인 accepted');
+        }
+      } else if (!callDone && !v.board?.length) {
+        if (v.legal?.actions?.includes('call')) {
+          const r = await api('/api/poker/act', { action: 'call' });
+          assert.ok(r.ok, `stan call all-in failed: ${JSON.stringify(r)}`);
+          callDone = true;
+        } else if (v.vote?.options?.includes('call') && v.vote.endsAt !== chatVoteSentFor) {
+          chatVoteSentFor = v.vote.endsAt;
+          const mr = await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: 'callvoter', text: '!콜' }) });
+          assert.ok(mr.ok, 'mock chat !콜 accepted');
+          callDone = true;
+        }
+      }
+      await ov.waitForTimeout(250);
+    }
+    assert.ok(allinDone, 'all-in action must actually happen');
+    assert.ok(callDone, 'all-in must be called to trigger runout');
+    assert.ok(seenStreets.has('flop') && seenStreets.has('turn'),
+      `expected all-in runout through pre-showdown flop/turn before showdown, saw: ${[...seenStreets].join(', ')}`);
+    assert.ok(runoutDone, 'all-in runout should reach showdown');
+
+    // Fresh mid-hand for reload / reconnect / 효과 switch checks so they never race a finished runout
     await api('/api/poker/stop', {});
     await api('/api/poker/settings', { settings: { voteSec: 20 } });
     assert.ok((await api('/api/poker/start', {})).ok);
     secrets = await readSecrets();
     await inLayer(ov, "sr.querySelector('.seat-cards .card.back')");
-    await assertNoHoleLeak(ov, secrets, 'hand2-preflop');
-    const vAllin = await stanView();
-    if (vAllin.legal?.actions?.includes('allin')) {
-      await api('/api/poker/act', { action: 'allin' });
-      await ov.waitForTimeout(300);
-      await assertNoHoleLeak(ov, secrets, 'allin-pending');
-    }
+    await assertNoHoleLeak(ov, secrets, 'hand3-preflop');
 
     // 3. Reload mid-hand
     await ov.reload();
