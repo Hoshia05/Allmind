@@ -166,6 +166,7 @@ export class Jurumarble {
     this.voteBox = null;
     this.voteEndsAt = 0;
     this._resetDonationCounters();
+    if (this.settings.mode === 'sober') this.penaltyQueue.purgeDrinkWords();
     const board = activeBoardFor(this.settings);
     this.engine.startGame({
       players: this.settings.players,
@@ -183,7 +184,7 @@ export class Jurumarble {
     const res = this.engine.rollDice();
     const s = this.engine.state;
     if (s.currentTile?.type === 'penalty' && !res.skipped) {
-      const picks = this.penaltyQueue.pickThree(this.rng);
+      const picks = this.penaltyQueue.pickThree(this.rng, { sober: s.mode === 'sober' });
       if (picks.length > 0) {
         this.engine.openPenaltyVote(picks);
         this._armVoteTimer();
@@ -338,7 +339,7 @@ export class Jurumarble {
     // 1) Penalty queue suggestion
     const penaltyText = parsePenaltyCommand(text);
     if (penaltyText !== null) {
-      const r = this.penaltyQueue.add(uid, m.nick, penaltyText, this.clock(), { sober: this.settings.mode === 'sober' });
+      const r = this.penaltyQueue.add(uid, m.nick, penaltyText, this.clock(), { sober: s.mode === 'sober' });
       if (r.ok) this._broadcast();
       return;
     }

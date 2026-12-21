@@ -110,12 +110,16 @@ export class PenaltyQueue {
   clear() {
     this.items = [];
   }
+  purgeDrinkWords() {
+    this.items = this.items.filter((it) => !this._hasDrinkWord(it.text));
+  }
   list() {
     return this.items.map((it) => ({ ...it }));
   }
-  pickThree(rng = Math.random) {
-    if (this.items.length <= 3) return this.items.map((it) => ({ ...it }));
-    const pool = [...this.items];
+  pickThree(rng = Math.random, { sober = false } = {}) {
+    const source = sober ? this.items.filter((it) => !this._hasDrinkWord(it.text)) : this.items;
+    if (source.length <= 3) return source.map((it) => ({ ...it }));
+    const pool = [...source];
     const out = [];
     for (let i = 0; i < 3 && pool.length; i++) {
       const idx = Math.floor(rng() * pool.length);

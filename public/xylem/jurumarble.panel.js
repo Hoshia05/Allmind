@@ -67,15 +67,6 @@ export function mount(el) {
     return !!(a && root.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName));
   };
 
-  root.addEventListener('focusout', () => {
-    setTimeout(() => {
-      if (pendingRender && !isEditing()) {
-        pendingRender = false;
-        render();
-      }
-    }, 0);
-  });
-
   function scheduleRender(force = false) {
     if (!force && isEditing()) {
       pendingRender = true;

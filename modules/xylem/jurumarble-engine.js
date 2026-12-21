@@ -47,6 +47,7 @@ export class JurumarbleEngine {
       doublesStreak: 0,
       pendingBonusRoll: false,
       keepBonusRoll: false,
+      returnToRollingAfterVote: false,
       penaltyMultiplier: 1,
       lastRoll: null, // { d1, d2, sum, double, fromPos, toPos, wrapped, sentToRest, seq }
       rollSeq: 0,
@@ -130,6 +131,8 @@ export class JurumarbleEngine {
     if (p.skipTurns > 0) {
       p.skipTurns -= 1;
       s.pendingBonusRoll = false;
+      s.keepBonusRoll = false;
+      s.returnToRollingAfterVote = false;
       s.doublesStreak = 0;
       const msg = `${p.name}님 휴게소 휴식으로 이번 턴을 쉽니다.`;
       this._log(msg);
@@ -158,6 +161,8 @@ export class JurumarbleEngine {
       p.skipTurns = 1;
       s.doublesStreak = 0;
       s.pendingBonusRoll = false;
+      s.keepBonusRoll = false;
+      s.returnToRollingAfterVote = false;
       s.lastRoll = { d1, d2, sum, double: true, fromPos, toPos: 7, wrapped: false, sentToRest: true, seq: s.rollSeq };
       s.currentTile = clone(s.board.tiles[7]);
       const msg = `${p.name}님 더블 3연속! 휴게소로 직행합니다.`;
@@ -337,7 +342,12 @@ export class JurumarbleEngine {
       this._banner(msg, 'accent', 'pick');
     }
     s.activeVote = null;
-    s.phase = 'tile_result';
+    if (s.returnToRollingAfterVote) {
+      s.returnToRollingAfterVote = false;
+      s.phase = 'rolling';
+    } else {
+      s.phase = 'tile_result';
+    }
     return target;
   }
 
@@ -458,6 +468,8 @@ export class JurumarbleEngine {
     }
 
     s.activeVote = null;
+    s.keepBonusRoll = false;
+    s.returnToRollingAfterVote = false;
     s.turnIndex = (s.turnIndex + 1) % s.players.length;
     s.turnsTakenInRound += 1;
     if (s.turnsTakenInRound >= s.players.length) {
@@ -503,7 +515,10 @@ export class JurumarbleEngine {
     if (effect === 'chance') {
       const wasRolling = s.phase === 'rolling';
       const card = this.drawChanceCard();
-      if (wasRolling && !s.activeVote) s.phase = 'rolling';
+      if (wasRolling) {
+        if (s.activeVote) s.returnToRollingAfterVote = true;
+        else s.phase = 'rolling';
+      }
       const msg = `후원(${donorNick})! 찬스 카드 발동!`;
       this._log(msg);
       if (!s.activeVote) this._banner(msg, 'accent', 'donation');
