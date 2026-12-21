@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import EventEmitter from 'node:events';
 import { Jurumarble } from '../../modules/xylem/jurumarble.js';
 import { cleanSettings } from '../../modules/xylem/jurumarble-settings.js';
+import { mapDonation } from '../../src/chzzkofficial.js';
 
 function makeRng(seed = 2026) {
   let s = seed >>> 0;
@@ -64,16 +65,16 @@ test('full 3-player game with mock chat (!벌칙, !1-!6) and donation burst guar
   ]);
   assert.equal(jm.penaltyQueue.list().length, 3);
 
-  // Fire a donation burst: roulette-priced donation MUST be skipped, 1 valid hits, burst hits cooldown
+  // Fire a donation burst: roulette-priced donation MUST be skipped, 1 valid hits immediately, others queue (at most 1 at a time)
   chat.emit('live-chat', [
-    { kind: 'donation', uid: 'd0', nick: '룰렛팬', amount: 5000, message: '다시 굴리기' },
-    { kind: 'donation', uid: 'd1', nick: '후원왕', amount: 12000, message: '원샷 3' },
-    { kind: 'donation', uid: 'd2', nick: '연타왕', amount: 12000, message: '원샷 2' },
-    { kind: 'donation', uid: 'd3', nick: '연타왕2', amount: 12000, message: '원샷 1' },
+    mapDonation({ donatorChannelId: 'd0', donatorNickname: '룰렛팬', payAmount: 5000, donationText: '다시 굴리기', donationType: 'CHAT' }, now),
+    mapDonation({ donatorChannelId: 'd1', donatorNickname: '후원왕', payAmount: 12000, donationText: '원샷 3', donationType: 'CHAT' }, now),
+    mapDonation({ donatorChannelId: 'd2', donatorNickname: '연타왕', payAmount: 12000, donationText: '원샷 2', donationType: 'CHAT' }, now),
+    mapDonation({ donatorChannelId: 'd3', donatorNickname: '연타왕2', payAmount: 12000, donationText: '원샷 1', donationType: 'CHAT' }, now),
   ]);
   assert.equal(jm.donationStats.skippedRoulette, 1);
   assert.equal(jm.donationStats.used, 1);
-  assert.equal(jm.donationStats.skippedCooldown, 2);
+  assert.equal(jm.donationQueue.length, 2, 'burst queued instead of firing all in one tick');
   assert.equal(jm.engine.state.players[0].shots, 1, 'Stan only (guest targeting OFF)');
   assert.equal(jm.engine.state.players[1].shots, 0);
   assert.equal(jm.engine.state.players[2].shots, 0);

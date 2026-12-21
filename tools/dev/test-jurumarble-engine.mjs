@@ -6,6 +6,7 @@ import { parseChoice, VoteBox, resolveVote, PenaltyQueue } from '../../modules/x
 import { DEFAULT_BOARD, CHANCE_DECK, toSober, validateBoard } from '../../modules/xylem/jurumarble-boards.js';
 import { defaultSettings, cleanSettings } from '../../modules/xylem/jurumarble-settings.js';
 import { Jurumarble } from '../../modules/xylem/jurumarble.js';
+import { mapDonation } from '../../src/chzzkofficial.js';
 import EventEmitter from 'node:events';
 
 function makeRng(seed = 12345) {
@@ -242,7 +243,7 @@ test('donation guardrails: off by default, roulette exclusion, cooldown, cap, qu
 
   jm.startGame({ players: players(3) });
   // Off by default: burst ignored
-  chat.emit('live-chat', [{ kind: 'donation', nick: '큰손', uid: 'd1', amount: 50000, message: '원샷 2' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd1', donatorNickname: '큰손', payAmount: 50000, donationText: '원샷 2', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 0);
 
   // Enable donation effects with strict cap=2, cooldown=60s, oneshot min=10000, guest targeting OFF
@@ -262,38 +263,39 @@ test('donation guardrails: off by default, roulette exclusion, cooldown, cap, qu
   }));
 
   // Roulette-matched amount (5000) MUST NOT trigger a board effect
-  chat.emit('live-chat', [{ kind: 'donation', nick: '룰렛러', uid: 'r1', amount: 5000, message: '다시 굴리기' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'r1', donatorNickname: '룰렛러', payAmount: 5000, donationText: '다시 굴리기', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 0);
   assert.equal(jm.donationStats.skippedRoulette, 1);
 
   // Donor tries to target guest #2 while allowGuestTarget is OFF -> forced to Stan (index 0)
-  chat.emit('live-chat', [{ kind: 'donation', nick: '후원자1', uid: 'd2', amount: 15000, message: '원샷 2' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd2', donatorNickname: '후원자1', payAmount: 15000, donationText: '원샷 2', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 1);
   assert.equal(jm.engine.state.players[0].shots, 1, 'Stan gets shot');
   assert.equal(jm.engine.state.players[1].shots, 0, 'Guest stays untouched');
 
-  // Burst inside cooldown -> rejected/ignored
+  // Burst inside gap/cooldown -> queued (not executed immediately)
   now += 5000;
-  chat.emit('live-chat', [{ kind: 'donation', nick: '후원자2', uid: 'd3', amount: 15000, message: '원샷 1' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd3', donatorNickname: '후원자2', payAmount: 15000, donationText: '원샷 1', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 1);
-  assert.equal(jm.donationStats.skippedCooldown, 1);
+  assert.equal(jm.donationQueue.length, 1);
 
   // Pause blocks all effects even after cooldown
   now += 65000;
   jm.setDonationPaused(true);
-  chat.emit('live-chat', [{ kind: 'donation', nick: '후원자3', uid: 'd4', amount: 15000, message: '원샷 1' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd4', donatorNickname: '후원자3', payAmount: 15000, donationText: '원샷 1', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 1);
   jm.setDonationPaused(false);
 
   // Second effect allowed after cooldown
-  chat.emit('live-chat', [{ kind: 'donation', nick: '후원자4', uid: 'd5', amount: 15000, message: '원샷 1' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd5', donatorNickname: '후원자4', payAmount: 15000, donationText: '원샷 1', donationType: 'CHAT' }, now)]);
   assert.equal(jm.donationStats.used, 2);
 
   // Third effect blocked by per-game cap (maxPerGame=2)
   now += 120000;
-  chat.emit('live-chat', [{ kind: 'donation', nick: '후원자5', uid: 'd6', amount: 3000, message: '찬스' }]);
+  chat.emit('live-chat', [mapDonation({ donatorChannelId: 'd6', donatorNickname: '후원자5', payAmount: 3000, donationText: '찬스', donationType: 'CHAT' }, now)]);
+  jm._drainDonationQueue();
   assert.equal(jm.donationStats.used, 2);
-  assert.equal(jm.donationStats.skippedCap, 1);
+  assert.ok(jm.donationStats.skippedCap >= 1);
 });
 
 test('game ends after configured rounds and produces summary', () => {

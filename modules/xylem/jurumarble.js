@@ -8,6 +8,7 @@ import { parseChoice, parsePenaltyCommand, VoteBox, PenaltyQueue, resolveVote } 
 const STATE_KEY = 'jurumarble';
 const MAX_DONATION_QUEUE = 5;
 const NOTICE_MIN_GAP_MS = 3000;
+const DEFAULT_DONATION_GAP_MS = 8000;
 
 function pickDonationEffect(message, cfg) {
   const txt = String(message || '').trim();
@@ -41,6 +42,7 @@ export class Jurumarble {
     save,
     clock = () => Date.now(),
     rng = Math.random,
+    donationGapMs = DEFAULT_DONATION_GAP_MS,
     isRouletteDonation = () => false,
     log = (m) => console.log(`[jurumarble] ${m}`),
   }) {
@@ -50,6 +52,7 @@ export class Jurumarble {
     this.save = save;
     this.clock = clock;
     this.rng = rng;
+    this.donationGapMs = Math.max(0, Number(donationGapMs) || 0);
     this.isRouletteDonation = isRouletteDonation;
     this.log = log;
 
@@ -62,11 +65,14 @@ export class Jurumarble {
     this.voteBox = null;
     this.voteEndsAt = 0;
     this._voteTimer = null;
+    this._voteRemainingMs = 0;
     this._lastNoticeAt = 0;
 
     this.donationQueue = [];
     this.donationBusy = false;
     this.donationLastUsed = {};
+    this._nextDonationAt = 0;
+    this._donationTimer = null;
     this.donationStats = {
       used: 0,
       skippedOff: 0,
@@ -114,21 +120,32 @@ export class Jurumarble {
     if (this._voteTimer) { clearTimeout(this._voteTimer); this._voteTimer = null; }
   }
 
-  _armVoteTimer() {
+  _clearDonationTimer() {
+    if (this._donationTimer) { clearTimeout(this._donationTimer); this._donationTimer = null; }
+  }
+
+  _armVoteTimer(msOverride = null, keepBox = false) {
     this._clearVoteTimer();
     const s = this.engine.state;
     if (!s.activeVote) return;
-    const sec = Math.max(5, Math.min(120, this.settings.voteSec || 20));
-    this.voteBox = new VoteBox(s.activeVote.options.map((o) => o.num));
-    this.voteEndsAt = this.clock() + sec * 1000;
-    this._voteTimer = setTimeout(() => this.closeVote(), sec * 1000);
+    const ms = msOverride !== null
+      ? Math.max(50, msOverride)
+      : Math.max(5, Math.min(120, this.settings.voteSec || 20)) * 1000;
+    if (!keepBox || !this.voteBox) {
+      this.voteBox = new VoteBox(s.activeVote.options.map((o) => o.num));
+    }
+    this.voteEndsAt = this.clock() + ms;
+    this._voteRemainingMs = 0;
+    this._voteTimer = setTimeout(() => this.closeVote(), ms);
     this._voteTimer.unref?.();
   }
 
   _resetDonationCounters() {
+    this._clearDonationTimer();
     this.donationQueue = [];
     this.donationBusy = false;
     this.donationLastUsed = {};
+    this._nextDonationAt = 0;
     this.donationStats = {
       used: 0,
       skippedOff: 0,
@@ -200,20 +217,35 @@ export class Jurumarble {
 
   pause() {
     const ok = this.engine.pause();
+    if (ok) {
+      if (this.engine.state.activeVote && this.voteEndsAt > 0) {
+        this._voteRemainingMs = Math.max(50, this.voteEndsAt - this.clock());
+      }
+      this._clearVoteTimer();
+      this._clearDonationTimer();
+    }
     this._broadcast();
     return ok;
   }
 
   resume() {
     const ok = this.engine.resume();
+    if (ok) {
+      if (this.engine.state.activeVote && this._voteRemainingMs > 0) {
+        this._armVoteTimer(this._voteRemainingMs, true);
+      }
+      this._scheduleNextDonation();
+    }
     this._broadcast();
     return ok;
   }
 
   endGame() {
     this._clearVoteTimer();
+    this._clearDonationTimer();
     this.voteBox = null;
     this.voteEndsAt = 0;
+    this._voteRemainingMs = 0;
     this.donationQueue = [];
     const sum = this.engine.endGame();
     this._broadcast();
@@ -223,7 +255,7 @@ export class Jurumarble {
   closeVote(manualNum = null) {
     this._clearVoteTimer();
     const s = this.engine.state;
-    if (!s.activeVote) return null;
+    if (!s.activeVote || s.phase === 'paused' || s.phase === 'idle' || s.phase === 'ended') return null;
     const optNums = s.activeVote.options.map((o) => o.num);
     const chosen = manualNum !== null
       ? Number(manualNum)
@@ -231,6 +263,7 @@ export class Jurumarble {
     const kind = s.activeVote.kind;
     this.voteBox = null;
     this.voteEndsAt = 0;
+    this._voteRemainingMs = 0;
     if (kind === 'penalty') this.engine.resolvePenalty(chosen);
     else this.engine.resolvePick(Math.max(0, chosen - 1));
     this._broadcast();
@@ -305,7 +338,7 @@ export class Jurumarble {
     // 1) Penalty queue suggestion
     const penaltyText = parsePenaltyCommand(text);
     if (penaltyText !== null) {
-      const r = this.penaltyQueue.add(uid, m.nick, penaltyText, this.clock());
+      const r = this.penaltyQueue.add(uid, m.nick, penaltyText, this.clock(), { sober: this.settings.mode === 'sober' });
       if (r.ok) this._broadcast();
       return;
     }
@@ -335,9 +368,9 @@ export class Jurumarble {
     }
 
     const amount = Number(d.amount) || 0;
-    let effect = pickDonationEffect(d.message, cfg);
+    const donorText = String(d.text ?? d.message ?? '');
+    let effect = pickDonationEffect(donorText, cfg);
     if (!effect) {
-      // Fallback: pick highest-minAmount enabled effect covered by the amount.
       const candidates = ['oneshot', 'reroll', 'chance']
         .filter((k) => cfg.effects[k]?.enabled && amount >= cfg.effects[k].minAmount)
         .sort((a, b) => cfg.effects[b].minAmount - cfg.effects[a].minAmount);
@@ -356,14 +389,40 @@ export class Jurumarble {
       effect,
       amount,
       donorNick: String(d.nick || '익명').slice(0, 24),
-      message: String(d.message || ''),
+      text: donorText,
       at: this.clock(),
     });
     return this._drainDonationQueue();
   }
 
+  _scheduleNextDonation() {
+    this._clearDonationTimer();
+    if (!this.donationQueue.length) return;
+    const s = this.engine.state;
+    if (this.settings.donationEffects.paused || s.phase === 'paused' || s.phase === 'idle' || s.phase === 'ended') return;
+    const waitMs = Math.max(50, this._nextDonationAt - this.clock());
+    this._donationTimer = setTimeout(() => {
+      this._donationTimer = null;
+      this._drainDonationQueue();
+    }, waitMs);
+    this._donationTimer.unref?.();
+  }
+
   _drainDonationQueue() {
     if (this.donationBusy || !this.donationQueue.length) return { ok: false, reason: 'busy-or-empty' };
+    const cfgNow = this.settings.donationEffects;
+    const sNow = this.engine.state;
+    const nowCheck = this.clock();
+    if (!cfgNow.enabled) { this.donationQueue = []; this.donationStats.skippedOff += 1; return { ok: false, reason: 'off' }; }
+    if (cfgNow.paused || sNow.phase === 'idle' || sNow.phase === 'ended' || sNow.phase === 'paused') {
+      this.donationStats.skippedPaused += 1;
+      return { ok: false, reason: 'paused' };
+    }
+    if (this._nextDonationAt > 0 && nowCheck < this._nextDonationAt) {
+      this._scheduleNextDonation();
+      return { ok: false, reason: 'queued' };
+    }
+
     this.donationBusy = true;
     let lastResult = { ok: false, reason: 'empty' };
     try {
@@ -395,10 +454,11 @@ export class Jurumarble {
         // Guest targeting guardrail: unless explicitly allowed, oneshot always targets Stan (index 0).
         let targetIdx = 0;
         if (job.effect === 'oneshot' && cfg.allowGuestTarget) {
-          const parsed = parseTargetNumber(job.message, s.players.length);
+          const parsed = parseTargetNumber(job.text, s.players.length);
           targetIdx = parsed === null ? 0 : parsed;
         }
 
+        const hadVote = !!s.activeVote;
         const applied = this.engine.applyDonationEffect({
           effect: job.effect,
           donorNick: job.donorNick,
@@ -407,9 +467,17 @@ export class Jurumarble {
         if (applied.ok) {
           this.donationStats.used += 1;
           this.donationLastUsed[job.effect] = now;
+          this._nextDonationAt = now + this.donationGapMs;
+          if (s.activeVote && (!hadVote || job.effect === 'chance')) {
+            this._armVoteTimer();
+          }
           this._notice(applied.msg);
           this.log(`donation effect ${job.effect} by ${job.donorNick} -> target=${targetIdx}`);
           this._broadcast();
+          lastResult = applied;
+          // Resolve at most ONE effect at a time; hold remaining queued jobs until gap passes.
+          if (this.donationQueue.length) this._scheduleNextDonation();
+          break;
         }
         lastResult = applied;
       }
@@ -480,5 +548,6 @@ export class Jurumarble {
 
   dispose() {
     this._clearVoteTimer();
+    this._clearDonationTimer();
   }
 }

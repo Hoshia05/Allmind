@@ -60,11 +60,35 @@ export function mount(el) {
 
   let view = null;
   let es = null;
+  let pendingRender = false;
+
+  const isEditing = () => {
+    const a = document.activeElement;
+    return !!(a && root.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName));
+  };
+
+  root.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (pendingRender && !isEditing()) {
+        pendingRender = false;
+        render();
+      }
+    }, 0);
+  });
+
+  function scheduleRender(force = false) {
+    if (!force && isEditing()) {
+      pendingRender = true;
+      return;
+    }
+    pendingRender = false;
+    render();
+  }
 
   async function act(path, body) {
     try {
       const data = await apiPost(path, body);
-      if (data.jurumarble) { view = data.jurumarble; render(); }
+      if (data.jurumarble) { view = data.jurumarble; scheduleRender(true); }
     } catch (e) {
       alert(e.message);
     }
@@ -89,7 +113,7 @@ export function mount(el) {
           <button class="jm-btn good" data-act="start">${isRunning ? '새 게임 시작' : '게임 시작'}</button>
           <button class="jm-btn primary" data-act="roll" ${phase === 'rolling' ? '' : 'disabled'}>주사위 굴리기${curPlayer ? ` (${esc(curPlayer.name)})` : ''}</button>
           <button class="jm-btn" data-act="confirm" ${phase === 'tile_result' ? '' : 'disabled'}>확인 / 다음 턴</button>
-          <button class="jm-btn warn" data-act="undo" ${view.canUndo ? '' : 'disabled'}>되돌리기</button>
+          <button class="jm-btn warn" data-act="undo" ${view.canUndo && phase !== 'ended' ? '' : 'disabled'}>되돌리기</button>
           <button class="jm-btn" data-act="veto" ${phase === 'vote_penalty' || ov.currentTile?.type === 'penalty' ? '' : 'disabled'}>다른 벌칙</button>
           <button class="jm-btn" data-act="pass" ${isRunning && curPlayer?.passes > 0 ? '' : 'disabled'}>면제권 사용</button>
           <button class="jm-btn" data-act="${phase === 'paused' ? 'resume' : 'pause'}" ${isRunning ? '' : 'disabled'}>${phase === 'paused' ? '게임 재개' : '일시정지'}</button>
@@ -158,7 +182,18 @@ export function mount(el) {
             <button class="jm-btn ${de.paused ? 'good' : 'warn'}" data-act="don-pause">${de.paused ? '후원 효과 재개' : '후원 효과 일시정지'}</button>
             <button class="jm-btn primary" id="jmSaveDon">후원 설정 저장</button>
           </div>
-          <div class="jm-note">발동됨: ${view.donationStats?.used || 0}회 / 쿨타임 스킵: ${view.donationStats?.skippedCooldown || 0} / 상한 스킵: ${view.donationStats?.skippedCap || 0} / 룰렛 제외: ${view.donationStats?.skippedRoulette || 0}</div>
+          <div class="jm-list">
+            ${[
+              ['reroll', '다시 굴리기', de.effects?.reroll || {}],
+              ['oneshot', st.mode === 'sober' ? '미션 지정' : '원샷 지정', de.effects?.oneshot || {}],
+              ['chance', '찬스 카드', de.effects?.chance || {}],
+            ].map(([key, label, cfg]) => `<div class="jm-item">
+              <label style="min-width:110px"><input type="checkbox" data-eff-en="${key}" ${cfg.enabled ? 'checked' : ''}> ${label}</label>
+              <label>최소 <input class="jm-in" type="number" min="100" step="100" data-eff-min="${key}" value="${cfg.minAmount || 3000}" style="width:92px"></label>
+              <label>쿨(초) <input class="jm-in" type="number" min="10" max="3600" data-eff-cd="${key}" value="${cfg.cooldownSec || 60}" style="width:68px"></label>
+            </div>`).join('')}
+          </div>
+          <div class="jm-note">발동됨: ${view.donationStats?.used || 0}회 / 대기 중: ${view.donationStats?.pending || 0}건 / 쿨타임 스킵: ${view.donationStats?.skippedCooldown || 0} / 상한 스킵: ${view.donationStats?.skippedCap || 0} / 룰렛 제외: ${view.donationStats?.skippedRoulette || 0}</div>
         </div>
       </div>
 
@@ -238,17 +273,29 @@ export function mount(el) {
       pls.pop();
       act('/api/jurumarble/settings', { settings: { ...st, players: pls } });
     };
-    root.querySelector('#jmSaveDon').onclick = () => act('/api/jurumarble/settings', {
-      settings: {
-        ...st,
-        donationEffects: {
-          ...de,
-          enabled: root.querySelector('#jmDonEn').checked,
-          allowGuestTarget: root.querySelector('#jmGuestOk').checked,
-          maxPerGame: Number(root.querySelector('#jmDonCap').value),
+    root.querySelector('#jmSaveDon').onclick = () => {
+      const readEff = (key) => ({
+        enabled: !!root.querySelector(`[data-eff-en="${key}"]`)?.checked,
+        minAmount: Number(root.querySelector(`[data-eff-min="${key}"]`)?.value || 3000),
+        cooldownSec: Number(root.querySelector(`[data-eff-cd="${key}"]`)?.value || 60),
+      });
+      act('/api/jurumarble/settings', {
+        settings: {
+          ...st,
+          donationEffects: {
+            ...de,
+            enabled: root.querySelector('#jmDonEn').checked,
+            allowGuestTarget: root.querySelector('#jmGuestOk').checked,
+            maxPerGame: Number(root.querySelector('#jmDonCap').value),
+            effects: {
+              reroll: readEff('reroll'),
+              oneshot: readEff('oneshot'),
+              chance: readEff('chance'),
+            },
+          },
         },
-      },
-    });
+      });
+    };
     root.querySelector('#jmExportJson').onclick = async () => {
       const res = await fetch('/api/jurumarble/export');
       const data = await res.json();
@@ -270,7 +317,7 @@ export function mount(el) {
 
   es = new EventSource('/api/jurumarble/panel-events');
   es.addEventListener('state', (ev) => {
-    try { view = JSON.parse(ev.data); render(); } catch {}
+    try { view = JSON.parse(ev.data); scheduleRender(false); } catch {}
   });
 
   return () => { es?.close(); };

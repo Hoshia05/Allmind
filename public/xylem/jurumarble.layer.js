@@ -251,7 +251,16 @@ export function mount(root, api) {
     }
   }
 
-  function renderBoardTiles() {
+function typeMetaFor(type, mode) {
+  const base = TYPE_META[type] || TYPE_META.blank;
+  if (mode === 'sober') {
+    if (type === 'oneshot') return { ...base, name: '벌칙두배' };
+    if (type === 'drink') return { ...TYPE_META.mission, name: '미션' };
+  }
+  return base;
+}
+
+function renderBoardTiles() {
     const tiles = state?.board?.tiles || [];
     if (!tiles.length) { tilesLayer.innerHTML = ''; return; }
     const activePos = state?.players?.[state.turnIndex]?.pos;
@@ -259,7 +268,7 @@ export function mount(root, api) {
       const { col, row } = tileCoord(i);
       const x = col * TILE_W + 4;
       const y = row * TILE_H + 4;
-      const meta = TYPE_META[t.type] || TYPE_META.blank;
+      const meta = typeMetaFor(t.type, state?.mode);
       const isCorner = i === 0 || i === 7 || i === 14 || i === 21;
       return `<div class="jm-tile${i === activePos && state.phase !== 'idle' ? ' active' : ''}" style="left:${x}px;top:${y}px;background:${meta.bg};border-color:${i === activePos ? '#fde047' : meta.accent + '88'}">
         <div class="jm-tile-head"><span>${i}</span><span class="jm-tile-badge" style="background:${meta.accent}">${esc(meta.name)}</span></div>
@@ -310,7 +319,7 @@ export function mount(root, api) {
       </div>`;
     } else if (state.currentTile) {
       const t = state.currentTile;
-      const meta = TYPE_META[t.type] || TYPE_META.blank;
+      const meta = typeMetaFor(t.type, state?.mode);
       const multTag = state.penaltyMultiplier > 1 ? ` · 벌칙 ×${state.penaltyMultiplier}` : '';
       bodyHtml = `<div class="jm-card" style="border-color:${meta.accent}">
         <div class="jm-card-kicker" style="color:${meta.accent}">${esc(meta.name)}${esc(multTag)}</div>
@@ -321,12 +330,13 @@ export function mount(root, api) {
 
     let summaryHtml = '';
     if (state.phase === 'ended' && state.summary) {
+      const isSober = state.mode === 'sober';
       summaryHtml = `<div class="jm-summary">
         <h2>최종 결과</h2>
         <div class="jm-sum-list">
           ${state.summary.players.map((p) => `<div class="jm-sum-row">
             <span><span class="jm-p-dot" style="display:inline-block;vertical-align:middle;margin-right:10px;background:${esc(p.color)}"></span>${esc(p.name)}</span>
-            <span>마심 ${p.drinks} · 원샷 ${p.shots} · 미션 ${p.missions} · ${p.laps}바퀴</span>
+            <span>${isSober ? `미션 ${p.missions} · 면제 ${p.passes} · ${p.laps}바퀴` : `마심 ${p.drinks} · 원샷 ${p.shots} · 미션 ${p.missions} · ${p.laps}바퀴`}</span>
           </div>`).join('')}
         </div>
       </div>`;
@@ -344,8 +354,7 @@ export function mount(root, api) {
       return `<div class="jm-player${isTurn ? ' turn' : ''}">
         <div class="jm-p-top"><span class="jm-p-dot" style="background:${esc(p.color)}"></span><span>${i + 1}. ${esc(p.name)}</span>${isTurn ? '<span class="jm-pill" style="margin-left:auto;background:#fde047;color:#0b101a">차례</span>' : ''}</div>
         <div class="jm-p-stats">
-          <span>마심 <b>${p.drinks}</b></span>
-          <span>원샷 <b>${p.shots}</b></span>
+          ${state.mode === 'sober' ? '' : `<span>마심 <b>${p.drinks}</b></span><span>원샷 <b>${p.shots}</b></span>`}
           <span>미션 <b>${p.missions}</b></span>
           <span>면제 <b>${p.passes}</b></span>
           <span>${p.laps}바퀴</span>

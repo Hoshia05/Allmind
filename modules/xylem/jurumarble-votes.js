@@ -6,6 +6,11 @@ const DEFAULT_BAD_WORDS = [
   '미친놈', '미친년', '꺼져', '죽어', '자살', '느금', '엠창', 'fuck', 'shit', 'bitch',
 ];
 
+const DRINK_WORDS = [
+  '술', '소주', '맥주', '와인', '위스키', '보드카', '막걸리', '하이볼',
+  '원샷', '반샷', '마시', '마셔', '건배', '한잔', '두잔', '세잔', '병', '음주',
+];
+
 export function parseChoice(text, maxOption = 6) {
   if (typeof text !== 'string') return null;
   const m = /^!([1-9])$/.exec(text.trim());
@@ -68,13 +73,18 @@ export class PenaltyQueue {
     const norm = text.toLowerCase().replace(/[\s._-]+/g, '');
     return this.badWords.some((w) => norm.includes(w.toLowerCase()));
   }
-  add(uid, nick, rawText, now = Date.now()) {
+  _hasDrinkWord(text) {
+    const norm = text.toLowerCase().replace(/[\s._-]+/g, '');
+    return DRINK_WORDS.some((w) => norm.includes(w));
+  }
+  add(uid, nick, rawText, now = Date.now(), { sober = false } = {}) {
     const idKey = String(uid || '').trim();
     if (!idKey) return { ok: false, reason: '시청자 정보가 없어요' };
     const text = String(rawText || '').replace(/\s+/g, ' ').trim();
     if (!text) return { ok: false, reason: '벌칙 내용을 입력해 주세요' };
     if ([...text].length > this.maxLen) return { ok: false, reason: `벌칙은 ${this.maxLen}자까지예요` };
     if (this._hasBadWord(text)) return { ok: false, reason: '사용할 수 없는 단어가 포함되어 있어요' };
+    if (sober && this._hasDrinkWord(text)) return { ok: false, reason: '무알콜 모드에서는 음주 관련 벌칙을 등록할 수 없어요' };
 
     // One active suggestion per viewer: replace existing entry instead of duplicating.
     const existingIdx = this.items.findIndex((it) => it.uid === idKey);

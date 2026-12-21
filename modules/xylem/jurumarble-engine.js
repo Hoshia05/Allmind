@@ -46,6 +46,7 @@ export class JurumarbleEngine {
       turnsTakenInRound: 0,
       doublesStreak: 0,
       pendingBonusRoll: false,
+      keepBonusRoll: false,
       penaltyMultiplier: 1,
       lastRoll: null, // { d1, d2, sum, double, fromPos, toPos, wrapped, sentToRest, seq }
       rollSeq: 0,
@@ -171,7 +172,8 @@ export class JurumarbleEngine {
     const wrapped = rawNext >= BOARD_LEN;
     const toPos = rawNext % BOARD_LEN;
     p.pos = toPos;
-    s.pendingBonusRoll = isDouble;
+    s.pendingBonusRoll = isDouble || !!s.keepBonusRoll;
+    s.keepBonusRoll = false;
 
     if (wrapped) {
       p.laps += 1;
@@ -209,7 +211,10 @@ export class JurumarbleEngine {
 
     switch (tile.type) {
       case 'start':
-        this._banner(`${p.name}님 출발 칸 도착! 다 같이 건배!`, 'good', 'start');
+        this._banner(
+          s.mode === 'sober' ? `${p.name}님 출발 칸 도착! 다 같이 인사!` : `${p.name}님 출발 칸 도착! 다 같이 건배!`,
+          'good', 'start',
+        );
         s.phase = 'tile_result';
         break;
       case 'rest':
@@ -220,7 +225,10 @@ export class JurumarbleEngine {
         break;
       case 'oneshot':
         s.penaltyMultiplier = 2;
-        this._banner(`${p.name}님 원샷 구역! 벌칙 2배!`, 'danger', 'oneshot');
+        this._banner(
+          s.mode === 'sober' ? `${p.name}님 벌칙두배 구역! 벌칙 2배!` : `${p.name}님 원샷 구역! 벌칙 2배!`,
+          'danger', 'oneshot',
+        );
         s.phase = 'tile_result';
         break;
       case 'blank':
@@ -304,6 +312,7 @@ export class JurumarbleEngine {
 
   resolvePick(playerIdx) {
     const s = this.state;
+    if (s.phase === 'paused' || s.phase === 'idle' || s.phase === 'ended') return null;
     const idx = Math.max(0, Math.min(s.players.length - 1, Number(playerIdx) || 0));
     const target = s.players[idx];
     if (!target) throw new Error('대상을 찾을 수 없습니다.');
@@ -334,6 +343,7 @@ export class JurumarbleEngine {
 
   resolvePenalty(choiceNum) {
     const s = this.state;
+    if (s.phase === 'paused' || s.phase === 'idle' || s.phase === 'ended') return null;
     if (s.phase !== 'vote_penalty' || !s.activeVote) return null;
     const opt = s.activeVote.options.find((o) => o.num === Number(choiceNum)) || s.activeVote.options[0];
     const p = this.currentPlayer();
@@ -468,9 +478,13 @@ export class JurumarbleEngine {
     this._pushUndo();
     const cur = this.currentPlayer();
     if (effect === 'reroll') {
-      s.pendingBonusRoll = true;
-      s.activeVote = null;
-      s.phase = 'rolling';
+      if (s.phase === 'rolling') {
+        s.keepBonusRoll = true;
+      } else {
+        s.pendingBonusRoll = true;
+        s.activeVote = null;
+        s.phase = 'rolling';
+      }
       const msg = `후원(${donorNick})! ${cur?.name || ''}님 다시 굴리기!`;
       this._log(msg);
       this._banner(msg, 'accent', 'donation');
@@ -480,16 +494,19 @@ export class JurumarbleEngine {
       const idx = Math.max(0, Math.min(s.players.length - 1, Number(targetPlayerIdx) || 0));
       const tgt = s.players[idx];
       this._applyDrinkTo(tgt, 'shot', 1);
-      const msg = `후원(${donorNick})! ${tgt.name}님 원샷 지정!`;
+      const label = s.mode === 'sober' ? '미션 지정' : '원샷 지정';
+      const msg = `후원(${donorNick})! ${tgt.name}님 ${label}!`;
       this._log(msg);
-      this._banner(msg, 'danger', 'donation');
+      this._banner(msg, s.mode === 'sober' ? 'good' : 'danger', 'donation');
       return { ok: true, msg, target: tgt.name };
     }
     if (effect === 'chance') {
+      const wasRolling = s.phase === 'rolling';
       const card = this.drawChanceCard();
+      if (wasRolling && !s.activeVote) s.phase = 'rolling';
       const msg = `후원(${donorNick})! 찬스 카드 발동!`;
       this._log(msg);
-      this._banner(msg, 'accent', 'donation');
+      if (!s.activeVote) this._banner(msg, 'accent', 'donation');
       return { ok: true, msg, card };
     }
     return { ok: false, reason: 'unknown' };
@@ -497,7 +514,13 @@ export class JurumarbleEngine {
 
   undo() {
     if (!this.undoStack.length) return false;
+    if (this.state.phase === 'ended') return false;
+    const wasPaused = this.state.phase === 'paused';
     this.state = this.undoStack.pop();
+    if (wasPaused) {
+      this.state.resumePhase = this.state.phase === 'paused' ? (this.state.resumePhase || 'rolling') : this.state.phase;
+      this.state.phase = 'paused';
+    }
     return true;
   }
 

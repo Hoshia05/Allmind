@@ -65,9 +65,9 @@ export function defaultSettings() {
       allowGuestTarget: false, // OFF by default -> Stan only (player 0)
       maxPerGame: 5,
       effects: {
-        reroll: { enabled: true, minAmount: 5000, cooldownSec: 60 },
+        reroll: { enabled: false, minAmount: 5000, cooldownSec: 60 },
         oneshot: { enabled: false, minAmount: 10000, cooldownSec: 60 },
-        chance: { enabled: true, minAmount: 3000, cooldownSec: 60 },
+        chance: { enabled: false, minAmount: 3000, cooldownSec: 60 },
       },
     },
   };
