@@ -80,7 +80,7 @@ const CAPTURE_SCRIPT = [
   }, 'showdown'],
 ];
 const SHOTS = { deal: 350, flop: 550, turn: 350, river: 350, allin: 300, showdown: 850 };
-const EXTRA_SHOTS = [['flip-mid', 6800 + 280], ['showdown-win', 6800 + 1650], ['showdown-chips', 6800 + 2150]];
+const EXTRA_SHOTS = [['flip-mid', 6800 + 280], ['flip-done', 6800 + 700], ['showdown-win', 6800 + 1650], ['showdown-chips', 6800 + 2150]];
 const CAPTURE_END = 6800 + 3800;
 
 let cur = { ...stateBase };
@@ -136,6 +136,8 @@ async function captureVisuals(fx, { video = false } = {}) {
       if (shot === 'showdown' && fx === 'fancy') {
         await sleepTo(at + 280);
         await frame('flip-mid');
+        await sleepTo(at + 700);
+        await frame('flip-done');
       }
       await sleepTo(at + SHOTS[shot]);
       await frame(shot);
@@ -143,7 +145,7 @@ async function captureVisuals(fx, { video = false } = {}) {
   }
   if (fx === 'fancy') {
     for (const [name, at] of EXTRA_SHOTS) {
-      if (name === 'flip-mid') continue;
+      if (name === 'flip-mid' || name === 'flip-done') continue;
       await sleepTo(at);
       await frame(name);
     }

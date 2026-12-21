@@ -229,20 +229,22 @@ test('보통: card animations, count-up, banners and glow, but no canvas, shake,
     const L = await mountLayer({ fx });
     for (const s of seq) L.emit('state', withNow(s));
     L.emit('state', withNow({ ...base, handNo: 3, pot: 1800, actionNo: 6, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1800 }) }));
+    const h0 = L.html();
+    L.w.advance(700);
     const h = L.html();
-    L.w.advance(1100);
-    const out = { h, canvases: L.w.canvases.length, style: L.fxStyle()?.textContent || '' };
+    L.w.advance(400);
+    const out = { h0, h, canvases: L.w.canvases.length, style: L.fxStyle()?.textContent || '' };
     L.done();
     return out;
   };
   const normal = await run('normal');
   const fancy = await run('fancy');
-  for (const r of [normal, fancy]) { assert.match(r.h, /fx-deal|fx-slide|fx-flip-in/); assert.match(r.h, /fx-banner/); assert.match(r.h, /fx-turn|fx-glow/); }
-  assert.ok(!/fx-shake|fx-chip|fx-shimmer/.test(normal.h), 'no shake, chips or shimmer on 보통');
+  for (const r of [normal, fancy]) { assert.match(r.h0, /fx-deal|fx-slide|fx-flip-in/); assert.match(r.h0, /fx-banner/); assert.match(r.h0, /fx-turn|fx-glow/); }
+  assert.ok(!/fx-shake|fx-chip|fx-shimmer/.test(normal.h0 + normal.h), 'no shake, chips or shimmer on 보통');
   assert.equal(normal.canvases, 0, 'no particle canvas on 보통');
-  assert.match(fancy.h, /fx-shake/);
+  assert.match(fancy.h0, /fx-shake/);
   assert.match(fancy.h, /fx-chip/);
-  assert.match(fancy.h, /fx-shimmer/);
+  assert.match(fancy.h0, /fx-shimmer/);
   assert.equal(fancy.canvases, 1, 'exactly one particle canvas on 화려');
   assert.ok(fancy.style.length > 200, 'the effect stylesheet is a separate element');
 });
@@ -272,6 +274,7 @@ test('winner text: the hand name in Korean for a showdown, 무승부 for a split
     const L = await mountLayer({ fx: 'fancy' });
     L.emit('state', withNow(base));
     L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: res, ...extra }));
+    if (res.reveal) L.w.advance(700);
     const h = L.html();
     L.done();
     return h;
@@ -368,6 +371,7 @@ test('result and session-over headers are Korean only (쇼다운 / 결과 / 게�
   const L = await mountLayer({ fx: 'fancy' });
   L.emit('state', withNow(base));
   L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  L.w.advance(700);
   assert.match(L.html(), /showdown-kicker\\?">쇼다운</);
   assert.ok(!/SHOWDOWN/.test(L.html()), 'no English SHOWDOWN label');
   L.emit('state', withNow({ ...base, handNo: 3, board: [], holes: { team: null, stan: null }, result: result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'] }) }));
@@ -377,4 +381,116 @@ test('result and session-over headers are Korean only (쇼다운 / 결과 / 게�
   assert.match(L.html(), /showdown-kicker\\?">게임 종료</);
   assert.ok(!/GAME OVER/.test(L.html()), 'no English GAME OVER label');
   L.done();
+});
+
+const markupOf = (L) => { const s = L.html(); const i = s.indexOf('<section'); return i >= 0 ? s.slice(i) : s; };
+
+test('showdown reveal timing: 보통/화려 hold back winner cues, hand names, panel ranks/suits, badge/glow and win-glow until the last flip completes', async () => {
+  for (const fx of ['normal', 'fancy']) {
+    const L = await mountLayer({ fx });
+    L.emit('state', withNow(base));
+    L.emit('state', withNow({
+      ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+      result: result({ pot: 1960, winners: ['team'], split: false, desc: { team: '풀하우스', stan: '투 페어' }, winCards: ['As', 'Ah', '2c', '9h', 'Js'] }),
+    }));
+    // Check both immediately at flip start (0 ms) and mid-flip (300 ms)
+    for (const dt of [0, 300]) {
+      if (dt) L.w.advance(dt);
+      const h = markupOf(L);
+      assert.ok(!h.includes('채팅 팀 승리'), `${fx}@${dt}ms: winner line held back`);
+      assert.ok(!h.includes('풀하우스'), `${fx}@${dt}ms: winner hand name held back`);
+      assert.ok(!h.includes('투 페어'), `${fx}@${dt}ms: loser hand name held back`);
+      assert.ok(!h.includes('A♠'), `${fx}@${dt}ms: panel hole rank/suit held back`);
+      assert.ok(!h.includes('K♦'), `${fx}@${dt}ms: panel opponent hole rank/suit held back`);
+      assert.ok(!h.includes('badge-gold'), `${fx}@${dt}ms: winner badge held back`);
+      assert.ok(!h.includes('fx-glow win'), `${fx}@${dt}ms: winner seat glow held back`);
+      assert.ok(!h.includes('compare-row winner'), `${fx}@${dt}ms: compare-row winner highlight held back`);
+      assert.ok(!h.includes('win-glow'), `${fx}@${dt}ms: winning-card glow held back`);
+      assert.ok(!h.includes('dimmed'), `${fx}@${dt}ms: losing-card dim held back`);
+    }
+    // Just before last flip completes (630 ms -> currently at 300 ms, advance 300 ms -> 600 ms)
+    L.w.advance(300);
+    assert.ok(!markupOf(L).includes('win-glow'), `${fx}@600ms: still held back before last flip ends`);
+    // After last flip completes (advance 60 ms -> 660 ms)
+    L.w.advance(60);
+    const done = markupOf(L);
+    assert.ok(done.includes('채팅 팀 승리'), `${fx}@660ms: winner line shown`);
+    assert.ok(done.includes('풀하우스'), `${fx}@660ms: winner hand name shown`);
+    assert.ok(done.includes('투 페어'), `${fx}@660ms: loser hand name shown`);
+    assert.ok(done.includes('A♠'), `${fx}@660ms: panel hole rank/suit shown`);
+    assert.ok(done.includes('K♦'), `${fx}@660ms: panel opponent hole rank/suit shown`);
+    assert.ok(done.includes('badge-gold'), `${fx}@660ms: winner badge shown`);
+    assert.ok(done.includes('fx-glow win'), `${fx}@660ms: winner seat glow shown`);
+    assert.ok(done.includes('compare-row winner'), `${fx}@660ms: compare-row winner highlight shown`);
+    assert.ok(done.includes('win-glow'), `${fx}@660ms: winning-card glow shown`);
+    L.done();
+  }
+});
+
+test('showdown reveal timing: split pot and final-session (게임 종료) hold back until last flip completes', async () => {
+  // Split pot
+  const L1 = await mountLayer({ fx: 'fancy' });
+  L1.emit('state', withNow(base));
+  L1.emit('state', withNow({
+    ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Ad', 'Ac'] },
+    result: result({ split: true, winners: ['team', 'stan'], desc: { team: '스트레이트', stan: '스트레이트' } }),
+  }));
+  L1.w.advance(300);
+  const sMid = markupOf(L1);
+  assert.ok(!sMid.includes('무승부'), 'split mid-flip holds back 무승부');
+  assert.ok(!sMid.includes('스트레이트'), 'split mid-flip holds back hand names');
+  assert.ok(!sMid.includes('compare-row winner'), 'split mid-flip holds back winner row');
+  assert.ok(!sMid.includes('win-glow'), 'split mid-flip holds back win-glow');
+  L1.w.advance(400);
+  const sDone = markupOf(L1);
+  assert.ok(sDone.includes('무승부'), 'split after flip shows 무승부');
+  assert.ok(sDone.includes('스트레이트'), 'split after flip shows hand names');
+  L1.done();
+
+  // Final session (게임 종료) ending on a showdown
+  const L2 = await mountLayer({ fx: 'fancy' });
+  L2.emit('state', withNow(base));
+  L2.emit('state', withNow({
+    ...base, phase: 'ended', session: { over: true, reason: 'hands', winner: 'team' },
+    board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+    result: result({ winners: ['team'] }),
+  }));
+  L2.w.advance(300);
+  const eMid = markupOf(L2);
+  assert.ok(!eMid.includes('게임 종료'), 'final-session mid-flip holds back 게임 종료');
+  assert.ok(!eMid.includes('채팅 팀 승리'), 'final-session mid-flip holds back winner');
+  assert.ok(!eMid.includes('badge-gold'), 'final-session mid-flip holds back winner badge');
+  assert.ok(!eMid.includes('win-glow'), 'final-session mid-flip holds back win-glow');
+  L2.w.advance(400);
+  const eDone = markupOf(L2);
+  assert.ok(eDone.includes('게임 종료'), 'final-session after flip shows 게임 종료');
+  assert.ok(eDone.includes('채팅 팀 승리'), 'final-session after flip shows winner');
+  assert.ok(eDone.includes('badge-gold'), 'final-session after flip shows winner badge');
+  assert.ok(eDone.includes('win-glow'), 'final-session after flip shows win-glow');
+  L2.done();
+});
+
+test('showdown reveal timing: immediate results for 효과 끔, fold wins, and baseline/reconnect', async () => {
+  // 효과 = 끔
+  const off = await mountLayer({ fx: 'off' });
+  off.emit('state', withNow(base));
+  off.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  const hOff = markupOf(off);
+  assert.ok(hOff.includes('채팅 팀 승리') && hOff.includes('풀하우스') && hOff.includes('win-glow'), '효과 끔 shows immediately');
+  off.done();
+
+  // Fold win
+  const fold = await mountLayer({ fx: 'fancy' });
+  fold.emit('state', withNow(base));
+  fold.emit('state', withNow({ ...base, result: result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'] }) }));
+  const hFold = markupOf(fold);
+  assert.ok(hFold.includes('호시아 승리') && hFold.includes('badge-gold'), 'fold win shows immediately');
+  fold.done();
+
+  // Baseline / reconnect (no active flip)
+  const bl = await mountLayer({ fx: 'fancy' });
+  bl.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  const hBl = markupOf(bl);
+  assert.ok(hBl.includes('채팅 팀 승리') && hBl.includes('풀하우스') && hBl.includes('win-glow'), 'baseline shows immediately');
+  bl.done();
 });

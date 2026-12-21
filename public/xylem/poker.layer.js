@@ -284,6 +284,7 @@ const FX_CSS = `
   @keyframes fx-chip { 0% { opacity: 0; transform: translate(0, 0) scale(0.6); } 12% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--tx, 0), var(--ty, 0)) scale(0.9); } }
 `;
 const FLIP_OUT = 160, FLIP_IN = 200, FLIP_GAP = 90, DEAL_GAP = 130, REVEAL_MS = 1000;
+const LAST_FLIP_END = 3 * FLIP_GAP + FLIP_OUT + FLIP_IN;
 
 const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
@@ -467,6 +468,7 @@ export function mount(root, api) {
           for (let idx = 0; idx < 4; idx++) {
             fxLater(() => { if (view) render(); }, idx * FLIP_GAP + FLIP_OUT + 4);
           }
+          fxLater(() => { if (view) render(); }, LAST_FLIP_END + 4);
         }
         const wait = e.reveal ? REVEAL_MS : 150;
         if (e.split) { fxLater(() => burst('stan', 35), wait); fxLater(() => burst('team', 35), wait); }
@@ -485,9 +487,16 @@ export function mount(root, api) {
   kit.onCleanup(() => { fxOff(); fxStyleEl?.remove(); fxStyleEl = null; });
   syncFxStyle();
 
+  // Hold back winner cues and result details while an animated showdown is still flipping
+  function isFlipping() {
+    const v = view;
+    if (!v || lvl === 'off' || !v.result?.reveal) return false;
+    const t0 = starts.get(`flip:${v.handNo}`);
+    return t0 !== undefined && clock() - t0 < LAST_FLIP_END;
+  }
   function cardCls(c) {
     const r = view?.result;
-    if (!r?.reveal || !r?.winCards) return '';
+    if (!r?.reveal || !r?.winCards || isFlipping()) return '';
     return r.winCards.includes(c) ? 'win-glow' : 'dimmed';
   }
   function cardsHtml(side) {
@@ -518,7 +527,7 @@ export function mount(root, api) {
   }
   function seat(side, pos) {
     const v = view;
-    const isWin = v.result && !v.result.split && v.result.winners?.[0] === side;
+    const isWin = !isFlipping() && v.result && !v.result.split && v.result.winners?.[0] === side;
     const active = v.toAct === side || isWin;
     const glow = lvl !== 'off' && active ? `<i class="fx-glow${isWin ? ' win' : ''}" style="${phase(isWin ? 900 : 1600)}"></i>` : '';
     const bet = v.bets?.[side] ? `<span class="seat-bet">· 베팅 <span class="num">${num(v.bets[side])}</span></span>` : '';
@@ -549,7 +558,7 @@ export function mount(root, api) {
     const ai = allinKey ? animCss(allinKey, 'fx-pop', 1500) : '';
     if (ai) h += `<div class="fx-banner" style="${ai}">올인!</div>`;
     const r = v.result;
-    if (r) {
+    if (r && !isFlipping()) {
       const wait = r.reveal ? REVEAL_MS : 150;
       const wa = animCss(`win:${v.handNo}`, 'fx-pop', 2600, wait);
       if (wa) h += `<div class="fx-win-text" style="${wa}">${esc(winText({ split: r.split, reveal: r.reveal, hand: r.reveal && !r.split ? r.desc?.[r.winners?.[0]] : null }))}</div>`;
@@ -580,6 +589,14 @@ export function mount(root, api) {
       } else {
         linkBox = `<div class="team-link-box"><strong>팀 카드</strong><span>${dispUrl}</span></div>`;
       }
+    }
+    if (isFlipping() && (v.session?.over || v.result)) {
+      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">쇼다운</span>`
+        + `<div class="showdown-title">카드 공개 중…</div><div class="showdown-sub">결과를 확인하는 중</div></div>`
+        + `<div class="hand-compare">`
+        + `<div class="compare-row"><span class="who">채팅 팀</span><span class="hand-rank">—</span></div>`
+        + `<div class="compare-row"><span class="who">호시아</span><span class="hand-rank">—</span></div>`
+        + `</div>${fairnessHtml}${linkBox}</aside>`;
     }
     if (v.session?.over) {
       const msg = v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`;
