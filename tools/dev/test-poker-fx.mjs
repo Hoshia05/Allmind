@@ -1,0 +1,326 @@
+// Poker overlay effects (효과 끔 / 보통 / 화려): the pure event mapping, the layer's DOM with a stub DOM and a fake clock, the privacy rule
+// for hole-card faces, the off switch, the count-up and the winner text.   node --test tools/dev/test-poker-fx.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fxEvents, fxLevel, rollValue, winText, makeBurst, PARTICLE_CAP, FX_LEVELS } from '../../public/xylem/poker-fx.js';
+
+const MANIFEST = JSON.parse(fs.readFileSync(new URL('../../public/xylem/manifest.json', import.meta.url), 'utf8'));
+const FLOP = ['2c', '7d', '9h'];
+const base = {
+  phase: 'hand', hasHand: true, handNo: 2, actionNo: 4, board: [], pot: 40, stacks: { team: 900, stan: 900 }, bets: { team: 0, stan: 0 },
+  holes: { team: null, stan: null }, result: null, vote: null, last: null, toAct: 'team', button: 'stan', street: 'preflop',
+  session: { over: false, reason: null, winner: null }, sound: { on: false, volume: 0 }, link: null,
+};
+const result = (extra) => ({ reason: 'showdown', winners: ['team'], split: false, pot: 400, reveal: true, desc: { team: '풀하우스', stan: '투 페어' }, winCards: ['2c', '7d', '9h', 'As', 'Ah'], ...extra });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// pure part
+test('fxLevel: only 끔 / 보통 / 화려 are accepted, 화려 is the default', () => {
+  assert.deepEqual(FX_LEVELS, ['off', 'normal', 'fancy']);
+  assert.equal(fxLevel(undefined), 'fancy');
+  assert.equal(fxLevel('nonsense'), 'fancy');
+  assert.equal(fxLevel('off'), 'off');
+  assert.equal(fxLevel('normal'), 'normal');
+});
+
+test('fxEvents: a baseline, an unchanged state, vote counts, idle and errors make no effects', () => {
+  assert.deepEqual(fxEvents(null, base), []);
+  assert.deepEqual(fxEvents(base, null), []);
+  assert.deepEqual(fxEvents(base, { ...base }), []);
+  assert.deepEqual(fxEvents(base, { ...base, vote: { endsAt: 1, counts: { call: 4 }, total: 4, options: ['call'] } }), []);
+  assert.deepEqual(fxEvents(base, { phase: 'idle', hasHand: false }), []);
+  assert.deepEqual(fxEvents(base, { ...base, phase: 'ended', session: { over: true, reason: 'error' }, result: result() }), []);
+});
+
+test('fxEvents: deal, flop, turn, river, pot change, all-in and result', () => {
+  assert.deepEqual(fxEvents({ ...base, handNo: 1, result: result() }, { ...base, handNo: 2, pot: 30 }).map((e) => e.type), ['deal', 'pot']);
+  assert.deepEqual(fxEvents(base, { ...base, board: FLOP }).filter((e) => e.type === 'board'), [{ type: 'board', from: 0, to: 3 }]);
+  assert.deepEqual(fxEvents({ ...base, board: FLOP }, { ...base, board: [...FLOP, 'Js'] }), [{ type: 'board', from: 3, to: 4 }]);
+  assert.deepEqual(fxEvents({ ...base, board: [...FLOP, 'Js'] }, { ...base, board: [...FLOP, 'Js', '3d'] }), [{ type: 'board', from: 4, to: 5 }]);
+  assert.deepEqual(fxEvents(base, { ...base, pot: 140 }), [{ type: 'pot', from: 40, to: 140 }]);
+  const allin = fxEvents(base, { ...base, actionNo: 5, pot: 1800, last: { actor: 'team', action: 'allin', amount: 900 }, stacks: { team: 0, stan: 900 } });
+  assert.deepEqual(allin.map((e) => e.type), ['allin', 'pot']);
+  assert.equal(allin[0].actor, 'team');
+  const called = fxEvents({ ...base, actionNo: 5, stacks: { team: 0, stan: 900 } }, { ...base, actionNo: 6, last: { actor: 'stan', action: 'call', amount: 900 }, stacks: { team: 0, stan: 0 } });
+  assert.deepEqual(called.map((e) => e.type), [], 'the call of an all-in is not a second all-in banner');
+  const shove = fxEvents(base, { ...base, actionNo: 5, last: { actor: 'stan', action: 'call', amount: 900 }, stacks: { team: 900, stan: 0 } });
+  assert.deepEqual(shove.map((e) => e.type), ['allin'], 'a call that puts a stack at 0 is an all-in');
+  const win = fxEvents(base, { ...base, board: [...FLOP, 'Js', '3d'], result: result() }).find((e) => e.type === 'result');
+  assert.deepEqual(win, { type: 'result', winners: ['team'], split: false, reveal: true, hand: '풀하우스', pot: 400 });
+  const split = fxEvents(base, { ...base, result: result({ split: true, winners: ['team', 'stan'] }) }).find((e) => e.type === 'result');
+  assert.equal(split.split, true);
+  const fold = fxEvents(base, { ...base, result: result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'] }) }).find((e) => e.type === 'result');
+  assert.deepEqual(fold, { type: 'result', winners: ['stan'], split: false, reveal: false, hand: null, pot: 400 });
+  assert.deepEqual(fxEvents({ ...base, result: result() }, { ...base, result: result() }), [], 'the same result is not celebrated twice');
+});
+
+test('winText: the hand name in large Korean, 무승부 for a split pot, 승리 for a fold', () => {
+  assert.equal(winText({ split: false, reveal: true, hand: '풀하우스' }), '풀하우스!');
+  assert.equal(winText({ split: false, reveal: true, hand: '플러시' }), '플러시!');
+  assert.equal(winText({ split: true, reveal: true, hand: '원 페어' }), '무승부');
+  assert.equal(winText({ split: false, reveal: false, hand: null }), '승리!');
+});
+
+test('rollValue: counts up from the old number to the new one and lands exactly', () => {
+  assert.equal(rollValue(100, 400, 0), 100);
+  assert.equal(rollValue(100, 400, 1), 400);
+  assert.equal(rollValue(100, 400, 2), 400);
+  let last = 100;
+  for (let t = 0; t <= 1; t += 0.1) { const n = rollValue(100, 400, t); assert.ok(n >= last && n <= 400); last = n; }
+  assert.ok(rollValue(100, 400, 0.5) > 100 && rollValue(100, 400, 0.5) < 400);
+  assert.equal(rollValue(400, 100, 1), 100, 'counts down too');
+});
+
+test('makeBurst: a hard cap on particles, whatever is asked', () => {
+  assert.ok(PARTICLE_CAP <= 120);
+  assert.equal(makeBurst(500, 0, Math.random, 0, 0).length, PARTICLE_CAP);
+  assert.equal(makeBurst(60, PARTICLE_CAP - 10, Math.random, 0, 0).length, 10, 'only the room that is left');
+  assert.equal(makeBurst(60, PARTICLE_CAP, Math.random, 0, 0).length, 0);
+  assert.ok(makeBurst(30, 0, Math.random, 5, 6).every((p) => Number.isFinite(p.x) && Number.isFinite(p.vy) && p.life > 0));
+});
+
+test('the pack lists poker-fx.js and is 2.2.9 with a Korean note', () => {
+  assert.ok(MANIFEST.files['poker-fx.js'], 'poker-fx.js is in the pack file list');
+  assert.equal(MANIFEST.version, '2.2.9');
+  assert.match(MANIFEST.notes, /포커/);
+  assert.match(MANIFEST.notes, /[가-힣]/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// the layer: a stub DOM, a fake clock that drives Date.now, timeouts and intervals
+function world() {
+  let now = 1_800_000_000_000;
+  let seq = 0;
+  const timeouts = new Map(), intervals = new Map(), rafs = new Map();
+  const realNow = Date.now;
+  Date.now = () => now;
+  const el = () => ({
+    style: {}, dataset: {}, children: [], _html: '', textContent: '', className: '',
+    set innerHTML(v) { this._html = String(v); this.children = []; }, get innerHTML() { return this._html; },
+    append(...c) { this.children.push(...c); }, remove() { this.removed = true; }, replaceChildren() { this.children = []; this._html = ''; },
+    addEventListener() {}, removeEventListener() {},
+  });
+  const canvases = [];
+  globalThis.document = { createElement: (tag) => { const e = el(); e.tag = tag; if (tag === 'canvas') { e.getContext = () => ctxStub; canvases.push(e); } return e; } };
+  const draws = { clear: 0, shapes: 0 };
+  const ctxStub = new Proxy({}, { get: (_, k) => (k === 'clearRect' ? () => { draws.clear++; } : (k === 'fillRect' || k === 'arc' || k === 'fill') ? () => { draws.shapes++; } : () => {}), set: () => true });
+  globalThis.window = {
+    setTimeout: (fn, ms) => { const id = ++seq; timeouts.set(id, { at: now + ms, fn }); return id; }, clearTimeout: (id) => timeouts.delete(id),
+    setInterval: (fn, ms) => { const id = ++seq; intervals.set(id, { every: ms, next: now + ms, fn }); return id; }, clearInterval: (id) => intervals.delete(id),
+    requestAnimationFrame: (fn) => { const id = ++seq; rafs.set(id, fn); return id; }, cancelAnimationFrame: (id) => rafs.delete(id),
+    devicePixelRatio: 1,
+  };
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame; globalThis.clearInterval = window.clearInterval; globalThis.clearTimeout = window.clearTimeout;
+  function advance(ms) {
+    const end = now + ms;
+    for (;;) {
+      const cand = [];
+      for (const [id, t] of timeouts) cand.push([t.at, id, 'to']);
+      for (const [id, t] of intervals) cand.push([t.next, id, 'iv']);
+      for (const [id] of rafs) cand.push([now + 16, id, 'raf']);
+      cand.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const nx = cand[0];
+      if (!nx || nx[0] > end) break;
+      now = Math.max(now, nx[0]);
+      if (nx[2] === 'to') { const t = timeouts.get(nx[1]); timeouts.delete(nx[1]); t.fn(); }
+      else if (nx[2] === 'iv') { const t = intervals.get(nx[1]); t.next += t.every; t.fn(); }
+      else { const f = rafs.get(nx[1]); rafs.delete(nx[1]); f(now); }
+    }
+    now = end;
+  }
+  return { advance, el, timers: { timeouts, intervals, rafs }, canvases, draws, restore: () => { Date.now = realNow; }, now: () => now };
+}
+async function mountLayer(opts = {}, extra = {}) {
+  const w = world();
+  const { mount } = await import('../../public/xylem/poker.layer.js');
+  const handlers = new Map();
+  const api = { on: (ev, fn) => { (handlers.get(ev) || handlers.set(ev, []).get(ev)).push(fn); }, size: { w: 960, h: 480 }, fit: 'contain', opts, demo: false, assetUrl: (r) => r, ...extra };
+  const root = w.el();
+  const inst = mount(root, api);
+  const emit = (ev, data) => { for (const fn of handlers.get(ev) || []) fn(data); };
+  const html = () => JSON.stringify([root.innerHTML, ...(root.children || []).map((c) => [c.innerHTML, ...(c.children || []).map((d) => d.innerHTML)])]);
+  const fxStyle = () => (root.children || []).find((c) => c.tag === 'style');
+  const done = () => { try { inst.unmount(); } catch {} w.restore(); };
+  return { w, inst, emit, html, root, api, fxStyle, done };
+}
+const FXCLS = /fx-[a-z]/;
+const withNow = (o) => ({ now: Date.now(), ...o });
+
+test('효과 끔: no effect elements, no canvas, no animation, no timers beyond the vote countdown', async () => {
+  const L = await mountLayer({ fx: 'off' });
+  L.emit('state', withNow({ ...base }));
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 30 }));
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 30, actionNo: 5, board: FLOP, last: { actor: 'team', action: 'allin', amount: 900 }, stacks: { team: 0, stan: 900 } }));
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 1800, actionNo: 6, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1800 }) }));
+  const h = L.html();
+  assert.ok(!FXCLS.test(h), 'no fx- class anywhere');
+  assert.ok(!/animation/.test(h), 'no inline animation');
+  assert.ok(!h.includes('canvas'));
+  assert.equal(L.w.canvases.length, 0);
+  assert.equal(L.fxStyle(), undefined, 'the effect stylesheet is not even added');
+  assert.match(h, /1,800/, 'the pot jumps straight to its number');
+  assert.equal(L.w.timers.intervals.size, 0, 'no roll timer, no vote timer here');
+  assert.equal(L.w.timers.rafs.size, 0);
+  L.w.advance(5000);
+  assert.equal(L.w.timers.timeouts.size, 0);
+  L.done();
+});
+
+test('hole-card faces never exist in the DOM before the showdown, and appear (flipping in) only after it', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  const states = [
+    base,
+    { ...base, handNo: 3, pot: 30 },
+    { ...base, handNo: 3, pot: 30, actionNo: 5, board: FLOP },
+    { ...base, handNo: 3, pot: 600, actionNo: 6, board: [...FLOP, 'Js'], last: { actor: 'team', action: 'allin', amount: 500 }, stacks: { team: 0, stan: 500 } },
+    { ...base, handNo: 3, pot: 1000, actionNo: 7, board: [...FLOP, 'Js'], stacks: { team: 0, stan: 0 }, last: { actor: 'stan', action: 'call', amount: 500 } },
+  ];
+  for (const s of states) {
+    L.emit('state', withNow(s));
+    L.w.advance(120);
+    const h = L.html();
+    for (const c of ['As', 'Ah', 'Kd', 'Qc']) assert.ok(!h.includes(c), `${c} stays out of the DOM`);
+    assert.ok(!h.includes('hole-face'), 'no hole-card face element');
+    assert.equal((h.match(/class=\\?"pip-center/g) || []).length, (s.board || []).length, 'the only faces are the public board cards');
+    assert.ok(L.w.canvases.every((c) => c.width !== undefined), 'a canvas holds no card faces: it only paints particles');
+  }
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 1000, actionNo: 7, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1000 }) }));
+  const after = L.html();
+  assert.equal((after.match(/hole-face/g) || []).length, 4, 'four faces after the showdown');
+  for (const c of ['As', 'Ah', 'Kd', 'Qc']) assert.match(after, new RegExp('rank\\\\?">' + (c[0] === 'T' ? '10' : c[0]) + '<'));
+  assert.match(after, /fx-flip-in/);
+  assert.ok(!/class=\\?"card back/.test(after), 'no card back is left at the showdown');
+  L.w.advance(1500);
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 1000, actionNo: 7, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1000 }) }));
+  assert.ok(!/fx-flip-in/.test(L.html()), 'a later render does not replay the flip');
+  assert.equal((L.html().match(/hole-face/g) || []).length, 4, 'and the faces stay');
+  L.done();
+});
+
+test('a reload during the showdown draws the faces without replaying the flip', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow({ ...base, handNo: 3, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  const h = L.html();
+  assert.equal((h.match(/hole-face/g) || []).length, 0, 'no flip slot on a baseline');
+  assert.ok(!/fx-flip|fx-banner|fx-chip|fx-deal|fx-slide/.test(h), 'and no one-shot animation');
+  assert.match(h, /win-glow/);
+  L.done();
+});
+
+test('보통: card animations, count-up, banners and glow, but no canvas, shake, chips or shimmer; 화려 adds them', async () => {
+  const seq = [
+    base,
+    { ...base, handNo: 3, pot: 30 },
+    { ...base, handNo: 3, pot: 30, actionNo: 5, board: FLOP, last: { actor: 'team', action: 'allin', amount: 900 }, stacks: { team: 0, stan: 900 }, pot2: 0 },
+  ];
+  const run = async (fx) => {
+    const L = await mountLayer({ fx });
+    for (const s of seq) L.emit('state', withNow(s));
+    L.emit('state', withNow({ ...base, handNo: 3, pot: 1800, actionNo: 6, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1800 }) }));
+    const h = L.html();
+    L.w.advance(1100);
+    const out = { h, canvases: L.w.canvases.length, style: L.fxStyle()?.textContent || '' };
+    L.done();
+    return out;
+  };
+  const normal = await run('normal');
+  const fancy = await run('fancy');
+  for (const r of [normal, fancy]) { assert.match(r.h, /fx-deal|fx-slide|fx-flip-in/); assert.match(r.h, /fx-banner/); assert.match(r.h, /fx-turn|fx-glow/); }
+  assert.ok(!/fx-shake|fx-chip|fx-shimmer/.test(normal.h), 'no shake, chips or shimmer on 보통');
+  assert.equal(normal.canvases, 0, 'no particle canvas on 보통');
+  assert.match(fancy.h, /fx-shake/);
+  assert.match(fancy.h, /fx-chip/);
+  assert.match(fancy.h, /fx-shimmer/);
+  assert.equal(fancy.canvases, 1, 'exactly one particle canvas on 화려');
+  assert.ok(fancy.style.length > 200, 'the effect stylesheet is a separate element');
+});
+
+test('the count-up: the pot number rolls to the new value and lands exactly, then the roll timer is gone', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  const shown = () => Number(/pot-amount num\\?">([\d,]+)</.exec(L.html())[1].replace(/,/g, ''));
+  L.emit('state', withNow({ ...base, pot: 100 }));
+  assert.equal(shown(), 100, 'a baseline shows the number as it is');
+  L.emit('state', withNow({ ...base, pot: 400, actionNo: 5, last: { actor: 'team', action: 'raise', amount: 300 } }));
+  assert.equal(shown(), 100, 'starts from the old number');
+  assert.equal(L.w.timers.intervals.size, 1, 'one roll timer');
+  let last = 100;
+  const seen = new Set();
+  for (let i = 0; i < 12; i++) { L.w.advance(50); const n = shown(); assert.ok(n >= last && n <= 400, `monotonic: ${n}`); seen.add(n); last = n; }
+  assert.ok(seen.size > 3, `it really rolls (${[...seen]})`);
+  L.w.advance(1000);
+  assert.equal(shown(), 400, 'lands exactly');
+  assert.equal(L.w.timers.intervals.size, 0, 'roll timer stopped');
+  L.emit('state', withNow({ ...base, pot: 400, actionNo: 5, last: { actor: 'team', action: 'raise', amount: 300 }, toAct: 'stan' }));
+  assert.equal(L.w.timers.intervals.size, 0, 'a state with the same pot starts no timer');
+  L.done();
+});
+
+test('winner text: the hand name in Korean for a showdown, 무승부 for a split, 올인 for an all-in', async () => {
+  const win = async (res, extra = {}) => {
+    const L = await mountLayer({ fx: 'fancy' });
+    L.emit('state', withNow(base));
+    L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: res, ...extra }));
+    const h = L.html();
+    L.done();
+    return h;
+  };
+  assert.match(await win(result()), /fx-win-text[^>]*>풀하우스!</);
+  assert.match(await win(result({ desc: { team: '플러시', stan: '투 페어' } })), />플러시!</);
+  assert.match(await win(result({ split: true, winners: ['team', 'stan'], desc: { team: '스트레이트', stan: '스트레이트' } })), /fx-win-text[^>]*>무승부</);
+  assert.match(await win(result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'] }), { holes: { team: null, stan: null } }), />승리!</);
+  const L = await mountLayer({ fx: 'normal' });
+  L.emit('state', withNow(base));
+  L.emit('state', withNow({ ...base, actionNo: 5, last: { actor: 'team', action: 'allin', amount: 900 }, stacks: { team: 0, stan: 900 } }));
+  assert.match(L.html(), /fx-banner[^>]*>올인!</);
+  L.done();
+});
+
+test('the winner celebration: one burst on one canvas, capped, idle afterwards; nothing runs after unmount', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow(base));
+  assert.equal(L.w.timers.rafs.size, 0, 'idle: no animation frame');
+  L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  assert.equal(L.w.canvases.length, 0, 'the burst waits for the flip');
+  L.w.advance(1200);
+  assert.equal(L.w.canvases.length, 1);
+  assert.ok(L.w.draws.shapes > 0, 'particles were painted');
+  assert.ok(L.w.draws.shapes <= PARTICLE_CAP * 400, 'bounded work');
+  L.w.advance(6000);
+  assert.equal(L.w.timers.rafs.size, 0, 'the loop stops by itself when the particles are gone');
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 30 }));
+  L.emit('state', withNow({ ...base, handNo: 3, pot: 30, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ winners: ['stan'] }) }));
+  L.w.advance(300);
+  L.inst.unmount();
+  assert.equal(L.w.timers.rafs.size + L.w.timers.intervals.size + L.w.timers.timeouts.size, 0, 'nothing left after hiding the layer');
+  L.w.restore();
+});
+
+test('switching 효과 to 끔 while running stops everything and drops the effect elements', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow(base));
+  L.emit('state', withNow({ ...base, pot: 400, actionNo: 5, last: { actor: 'team', action: 'allin', amount: 900 }, stacks: { team: 0, stan: 900 } }));
+  assert.match(L.html(), FXCLS);
+  L.inst.update({ fx: 'off' });
+  const h = L.html();
+  assert.ok(!FXCLS.test(h), 'no fx- class left');
+  assert.equal(L.w.timers.intervals.size + L.w.timers.rafs.size + L.w.timers.timeouts.size, 0);
+  assert.ok(L.fxStyle() === undefined || L.fxStyle().removed, 'the effect stylesheet is removed');
+  L.inst.update({ fx: 'fancy' });
+  assert.match(L.html(), /fx-shimmer/, 'and back on');
+  L.done();
+});
+
+test('the countdown ring turns red in the last 5 s (보통 and 화려), never on 끔', async () => {
+  const left = (ms, fx) => mountLayer({ fx }).then((L) => {
+    const now = Date.now();
+    L.emit('state', { ...base, now, vote: { endsAt: now + ms, counts: { call: 1 }, total: 1, options: ['call', 'fold'] } });
+    const h = L.html();
+    L.done();
+    return h;
+  });
+  assert.match(await left(4000, 'fancy'), /timer-ring[^"]*fx-hot/);
+  assert.match(await left(4000, 'normal'), /timer-ring[^"]*fx-hot/);
+  assert.ok(!/fx-hot/.test(await left(9000, 'fancy')), 'not before the last 5 s');
+  assert.ok(!/fx-hot/.test(await left(4000, 'off')));
+});

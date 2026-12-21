@@ -6,6 +6,7 @@ import { createKit } from './layer-kit.js';
 import { feltId, feltStyle } from './poker-felt.js';
 import { soundsFor, SOUND_GAP } from './poker-sound-events.js';
 import { qrSvg } from './poker-qr.js';
+import { fxEvents, fxLevel, rollValue, winText, makeBurst, ROLL_MS } from './poker-fx.js';
 
 const W = 960, H = 480;
 const CSS = `
@@ -251,6 +252,38 @@ const CSS = `
   .fairness-strip .f-hash { font-family: 'Consolas', monospace; font-size: 11.5px; color: var(--text-main); }
 `;
 
+// 효과 (보통 / 화려): a separate stylesheet, added only while effects are on. Transforms and opacity only; looping ones take their
+// phase from the clock (inline negative delay), so a re-render of the table never restarts them.
+const FX_CSS = `
+  .plate { position: relative; }
+  .fx-layer { position: absolute; inset: 0; pointer-events: none; z-index: 30; }
+  .fx-canvas { position: absolute; left: 0; top: 0; width: 960px; height: 480px; pointer-events: none; z-index: 40; }
+  .fx-glow { position: absolute; inset: -3px; border-radius: 14px; pointer-events: none; opacity: 0; animation: fx-pulse 1.6s ease-in-out infinite;
+    box-shadow: 0 0 0 2px rgba(247, 223, 150, 0.9), 0 0 22px 5px rgba(232, 196, 106, 0.8); }
+  .fx-glow.win { animation-duration: 0.9s; box-shadow: 0 0 0 3px rgba(255, 244, 196, 1), 0 0 34px 10px rgba(247, 205, 90, 0.95); }
+  .fx-ring-pulse { position: absolute; inset: -4px; border-radius: 50%; pointer-events: none; opacity: 0; animation: fx-pulse 0.7s ease-in-out infinite;
+    box-shadow: 0 0 0 2px rgba(255, 90, 95, 0.95), 0 0 14px 3px rgba(255, 70, 80, 0.9); }
+  .timer-ring.fx-hot { background: conic-gradient(#ff5a5f calc(var(--pct, 100) * 1%), rgba(255, 90, 95, 0.2) 0); }
+  .timer-ring.fx-hot span { color: #ffb3b6; }
+  /* a narrow soft band that fades in and out inside the oval: no clipping mask, so the felt is not re-rasterised every frame */
+  .fx-shimmer { position: absolute; left: 50%; top: 20%; width: 90px; height: 60%; margin-left: -45px; pointer-events: none; opacity: 0; will-change: transform, opacity;
+    animation: fx-shimmer 9s ease-in-out infinite; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.09) 50%, transparent 100%); }
+  .fx-banner, .fx-win-text { position: absolute; left: 50%; top: 128px; white-space: nowrap; font-weight: 900; letter-spacing: 1px; opacity: 0; }
+  .fx-banner { font-size: 64px; color: #ff6a6f; text-shadow: 0 0 22px rgba(255, 60, 70, 0.95), 0 4px 0 #6d0f16, 0 8px 18px rgba(0, 0, 0, 0.85); }
+  .fx-win-text { font-size: 56px; color: #fff3c4; text-shadow: 0 0 24px rgba(247, 205, 90, 0.95), 0 4px 0 #7a5410, 0 8px 18px rgba(0, 0, 0, 0.85); }
+  .fx-chip { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; opacity: 0;
+    background: radial-gradient(circle at 35% 30%, #fff1b8 0%, #e8c46a 55%, #9c7426 100%); border: 2px dashed rgba(255, 255, 255, 0.7); box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6); }
+  @keyframes fx-deal { from { opacity: 0; transform: translate(0, var(--dy, -110px)) rotate(-16deg) scale(0.55); } to { opacity: 1; transform: none; } }
+  @keyframes fx-slide { from { opacity: 0; transform: translateX(-72px) scale(0.85); } to { opacity: 1; transform: none; } }
+  @keyframes fx-flip-in { from { opacity: 1; transform: perspective(520px) rotateY(90deg); } to { opacity: 1; transform: perspective(520px) rotateY(0deg) translateY(var(--lift, 0px)); } }
+  @keyframes fx-pulse { 0%, 100% { opacity: 0.1; } 50% { opacity: 1; } }
+  @keyframes fx-shimmer { 0% { transform: translateX(-230px); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(230px); opacity: 0; } }
+  @keyframes fx-shake { 0%, 100% { transform: translate(0, 0); } 15% { transform: translate(-7px, 3px); } 30% { transform: translate(6px, -4px); } 45% { transform: translate(-5px, -2px); } 60% { transform: translate(4px, 3px); } 80% { transform: translate(-2px, 1px); } }
+  @keyframes fx-pop { 0% { opacity: 0; transform: translate(-50%, -50%) scale(2.4); } 14% { opacity: 1; transform: translate(-50%, -50%) scale(0.94); } 24% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 82% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.06); } }
+  @keyframes fx-chip { 0% { opacity: 0; transform: translate(0, 0) scale(0.6); } 12% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--tx, 0), var(--ty, 0)) scale(0.9); } }
+`;
+const FLIP_IN = 320, FLIP_GAP = 90, DEAL_GAP = 130, REVEAL_MS = 1000;
+
 const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
 const LABEL = { check: '체크', call: '콜', raise: '레이즈', raise2x: '레이즈 2배', raisepot: '레이즈 팟', fold: '폴드', allin: '올인' };
@@ -261,10 +294,10 @@ const num = (n) => Number(n || 0).toLocaleString('en-US');
 const rankOf = (c) => (c[0] === 'T' ? '10' : c[0]);
 const isRed = (c) => c[1] === 'd' || c[1] === 'h';
 
-function face(c, extraCls = '') {
+function face(c, extraCls = '', attrs = '') {
   const r = esc(rankOf(c));
   const u = SUIT[c[1]] || '';
-  return `<div class="card${isRed(c) ? ' red' : ''}${extraCls ? ` ${extraCls}` : ''}"><span class="corner"><span class="rank">${r}</span><span class="suit-sm">${u}</span></span><span class="pip-center">${u}</span></div>`;
+  return `<div class="card${isRed(c) ? ' red' : ''}${extraCls ? ` ${extraCls}` : ''}"${attrs}><span class="corner"><span class="rank">${r}</span><span class="suit-sm">${u}</span></span><span class="pip-center">${u}</span></div>`;
 }
 function chipStack(n) {
   const discs = n > 1500 ? ['gold', 'gold', 'red', 'green'] : n > 500 ? ['gold', 'red', 'blue'] : n > 0 ? ['red', 'blue'] : ['blue'];
@@ -286,11 +319,151 @@ export function mount(root, api) {
   const kit = createKit(api);
   root.innerHTML = `<style>${CSS}</style>`;
   const st = kit.stage(root, W, H);
+  const body = document.createElement('div');
+  st.el.append(body);
   let view = null;
   let skew = 0;
   let tick = null;
   let voteEnd = 0;
   let voteTotalMs = 20000;
+
+  // ---------- 효과 (끔 / 보통 / 화려) ----------
+  // Driven only by the public feed (fxEvents); a hole-card face is drawn only once the feed carries it, after the showdown.
+  let lvl = fxLevel(api.opts?.fx);
+  let fxStyleEl = null;
+  const starts = new Map(); // effect key -> when it began (ms); an element drawn later resumes from here, so a re-render never restarts it
+  let fxPrev = null;
+  let allinKey = '';
+  let roll = null; // { from, to, t0 }
+  let rollTimer = null;
+  const parts = [];
+  let canvas = null, ctx = null, raf = 0, lastT = 0, res = 1;
+  const clock = () => Date.now();
+  const animCss = (key, name, dur, delay = 0, vars = '') => {
+    const t0 = starts.get(key);
+    if (t0 === undefined) return '';
+    const el = clock() - t0;
+    if (el >= delay + dur) return '';
+    return `${vars}animation:${name} ${dur}ms cubic-bezier(.2,.8,.2,1) ${Math.round(delay - el)}ms both;`;
+  };
+  const A = (...a) => { const c = animCss(...a); return c ? ` style="${c}"` : ''; };
+  const phase = (period) => `animation-delay:${-(clock() % period)}ms`;
+
+  function syncFxStyle() {
+    if (lvl === 'off') { fxStyleEl?.remove(); fxStyleEl = null; return; }
+    if (fxStyleEl) return;
+    fxStyleEl = document.createElement('style');
+    fxStyleEl.tag = 'style';
+    fxStyleEl.textContent = FX_CSS;
+    root.append(fxStyleEl);
+  }
+  function stopRoll() {
+    roll = null;
+    if (rollTimer !== null) { window.clearInterval(rollTimer); rollTimer = null; }
+  }
+  const potNow = () => {
+    if (!roll) return view.pot;
+    return rollValue(roll.from, roll.to, (clock() - roll.t0) / ROLL_MS);
+  };
+  function startRoll(from, to) {
+    if (lvl === 'off' || from === to) return;
+    roll = { from, to, t0: clock() };
+    if (rollTimer === null) {
+      rollTimer = kit.setInterval(() => {
+        if (!roll || clock() - roll.t0 >= ROLL_MS) stopRoll();
+        if (view) render();
+      }, 60);
+    }
+  }
+  function ensureCanvas() {
+    if (canvas) return !!ctx;
+    const c = document.createElement('canvas');
+    c.tag = 'canvas';
+    c.className = 'fx-canvas';
+    res = Math.max(1, Math.min(2, Math.ceil((api.size?.w || W) / W)));
+    c.width = W * res; c.height = H * res;
+    const g = c.getContext?.('2d');
+    if (!g) return false;
+    canvas = c; ctx = g;
+    st.el.append(c);
+    return true;
+  }
+  function step(now) {
+    raf = 0;
+    if (!ctx) return;
+    const dt = lastT ? Math.min(0.05, Math.max(0, (now - lastT) / 1000)) : 1 / 60;
+    lastT = now;
+    ctx.setTransform(res, 0, 0, res, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.age += dt;
+      if (p.age >= p.life) { parts.splice(i, 1); continue; }
+      p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+      ctx.globalAlpha = Math.min(1, (p.life - p.age) * 2.5);
+      ctx.fillStyle = p.color;
+      if (p.coin) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.5, 0, 6.2832);
+        ctx.fill();
+      } else {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+        ctx.restore();
+      }
+    }
+    ctx.globalAlpha = 1;
+    if (parts.length) raf = kit.requestAnimationFrame(step);
+    else lastT = 0;
+  }
+  function burst(side, n) {
+    if (lvl !== 'fancy' || !ensureCanvas()) return;
+    parts.push(...makeBurst(n, parts.length, Math.random, 318, side === 'stan' ? 47 : 433, side === 'stan' ? 1 : -1));
+    if (!raf && !kit.dead && parts.length) raf = kit.requestAnimationFrame(step);
+  }
+  function dropCanvas() {
+    parts.length = 0;
+    if (raf) { window.cancelAnimationFrame(raf); raf = 0; }
+    lastT = 0;
+    canvas?.remove?.();
+    canvas = null; ctx = null;
+  }
+  function fxOff() {
+    starts.clear(); allinKey = '';
+    stopRoll(); dropCanvas();
+  }
+  function fxStart(v) {
+    if (lvl === 'off') return;
+    const t = clock();
+    for (const [k, t0] of starts) if (t - t0 > 8000) starts.delete(k);
+    for (const e of fxEvents(fxPrev, v)) {
+      if (e.type === 'deal') starts.set(`deal:${e.handNo}`, t);
+      else if (e.type === 'board') for (let i = e.from; i < e.to; i++) starts.set(`board:${v.handNo}:${i}`, t);
+      else if (e.type === 'allin') { allinKey = `allin:${v.actionNo}`; starts.set(allinKey, t); }
+      else if (e.type === 'pot') startRoll(roll ? potNow() : e.from, e.to);
+      else if (e.type === 'result') {
+        starts.set(`win:${v.handNo}`, t);
+        starts.set(`chips:${v.handNo}`, t);
+        if (e.reveal) starts.set(`flip:${v.handNo}`, t);
+        const wait = e.reveal ? REVEAL_MS : 150;
+        if (e.split) { kit.setTimeout(() => burst('stan', 35), wait); kit.setTimeout(() => burst('team', 35), wait); }
+        else if (e.winners[0]) kit.setTimeout(() => burst(e.winners[0], 70), wait);
+      }
+    }
+  }
+  function setFx(level) {
+    const next = fxLevel(level);
+    if (next === lvl) return;
+    lvl = next;
+    if (lvl === 'off') fxOff();
+    else if (lvl === 'normal') dropCanvas();
+    syncFxStyle();
+    if (view) render();
+  }
+  kit.onCleanup(() => { fxStyleEl?.remove(); fxStyleEl = null; });
+  syncFxStyle();
 
   function cardCls(c) {
     const r = view?.result;
@@ -301,28 +474,73 @@ export function mount(root, api) {
     const v = view;
     if (!v.hasHand) return '';
     const cs = v.holes?.[side];
-    if (!cs) return '<div class="seat-cards"><span class="card back" aria-label="뒷면 카드"></span><span class="card back" aria-label="뒷면 카드"></span></div>';
+    const fx = lvl !== 'off';
+    const si = side === 'stan' ? 0 : 1;
+    if (!cs) {
+      const dealKey = `deal:${v.handNo}`;
+      const dy = `--dy:${side === 'stan' ? '120px' : '-120px'};`;
+      const back = (i) => `<span class="card back" aria-label="뒷면 카드"${fx ? A(dealKey, 'fx-deal', 520, (si * 2 + i) * DEAL_GAP, dy) : ''}></span>`;
+      return `<div class="seat-cards">${back(0)}${back(1)}</div>`;
+    }
+    const flipKey = `flip:${v.handNo}`;
+    if (fx && starts.has(flipKey)) {
+      // no back is kept under the flip: the faces exist from here on only, turning in from the edge, one after another
+      return `<div class="seat-cards">${cs.map((c, i) => {
+        const cls = cardCls(c);
+        return face(c, `${cls} hole-face`.trim(), A(flipKey, 'fx-flip-in', FLIP_IN, (si * 2 + i) * FLIP_GAP, cls === 'win-glow' ? '--lift:-3px;' : ''));
+      }).join('')}</div>`;
+    }
     return `<div class="seat-cards">${cs.map((c) => face(c, cardCls(c))).join('')}</div>`;
   }
   function seat(side, pos) {
     const v = view;
     const isWin = v.result && !v.result.split && v.result.winners?.[0] === side;
     const active = v.toAct === side || isWin;
+    const glow = lvl !== 'off' && active ? `<i class="fx-glow${isWin ? ' win' : ''}" style="${phase(isWin ? 900 : 1600)}"></i>` : '';
     const bet = v.bets?.[side] ? `<span class="seat-bet">· 베팅 <span class="num">${num(v.bets[side])}</span></span>` : '';
     const badges = [
       v.button === side && v.hasHand ? '<span class="dealer-btn" title="딜러">D</span>' : '',
       v.rebuys?.[side] ? `<span class="badge-rebuy">리바이 ${v.rebuys[side]}</span>` : '',
       isWin ? '<span class="badge-gold">승자</span>' : '',
     ].join('');
-    return `<div class="seat-wrap ${pos}"><div class="plate seat-plate${active ? ' active-turn' : ''}"><div class="seat-info">`
+    return `<div class="seat-wrap ${pos}"><div class="plate seat-plate${active ? ' active-turn' : ''}">${glow}<div class="seat-info">`
       + `<div class="seat-name-row"><span>${NAME[side]}</span>${badges}</div>`
       + `<div class="seat-stack-row">${chipStack(v.stacks?.[side])}<span class="num">${num(v.stacks?.[side])}</span>${bet}</div>`
       + `</div>${cardsHtml(side)}</div></div>`;
   }
   function boardHtml() {
     const b = view.board || [];
-    return `<div class="board-row">${Array.from({ length: 5 }, (_, i) => (b[i] ? face(b[i], cardCls(b[i])) : '<div class="card empty"></div>')).join('')}</div>`;
+    const enter = (i) => {
+      if (lvl === 'off') return '';
+      const key = `board:${view.handNo}:${i}`;
+      return i < 3 ? A(key, 'fx-slide', 420, i * 150) : A(key, 'fx-flip-in', 380);
+    };
+    return `<div class="board-row">${Array.from({ length: 5 }, (_, i) => (b[i] ? face(b[i], cardCls(b[i]), enter(i)) : '<div class="card empty"></div>')).join('')}</div>`;
   }
+  // banners, the winner's text and the chips flying to the winner; only while effects are on
+  function fxHtml() {
+    if (lvl === 'off') return '';
+    const v = view;
+    let h = '';
+    const ai = allinKey ? animCss(allinKey, 'fx-pop', 1500) : '';
+    if (ai) h += `<div class="fx-banner" style="${ai}">올인!</div>`;
+    const r = v.result;
+    if (r) {
+      const wait = r.reveal ? REVEAL_MS : 150;
+      const wa = animCss(`win:${v.handNo}`, 'fx-pop', 2600, wait);
+      if (wa) h += `<div class="fx-win-text" style="${wa}">${esc(winText({ split: r.split, reveal: r.reveal, hand: r.reveal && !r.split ? r.desc?.[r.winners?.[0]] : null }))}</div>`;
+      if (lvl === 'fancy') {
+        const sides = r.split ? ['team', 'stan'] : [r.winners?.[0] || 'team'];
+        for (let i = 0; i < 8; i++) {
+          const ca = animCss(`chips:${v.handNo}`, 'fx-chip', 780, wait + i * 70, `--tx:${Math.round(((i % 4) - 1.5) * 14)}px;--ty:${sides[i % sides.length] === 'stan' ? -190 : 190}px;`);
+          if (ca) h += `<i class="fx-chip" style="${ca}"></i>`;
+        }
+      }
+    }
+    return h ? `<div class="fx-layer">${h}</div>` : '';
+  }
+  let qrLink = '', qrMarkup = '';
+  const qrFor = (link) => { if (link !== qrLink) { qrLink = link; qrMarkup = qrSvg(link); } return qrMarkup; };
   function consoleHtml() {
     const v = view;
     const f = v.fairness;
@@ -333,7 +551,7 @@ export function mount(root, api) {
     if (v.link) {
       const dispUrl = esc(v.link.replace(/^https?:\/\//, ''));
       if (v.showQr) {
-        linkBox = `<div class="team-join-box"><div class="team-qr-wrap">${qrSvg(v.link)}</div>`
+        linkBox = `<div class="team-join-box"><div class="team-qr-wrap">${qrFor(v.link)}</div>`
           + `<div class="team-join-info"><div class="team-join-title">팀 카드 참가</div><div class="team-join-sub">폰 카메라로 스캔</div><div class="team-join-url">${dispUrl}</div></div></div>`;
       } else {
         linkBox = `<div class="team-link-box"><strong>팀 카드</strong><span>${dispUrl}</span></div>`;
@@ -365,7 +583,8 @@ export function mount(root, api) {
       const left = Math.ceil(leftMs / 1000);
       const pct = vt.endsAt ? Math.max(0, Math.min(100, Math.round((leftMs / voteTotalMs) * 100))) : 0;
       headHtml = `<div class="console-head"><div class="console-title"><strong>채팅 투표 중</strong><span>총 ${vt.total || 0}명 참여 · 채팅창에 입력</span></div>`
-        + `<div class="timer-ring" style="--pct: ${pct};"><span>${vt.endsAt ? `${left}s` : '—'}</span></div></div>`;
+        + `<div class="timer-ring${lvl !== 'off' && vt.endsAt && left <= 5 ? ' fx-hot' : ''}" style="--pct: ${pct};">`
+        + `${lvl !== 'off' && vt.endsAt && left <= 5 ? `<i class="fx-ring-pulse" style="${phase(700)}"></i>` : ''}<span>${vt.endsAt ? `${left}s` : '—'}</span></div></div>`;
       const counts = Object.values(vt.counts || {});
       const top = Math.max(0, ...counts);
       const scale = Math.max(1, top);
@@ -388,19 +607,22 @@ export function mount(root, api) {
   }
 
   function render() {
-    if (!view || view.phase === 'idle') { st.el.innerHTML = ''; return; }
+    if (!view || view.phase === 'idle') { body.innerHTML = ''; return; }
     const v = view;
     const badge = v.handNo
       ? `${v.handNo}${v.hands ? ` / ${v.hands}` : ''}번째 판 · ${v.result?.reveal ? '쇼다운' : (STREET[v.street] || '')}`
       : '대기 중';
-    st.el.innerHTML = `<section class="poker-layer${v.result?.reveal ? ' showdown' : ''}" data-felt="${feltId(v.felt)}" style="${feltStyle(v.felt)}" aria-label="포커 오버레이">`
+    const shake = lvl === 'fancy' && allinKey ? animCss(allinKey, 'fx-shake', 480) : '';
+    const shimmer = lvl === 'fancy' ? `<i class="fx-shimmer" style="${phase(9000)}"></i>` : '';
+    const pot = potNow();
+    body.innerHTML = `<section class="poker-layer${v.result?.reveal ? ' showdown' : ''}" data-felt="${feltId(v.felt)}" style="${feltStyle(v.felt)}${shake ? `;${shake}` : ''}" aria-label="포커 오버레이">`
       + `<div class="table-stage"><div class="hand-badge">${esc(badge)}</div>`
       + seat('stan', 'top')
-      + `<div class="wood-rail"><div class="felt-surface">${boardHtml()}`
-      + `<div class="pot-pill">${chipStack(v.pot)}<span class="pot-label">팟</span><span class="pot-amount num">${num(v.pot)}</span></div>`
+      + `<div class="wood-rail"><div class="felt-surface">${shimmer}${boardHtml()}`
+      + `<div class="pot-pill">${chipStack(pot)}<span class="pot-label">팟</span><span class="pot-amount num">${num(pot)}</span></div>`
       + `</div></div>`
       + seat('team', 'bottom')
-      + `</div>${consoleHtml()}</section>`;
+      + `${fxHtml()}</div>${consoleHtml()}</section>`;
   }
 
   function syncTimer() {
@@ -485,6 +707,8 @@ export function mount(root, api) {
       voteEnd = 0;
     }
     view = v;
+    fxStart(v);
+    fxPrev = v;
     render();
     syncTimer();
     sound(v);
@@ -496,7 +720,7 @@ export function mount(root, api) {
   } else {
     const es = kit.es();
     es.addEventListener('state', (e) => onState(e.data));
-    es.addEventListener('reconnect', () => { hush(); heard = null; });
+    es.addEventListener('reconnect', () => { hush(); heard = null; fxPrev = null; fxOff(); });
     es.addEventListener('reward', (e) => {
       if (kit.dead || !e.data?.url) return;
       try { const a = kit.audio(new Audio(e.data.url)); a.volume = 0.8; a.play().catch(() => {}); } catch {}
@@ -505,6 +729,7 @@ export function mount(root, api) {
 
   return {
     resize: () => st.resize(),
+    update: (opts) => setFx(opts?.fx),
     unmount: () => { if (tick !== null) { window.clearInterval(tick); tick = null; } kit.unmount(); view = null; st.el.replaceChildren?.(); },
   };
 }

@@ -30,3 +30,5 @@ The golden wire fixtures in `tools/dev/fixtures/ravensnest/` are shared byte for
 ## Poker UI tests
 
 `test-poker-ui.mjs`, `test-poker-sounds.mjs` and `test-poker-qr-fairness-ui.mjs` share the default stack (`sh tools/dev/up.sh`, port 8080). Run them one at a time: `node --test --test-concurrency=1 tools/dev/test-poker-ui.mjs tools/dev/test-poker-sounds.mjs tools/dev/test-poker-qr-fairness-ui.mjs`.
+
+`test-poker-fx.mjs` (in-process, no browser) covers the overlay effects (효과 끔 / 보통 / 화려). `node tools/dev/measure-poker-fx.mjs [outDir]` plays a scripted hand at 1920x1080 in headless Chromium and writes frame-time numbers, keyframes and a WebM (needs Playwright, see above).
