@@ -166,7 +166,7 @@ test('Start plays the saved rules; themed overlay hides cards before showdown an
 
   await ov.waitForFunction(() => {
     const sr = document.querySelector('.xy-layer[data-layer-id="poker"]')?.shadowRoot;
-    return !!sr?.querySelector('.showdown-banner') && sr.querySelectorAll('.card.win-glow').length >= 5;
+    return !!sr?.querySelector('.showdown-banner') && sr.querySelectorAll('.card.win-glow').length >= 5 && sr.querySelectorAll('.seat-cards .card.back').length === 0;
   }, null, { timeout: 15000 });
   const sdInfo = await ov.evaluate(() => {
     const sr = document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot;
@@ -179,8 +179,8 @@ test('Start plays the saved rules; themed overlay hides cards before showdown an
   });
   assert.ok(sdInfo.glows >= 5, 'winning 5 cards glow at showdown');
   assert.ok(sdInfo.dimmed >= 1, 'unused cards are dimmed at showdown');
-  assert.equal(sdInfo.backs, 0, 'both hands are revealed at showdown');
-  assert.match(sdInfo.banner, /SHOWDOWN/, 'showdown banner shown');
+  assert.equal(sdInfo.backs, 0, 'both hands are revealed once each flip completes');
+  assert.match(sdInfo.banner, /쇼다운/, 'showdown banner shown');
   await ov.screenshot({ path: shot('overlay-showdown-1920x1080.png') });
 
   await api('/api/poker/stop', {});

@@ -186,14 +186,25 @@ test('hole-card faces never exist in the DOM before the showdown, and appear (fl
     assert.ok(L.w.canvases.every((c) => c.width !== undefined), 'a canvas holds no card faces: it only paints particles');
   }
   L.emit('state', withNow({ ...base, handNo: 3, pot: 1000, actionNo: 7, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1000 }) }));
+  const atFlipStart = L.html();
+  assert.equal((atFlipStart.match(/class=\\?"card back/g) || []).length, 4, 'all 4 slots keep a generic card back as the flip starts (no gap)');
+  assert.equal((atFlipStart.match(/hole-face/g) || []).length, 0, 'no face DOM exists during the first half of the flip');
+  assert.match(atFlipStart, /fx-flip-out/, 'backs rotate out first');
+  L.w.advance(300);
+  const midFlip = L.html();
+  const midFaces = (midFlip.match(/hole-face/g) || []).length;
+  const midBacks = (midFlip.match(/class=\\?"card back/g) || []).length;
+  assert.ok(midFaces > 0 && midBacks > 0, `mid-flip mixes revealed faces and remaining backs (faces=${midFaces}, backs=${midBacks})`);
+  assert.equal(midFaces + midBacks, 4, 'every seat slot always has either a back or a face (zero empty gap)');
+  assert.match(midFlip, /fx-flip-in/, 'revealed cards rotate in');
+  L.w.advance(500);
   const after = L.html();
-  assert.equal((after.match(/hole-face/g) || []).length, 4, 'four faces after the showdown');
+  assert.equal((after.match(/hole-face/g) || []).length, 4, 'four faces once each flip completes');
   for (const c of ['As', 'Ah', 'Kd', 'Qc']) assert.match(after, new RegExp('rank\\\\?">' + (c[0] === 'T' ? '10' : c[0]) + '<'));
-  assert.match(after, /fx-flip-in/);
-  assert.ok(!/class=\\?"card back/.test(after), 'no card back is left at the showdown');
-  L.w.advance(1500);
+  assert.ok(!/class=\\?"card back/.test(after), 'zero card backs once each flip completes');
+  L.w.advance(1000);
   L.emit('state', withNow({ ...base, handNo: 3, pot: 1000, actionNo: 7, board: [...FLOP, 'Js', '3d'], stacks: { team: 0, stan: 0 }, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result({ pot: 1000 }) }));
-  assert.ok(!/fx-flip-in/.test(L.html()), 'a later render does not replay the flip');
+  assert.ok(!/fx-flip-in|fx-flip-out/.test(L.html()), 'a later render does not replay the flip');
   assert.equal((L.html().match(/hole-face/g) || []).length, 4, 'and the faces stay');
   L.done();
 });
@@ -323,4 +334,47 @@ test('the countdown ring turns red in the last 5 s (보통 and 화려), never on
   assert.match(await left(4000, 'normal'), /timer-ring[^"]*fx-hot/);
   assert.ok(!/fx-hot/.test(await left(9000, 'fancy')), 'not before the last 5 s');
   assert.ok(!/fx-hot/.test(await left(4000, 'off')));
+});
+
+test('delayed celebration is cancelled on 효과 off -> fancy toggle and never replays', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow(base));
+  L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  L.w.advance(300);
+  L.inst.update({ fx: 'off' });
+  assert.equal(L.w.timers.timeouts.size, 0, 'switching to 끔 cancels queued celebration timeouts');
+  L.inst.update({ fx: 'fancy' });
+  L.w.advance(2500);
+  assert.equal(L.w.canvases.length, 0, 'old celebration burst does not replay after switching 끔 -> 화려');
+  assert.equal(L.w.draws.shapes, 0, 'no particles painted from cancelled burst');
+  L.done();
+});
+
+test('reconnect mid-celebration cancels pending burst and does not replay finished hand', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow(base));
+  L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  L.w.advance(300);
+  L.emit('reconnect', {});
+  assert.equal(L.w.timers.timeouts.size, 0, 'reconnect cancels queued celebration timeouts');
+  L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  L.w.advance(2500);
+  assert.equal(L.w.canvases.length, 0, 'replaying the finished hand after reconnect triggers no burst');
+  assert.equal(L.w.draws.shapes, 0);
+  L.done();
+});
+
+test('result and session-over headers are Korean only (쇼다운 / 결과 / 게임 종료)', async () => {
+  const L = await mountLayer({ fx: 'fancy' });
+  L.emit('state', withNow(base));
+  L.emit('state', withNow({ ...base, board: [...FLOP, 'Js', '3d'], holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] }, result: result() }));
+  assert.match(L.html(), /showdown-kicker\\?">쇼다운</);
+  assert.ok(!/SHOWDOWN/.test(L.html()), 'no English SHOWDOWN label');
+  L.emit('state', withNow({ ...base, handNo: 3, board: [], holes: { team: null, stan: null }, result: result({ reason: 'fold', reveal: false, desc: null, winCards: null, winners: ['stan'] }) }));
+  assert.match(L.html(), /showdown-kicker\\?">결과</);
+  assert.ok(!/RESULT/.test(L.html()), 'no English RESULT label');
+  L.emit('state', withNow({ ...base, phase: 'ended', session: { over: true, reason: 'hands', winner: 'team' }, result: null }));
+  assert.match(L.html(), /showdown-kicker\\?">게임 종료</);
+  assert.ok(!/GAME OVER/.test(L.html()), 'no English GAME OVER label');
+  L.done();
 });

@@ -258,23 +258,24 @@ const FX_CSS = `
   .plate { position: relative; }
   .fx-layer { position: absolute; inset: 0; pointer-events: none; z-index: 30; }
   .fx-canvas { position: absolute; left: 0; top: 0; width: 960px; height: 480px; pointer-events: none; z-index: 40; }
-  .fx-glow { position: absolute; inset: -3px; border-radius: 14px; pointer-events: none; opacity: 0; animation: fx-pulse 1.6s ease-in-out infinite;
+  .fx-glow { position: absolute; inset: -3px; border-radius: 14px; pointer-events: none; opacity: 0; will-change: opacity; animation: fx-pulse 1.6s ease-in-out infinite;
     box-shadow: 0 0 0 2px rgba(247, 223, 150, 0.9), 0 0 22px 5px rgba(232, 196, 106, 0.8); }
   .fx-glow.win { animation-duration: 0.9s; box-shadow: 0 0 0 3px rgba(255, 244, 196, 1), 0 0 34px 10px rgba(247, 205, 90, 0.95); }
-  .fx-ring-pulse { position: absolute; inset: -4px; border-radius: 50%; pointer-events: none; opacity: 0; animation: fx-pulse 0.7s ease-in-out infinite;
+  .fx-ring-pulse { position: absolute; inset: -4px; border-radius: 50%; pointer-events: none; opacity: 0; will-change: opacity; animation: fx-pulse 0.7s ease-in-out infinite;
     box-shadow: 0 0 0 2px rgba(255, 90, 95, 0.95), 0 0 14px 3px rgba(255, 70, 80, 0.9); }
   .timer-ring.fx-hot { background: conic-gradient(#ff5a5f calc(var(--pct, 100) * 1%), rgba(255, 90, 95, 0.2) 0); }
   .timer-ring.fx-hot span { color: #ffb3b6; }
   /* a narrow soft band that fades in and out inside the oval: no clipping mask, so the felt is not re-rasterised every frame */
   .fx-shimmer { position: absolute; left: 50%; top: 20%; width: 90px; height: 60%; margin-left: -45px; pointer-events: none; opacity: 0; will-change: transform, opacity;
     animation: fx-shimmer 9s ease-in-out infinite; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.09) 50%, transparent 100%); }
-  .fx-banner, .fx-win-text { position: absolute; left: 50%; top: 128px; white-space: nowrap; font-weight: 900; letter-spacing: 1px; opacity: 0; }
+  .fx-banner, .fx-win-text { position: absolute; left: 50%; top: 128px; white-space: nowrap; font-weight: 900; letter-spacing: 1px; opacity: 0; will-change: transform, opacity; }
   .fx-banner { font-size: 64px; color: #ff6a6f; text-shadow: 0 0 22px rgba(255, 60, 70, 0.95), 0 4px 0 #6d0f16, 0 8px 18px rgba(0, 0, 0, 0.85); }
   .fx-win-text { font-size: 56px; color: #fff3c4; text-shadow: 0 0 24px rgba(247, 205, 90, 0.95), 0 4px 0 #7a5410, 0 8px 18px rgba(0, 0, 0, 0.85); }
-  .fx-chip { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; opacity: 0;
+  .fx-chip { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; opacity: 0; will-change: transform, opacity;
     background: radial-gradient(circle at 35% 30%, #fff1b8 0%, #e8c46a 55%, #9c7426 100%); border: 2px dashed rgba(255, 255, 255, 0.7); box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6); }
   @keyframes fx-deal { from { opacity: 0; transform: translate(0, var(--dy, -110px)) rotate(-16deg) scale(0.55); } to { opacity: 1; transform: none; } }
   @keyframes fx-slide { from { opacity: 0; transform: translateX(-72px) scale(0.85); } to { opacity: 1; transform: none; } }
+  @keyframes fx-flip-out { from { opacity: 1; transform: perspective(520px) rotateY(0deg); } to { opacity: 1; transform: perspective(520px) rotateY(90deg); } }
   @keyframes fx-flip-in { from { opacity: 1; transform: perspective(520px) rotateY(90deg); } to { opacity: 1; transform: perspective(520px) rotateY(0deg) translateY(var(--lift, 0px)); } }
   @keyframes fx-pulse { 0%, 100% { opacity: 0.1; } 50% { opacity: 1; } }
   @keyframes fx-shimmer { 0% { transform: translateX(-230px); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(230px); opacity: 0; } }
@@ -282,7 +283,7 @@ const FX_CSS = `
   @keyframes fx-pop { 0% { opacity: 0; transform: translate(-50%, -50%) scale(2.4); } 14% { opacity: 1; transform: translate(-50%, -50%) scale(0.94); } 24% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 82% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.06); } }
   @keyframes fx-chip { 0% { opacity: 0; transform: translate(0, 0) scale(0.6); } 12% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--tx, 0), var(--ty, 0)) scale(0.9); } }
 `;
-const FLIP_IN = 320, FLIP_GAP = 90, DEAL_GAP = 130, REVEAL_MS = 1000;
+const FLIP_OUT = 160, FLIP_IN = 200, FLIP_GAP = 90, DEAL_GAP = 130, REVEAL_MS = 1000;
 
 const RESULT_CUES = new Set(['showdown', 'winChat', 'winStan', 'split']);
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' };
@@ -336,6 +337,7 @@ export function mount(root, api) {
   let allinKey = '';
   let roll = null; // { from, to, t0 }
   let rollTimer = null;
+  const fxTimers = new Set();
   const parts = [];
   let canvas = null, ctx = null, raf = 0, lastT = 0, res = 1;
   const clock = () => Date.now();
@@ -371,7 +373,10 @@ export function mount(root, api) {
     if (rollTimer === null) {
       rollTimer = kit.setInterval(() => {
         if (!roll || clock() - roll.t0 >= ROLL_MS) stopRoll();
-        if (view) render();
+        if (!view) return;
+        const potEl = body.querySelector?.('.pot-amount');
+        if (potEl) potEl.textContent = num(potNow());
+        else render();
       }, 60);
     }
   }
@@ -380,8 +385,8 @@ export function mount(root, api) {
     const c = document.createElement('canvas');
     c.tag = 'canvas';
     c.className = 'fx-canvas';
-    res = Math.max(1, Math.min(2, Math.ceil((api.size?.w || W) / W)));
-    c.width = W * res; c.height = H * res;
+    res = 1; // keep 960x480 logical backing store so software/OBS compositing never quadruples fill cost
+    c.width = W; c.height = H;
     const g = c.getContext?.('2d');
     if (!g) return false;
     canvas = c; ctx = g;
@@ -393,7 +398,7 @@ export function mount(root, api) {
     if (!ctx) return;
     const dt = lastT ? Math.min(0.05, Math.max(0, (now - lastT) / 1000)) : 1 / 60;
     lastT = now;
-    ctx.setTransform(res, 0, 0, res, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, W, H);
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i];
@@ -403,17 +408,17 @@ export function mount(root, api) {
       ctx.globalAlpha = Math.min(1, (p.life - p.age) * 2.5);
       ctx.fillStyle = p.color;
       if (p.coin) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size * 0.5, 0, 6.2832);
         ctx.fill();
       } else {
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
+        const c = Math.cos(p.rot), s = Math.sin(p.rot);
+        ctx.setTransform(c, s, -s, c, p.x, p.y);
         ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
-        ctx.restore();
       }
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     if (parts.length) raf = kit.requestAnimationFrame(step);
     else lastT = 0;
@@ -430,26 +435,42 @@ export function mount(root, api) {
     canvas?.remove?.();
     canvas = null; ctx = null;
   }
+  function fxLater(fn, ms) {
+    const id = kit.setTimeout(() => { fxTimers.delete(id); fn(); }, ms);
+    fxTimers.add(id);
+    return id;
+  }
+  function clearFxTimers() {
+    for (const id of fxTimers) window.clearTimeout(id);
+    fxTimers.clear();
+  }
   function fxOff() {
+    clearFxTimers();
     starts.clear(); allinKey = '';
     stopRoll(); dropCanvas();
   }
   function fxStart(v) {
     if (lvl === 'off') return;
+    if (!v || v.phase === 'idle' || v.session?.reason === 'error') { fxOff(); return; }
     const t = clock();
     for (const [k, t0] of starts) if (t - t0 > 8000) starts.delete(k);
     for (const e of fxEvents(fxPrev, v)) {
-      if (e.type === 'deal') starts.set(`deal:${e.handNo}`, t);
+      if (e.type === 'deal') { clearFxTimers(); starts.set(`deal:${e.handNo}`, t); }
       else if (e.type === 'board') for (let i = e.from; i < e.to; i++) starts.set(`board:${v.handNo}:${i}`, t);
       else if (e.type === 'allin') { allinKey = `allin:${v.actionNo}`; starts.set(allinKey, t); }
       else if (e.type === 'pot') startRoll(roll ? potNow() : e.from, e.to);
       else if (e.type === 'result') {
         starts.set(`win:${v.handNo}`, t);
         starts.set(`chips:${v.handNo}`, t);
-        if (e.reveal) starts.set(`flip:${v.handNo}`, t);
+        if (e.reveal) {
+          starts.set(`flip:${v.handNo}`, t);
+          for (let idx = 0; idx < 4; idx++) {
+            fxLater(() => { if (view) render(); }, idx * FLIP_GAP + FLIP_OUT + 4);
+          }
+        }
         const wait = e.reveal ? REVEAL_MS : 150;
-        if (e.split) { kit.setTimeout(() => burst('stan', 35), wait); kit.setTimeout(() => burst('team', 35), wait); }
-        else if (e.winners[0]) kit.setTimeout(() => burst(e.winners[0], 70), wait);
+        if (e.split) { fxLater(() => burst('stan', 35), wait); fxLater(() => burst('team', 35), wait); }
+        else if (e.winners[0]) fxLater(() => burst(e.winners[0], 70), wait);
       }
     }
   }
@@ -457,12 +478,11 @@ export function mount(root, api) {
     const next = fxLevel(level);
     if (next === lvl) return;
     lvl = next;
-    if (lvl === 'off') fxOff();
-    else if (lvl === 'normal') dropCanvas();
+    fxOff();
     syncFxStyle();
     if (view) render();
   }
-  kit.onCleanup(() => { fxStyleEl?.remove(); fxStyleEl = null; });
+  kit.onCleanup(() => { fxOff(); fxStyleEl?.remove(); fxStyleEl = null; });
   syncFxStyle();
 
   function cardCls(c) {
@@ -484,10 +504,14 @@ export function mount(root, api) {
     }
     const flipKey = `flip:${v.handNo}`;
     if (fx && starts.has(flipKey)) {
-      // no back is kept under the flip: the faces exist from here on only, turning in from the edge, one after another
+      // keep a generic back during each slot's stagger delay and first half of the flip; create the face DOM only once it swaps
+      const el = clock() - starts.get(flipKey);
       return `<div class="seat-cards">${cs.map((c, i) => {
+        const delay = (si * 2 + i) * FLIP_GAP;
+        const swapAt = delay + FLIP_OUT;
+        if (el < swapAt) return `<span class="card back" aria-label="뒷면 카드"${A(flipKey, 'fx-flip-out', FLIP_OUT, delay)}></span>`;
         const cls = cardCls(c);
-        return face(c, `${cls} hole-face`.trim(), A(flipKey, 'fx-flip-in', FLIP_IN, (si * 2 + i) * FLIP_GAP, cls === 'win-glow' ? '--lift:-3px;' : ''));
+        return face(c, `${cls} hole-face`.trim(), A(flipKey, 'fx-flip-in', FLIP_IN, swapAt, cls === 'win-glow' ? '--lift:-3px;' : ''));
       }).join('')}</div>`;
     }
     return `<div class="seat-cards">${cs.map((c) => face(c, cardCls(c))).join('')}</div>`;
@@ -559,7 +583,7 @@ export function mount(root, api) {
     }
     if (v.session?.over) {
       const msg = v.session.reason === 'error' ? '포커가 오류로 멈췄어요' : `포커 끝! ${v.session.winner ? `${NAME[v.session.winner]} 승리` : '무승부'}`;
-      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">GAME OVER</span><div class="showdown-title">${esc(msg)}</div></div>`
+      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">게임 종료</span><div class="showdown-title">${esc(msg)}</div></div>`
         + `<div class="hand-compare">`
         + `<div class="compare-row${v.session.winner === 'team' ? ' winner' : ''}"><span class="who">채팅 팀</span><span class="hand-rank num">${num(v.stacks?.team)}</span></div>`
         + `<div class="compare-row${v.session.winner === 'stan' ? ' winner' : ''}"><span class="who">호시아</span><span class="hand-rank num">${num(v.stacks?.stan)}</span></div>`
@@ -571,7 +595,7 @@ export function mount(root, api) {
       const sub = r.reveal && r.desc && !r.split ? `${r.desc[r.winners[0]]}로 팟 획득` : (r.reason === 'fold' ? '폴드로 팟 획득' : '쇼다운');
       const fmtHole = (side) => (v.holes?.[side] ? ` (${v.holes[side].map((c) => esc(rankOf(c) + (SUIT[c[1]] || ''))).join(' ')})` : '');
       const row = (side) => `<div class="compare-row${r.winners?.includes(side) ? ' winner' : ''}"><span class="who">${NAME[side]}${fmtHole(side)}</span><span class="hand-rank">${esc(r.desc?.[side] || (r.winners?.includes(side) ? '승리' : '폴드'))}</span></div>`;
-      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">${r.reveal ? 'SHOWDOWN' : 'RESULT'}</span>`
+      return `<aside class="hud-console"><div class="showdown-banner"><span class="showdown-kicker">${r.reveal ? '쇼다운' : '결과'}</span>`
         + `<div class="showdown-title">${esc(winTitle)}</div><div class="showdown-sub">${esc(sub)}</div></div>`
         + `<div class="hand-compare">${row('team')}${row('stan')}</div>${fairnessHtml}${linkBox}</aside>`;
     }
