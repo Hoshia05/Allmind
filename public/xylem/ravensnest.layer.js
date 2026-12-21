@@ -16,7 +16,7 @@ const TOAST_MS = 8000;
 const CSS = `
   * { box-sizing: border-box; margin: 0; padding: 0; }
   .rn-stage { position: absolute; left: 0; top: 0; width: ${W}px; height: ${H}px; font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', sans-serif; color: #e8edf5; font-variant-numeric: tabular-nums; user-select: none; word-break: keep-all; pointer-events: none; background: transparent; }
-  .rn-scene { position: absolute; left: 24px; top: 20px; width: 1512px; height: 1040px; display: flex; flex-direction: column; gap: 10px; }
+  .rn-scene { position: absolute; left: 24px; top: 20px; width: 1480px; height: 1040px; display: flex; flex-direction: column; gap: 10px; }
   .rn-compact { position: absolute; left: 32px; top: 24px; width: 1120px; height: 280px; display: flex; flex-direction: column; gap: 4px; background: rgba(11, 15, 22, 0.88); border: 1px solid rgba(76, 201, 240, 0.4); border-radius: 10px; padding: 8px 12px; overflow: hidden; }
   .panel { background: rgba(11, 15, 22, 0.90); border: 1px solid rgba(76, 201, 240, 0.35); border-radius: 10px; padding: 12px 16px; }
   .hdr { height: 58px; flex: none; display: flex; align-items: center; gap: 14px; font-size: 22px; font-weight: 800; }
