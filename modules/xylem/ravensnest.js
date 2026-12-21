@@ -1,35 +1,24 @@
-// Raven's Nest (AC6 TRPG) on stream: the engine on the main PC pushes a sanitized snapshot, this module caches it, shows the HUD layer in the
-// unified overlay, runs Stan's advisory chat votes (!1..!4) and tells the assistant what happened. One-way: nothing here writes back to Raven's Nest.
-//
-// Snapshot acceptance (vault note "M2 Snapshot Contract v1"):
-//   POST …/state ──► 400 bad type / JSON · 413 > 64 KB · 422 schema (+ JSON pointer) · else, by envelope kind:
-//     heartbeat ──► alive; 200 { synced: hash == cached hash }                (synced:false ⇒ the bridge sends a full snapshot at once)
-//     snapshot  ──► hash == cached hash                           ⇒ alive; 200 { dup:true }
-//                   rollback:true  OR  sentAt ≥ cached sentAt     ⇒ alive; cache replaced; 200
-//                   otherwise (older sentAt, no rollback)          ⇒ alive; 409 stale   (the bridge is alive, the snapshot is old)
-//   alive = 45 s window restarts. status: waiting (nothing since start / since 지우기) → connected → stale (45 s of silence) → connected (any message).
-//   stale keeps the cached state (the HUD stays as it was); only Stan's 연결 지우기 empties the cache.
-//
-// Vote lifecycle (one at a time):
-//   idle ──open──► open ──(endsAt | 마감)──► closed (banner 8 s, result kept as `last`) ──► idle
-//                    │ ▲ extend: endsAt += 15 s
-//                    └─cancel──► idle (no banner, no `last`)
-//   chat counts only while open and before endsAt: kind=chat, not hidden, a uid, not test:, not the streamer; one vote per uid, last one wins.
+// Raven's Nest (AC6 TRPG) on stream (M4):
+// - Snapshot Contract v2 push → 1080p full-screen scene or compact top-left HUD
+// - GM voice line push (gm-line v1) → OBS subtitle + authenticated SSE for StreamMaid
+// - Stan's advisory chat votes (!1..!4) + layout mode switch + subtitle clear
 import { Channel } from './pack.js';
 import { loadState, saveState } from './host.js';
-import { validateEnvelope, MAX_BODY, STALE_MS } from './ravensnest-schema.js';
+import { validateEnvelope, validateGmLine, MAX_BODY, MAX_GM_LINE_BODY, STALE_MS } from './ravensnest-schema.js';
 import { PRESETS, parseVote, eligible, VoteBox, resolveVote, cleanSpec } from './ravensnest-votes.js';
 import { overlayView, panelView, summary, liveTargets, BANNER_MS } from './ravensnest-views.js';
 import { resultText } from '../../public/xylem/ravensnest-labels.js';
 
 const DELAYS = { state: 100, banner: BANNER_MS, stale: STALE_MS, notice: 3000 };
 const EXTEND_MS = 15000;
-const NOTICE_MAX = 100; // chat's message limit
+const NOTICE_MAX = 100;
 const NOTICE_QUEUE = 4;
 const SETTINGS_FILE = 'ravensnest';
+const DEDUP_MAX = 32;
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
 const fail = (status, error, extra = {}) => ({ status, body: { ok: false, code: status === 409 ? 'conflict' : 'bad-request', error, ...extra } });
+export const subtitleTtlMs = (text) => Math.min(14000, Math.max(6000, String(text || '').length * 75));
 
 export class RavensNest {
   constructor({ chat, channel, chatSender = null, clock = realClock, layer = null, delays = {}, log = () => {} }) {
@@ -39,28 +28,31 @@ export class RavensNest {
     this.delays = { ...DELAYS, ...delays };
     this.log = log;
     const saved = loadState(SETTINGS_FILE, {});
-    this.settings = { notices: saved?.notices === true }; // vote chat notices: OFF unless Stan turned them on
-    this.visible = false;       // the HUD is hidden until Stan taps 표시
-    this.cache = null;          // { hash, sentAt, state, acceptedAt }
-    this.lastMsgAt = null;      // the last valid message (snapshot, dup, stale-409 or heartbeat)
-    this.clearedToast = null;   // { attemptId, seq }: 토스트 지우기
-    this.vote = null;           // { id, spec, box, startedAt, endsAt, state: 'open' | 'closed', result, quiet }
+    this.settings = {
+      notices: saved?.notices === true,
+      layoutMode: saved?.layoutMode === 'compact' ? 'compact' : 'scene',
+    };
+    this.visible = false;
+    this.cache = null;
+    this.lastMsgAt = null;
+    this.clearedToast = null;
+    this.subtitle = null;
+    this.gmLineIds = [];
+    this.vote = null;
     this.lastVote = null;
     this.voteSeq = 0;
-    this.timers = { state: null, stale: null, voteEnd: null, banner: null, notice: null };
+    this.timers = { state: null, stale: null, voteEnd: null, banner: null, notice: null, subtitle: null };
     this.noticeQueue = [];
     this.lastNoticeAt = -Infinity;
-    this.ch = channel(() => [['state', this.overlayView()]]);        // the unified overlay topic `ravensnest` (public view)
-    this.panelCh = channel(() => [['state', this.panelView()]]);     // Stan's panel (PIN-protected route)
-    this.events = new Channel(() => [['hello', this.status()]]);     // /api/v1/m/xylem/ravensnest/events: its own client set, never counts as a dashboard
+    this.ch = channel(() => [['state', this.overlayView()]]);
+    this.panelCh = channel(() => [['state', this.panelView()]]);
+    this.events = new Channel(() => [['hello', this.status()]]);
     chat.on('live-chat', (list) => { for (const m of list) this._onChat(m); });
   }
 
-  // ---------- timers ----------
   _timer(name, ms, fn) { this._untimer(name); this.timers[name] = this.clock.setTimeout(() => { this.timers[name] = null; try { fn(); } catch (e) { this.log(`ravensnest: ${e.message}`); } }, ms); }
   _untimer(name) { if (this.timers[name] != null) this.clock.clearTimeout(this.timers[name]); this.timers[name] = null; }
 
-  // ---------- views ----------
   get status_() {
     if (this.lastMsgAt === null) return 'waiting';
     return this.clock.now() - this.lastMsgAt >= this.delays.stale ? 'stale' : 'connected';
@@ -68,8 +60,14 @@ export class RavensNest {
   _snap() {
     const status = this.status_;
     return {
-      now: this.clock.now(), status, state: this.cache?.state ?? null, visible: this.visible,
-      vote: this._publicVote(), lastVote: this.lastVote, clearedToast: this.clearedToast,
+      now: this.clock.now(),
+      status,
+      state: this.cache?.state ?? null,
+      visible: this.visible,
+      subtitle: this.subtitle,
+      vote: this._publicVote(),
+      lastVote: this.lastVote,
+      clearedToast: this.clearedToast,
       bridge: { lastPushAt: this.cache?.acceptedAt ?? null, lastMessageAt: this.lastMsgAt, revision: this.cache?.state.attempt?.revision ?? null },
       settings: this.settings,
       presets: PRESETS.map((p) => {
@@ -94,7 +92,6 @@ export class RavensNest {
     };
   }
 
-  // bursts of changes (votes coming in) become one push per audience
   _changed() {
     if (this.timers.state != null) return;
     this._timer('state', this.delays.state, () => {
@@ -103,7 +100,6 @@ export class RavensNest {
     });
   }
 
-  // ---------- the snapshot feed ----------
   _alive() {
     const was = this.status_;
     this.lastMsgAt = this.clock.now();
@@ -111,7 +107,6 @@ export class RavensNest {
     if (was !== 'connected') this._changed();
   }
 
-  // body: the parsed JSON → { status, body } (the HTTP answer)
   receive(body) {
     const v = validateEnvelope(body);
     if (!v.ok) return fail(422, 'schema', { path: v.path });
@@ -121,7 +116,6 @@ export class RavensNest {
       return { status: 200, body: { ok: true, synced: !!this.cache && e.hash === this.cache.hash } };
     }
     if (this.cache && e.hash === this.cache.hash) {
-      // a duplicate changes nothing (contract): not even the cached sentAt, or a later different snapshot could be judged against it
       this._alive();
       return { status: 200, body: { ok: true, dup: true } };
     }
@@ -138,32 +132,84 @@ export class RavensNest {
     return { status: 200, body: { ok: true } };
   }
 
-  // the raw route: POST /api/v1/m/xylem/ravensnest/state (the platform has already checked the token)
-  handleState(req, res) {
+  receiveGmLine(body) {
+    const v = validateGmLine(body);
+    if (!v.ok) return fail(422, 'schema', { path: v.path });
+    const line = body;
+    if (this.gmLineIds.includes(line.id)) {
+      return { status: 200, body: { ok: true, dup: true } };
+    }
+    this.gmLineIds.push(line.id);
+    while (this.gmLineIds.length > DEDUP_MAX) this.gmLineIds.shift();
+    const now = this.clock.now();
+    const ttl = subtitleTtlMs(line.text);
+    this.subtitle = {
+      id: line.id,
+      speaker: line.speaker,
+      text: line.text,
+      emotion: line.emotion,
+      priority: line.priority,
+      at: now,
+      expiresAt: now + ttl,
+    };
+    this._timer('subtitle', ttl, () => {
+      if (this.subtitle && this.subtitle.id === line.id) {
+        this.subtitle = null;
+        this._changed();
+      }
+    });
+    this._changed();
+    // Broadcast immediately to StreamMaid / authenticated SSE subscribers
+    this.events.send('gm_line', {
+      v: 1,
+      id: line.id,
+      speaker: line.speaker,
+      text: line.text,
+      emotion: line.emotion,
+      priority: line.priority,
+      sentAt: line.sentAt,
+    });
+    return { status: 200, body: { ok: true } };
+  }
+
+  clearSubtitle() {
+    this._untimer('subtitle');
+    this.subtitle = null;
+    this._changed();
+  }
+
+  _readJsonRaw(req, res, maxBytes, handler) {
     const send = (r) => {
       res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(r.status === 413 ? { Connection: 'close' } : {}) });
       res.end(JSON.stringify(r.body));
     };
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) { req.resume(); return send(fail(400, 'bad-request')); }
-    if (Number(req.headers['content-length']) > MAX_BODY) { req.resume(); return send(fail(413, 'too-large')); }
+    if (Number(req.headers['content-length']) > maxBytes) { req.resume(); return send(fail(413, 'too-large')); }
     const chunks = [];
     let size = 0;
     let over = false;
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { over = true; chunks.length = 0; return; }
+      if (size > maxBytes) { over = true; chunks.length = 0; return; }
       if (!over) chunks.push(c);
     });
     req.on('end', () => {
       if (over) return send(fail(413, 'too-large'));
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(fail(400, 'bad-request')); }
-      send(this.receive(body));
+      send(handler(body));
     });
     req.on('error', () => { if (!res.headersSent) send(fail(400, 'bad-request')); });
   }
 
-  // Stan's 연결 지우기: forget the cached state and wait for the bridge again
+  handleState(req, res) {
+    this._readJsonRaw(req, res, MAX_BODY, (body) => this.receive(body));
+  }
+
+  handleGmLine(req, res) {
+    this._readJsonRaw(req, res, MAX_GM_LINE_BODY, (body) => this.receiveGmLine(body));
+  }
+
   clearBridge() {
     this.cache = null;
     this.lastMsgAt = null;
@@ -172,28 +218,29 @@ export class RavensNest {
     this._changed();
   }
 
-  // ---------- Stan's controls ----------
   setVisible(visible) {
     if (typeof visible !== 'boolean') throw new Error('visible은 true 또는 false여야 해요');
     if (visible === this.visible) return;
-    if (visible) this.layer?.show?.(); else this.layer?.hide?.(); // a failing layer call changes nothing
+    if (visible) this.layer?.show?.(); else this.layer?.hide?.();
     this.visible = visible;
     this._changed();
   }
+
   clearToasts() {
     const st = this.cache?.state;
     const seq = st ? Math.max(0, ...st.toasts.map((t) => t.seq)) : 0;
     this.clearedToast = st?.attempt ? { attemptId: st.attempt.id, seq } : null;
     this._changed();
   }
+
   updateSettings(input) {
     if (input && 'notices' in input) this.settings.notices = input.notices === true;
-    saveState(SETTINGS_FILE, { notices: this.settings.notices });
+    if (input && 'layoutMode' in input) this.settings.layoutMode = input.layoutMode === 'compact' ? 'compact' : 'scene';
+    saveState(SETTINGS_FILE, { notices: this.settings.notices, layoutMode: this.settings.layoutMode });
     this._changed();
     return { ...this.settings };
   }
 
-  // ---------- votes ----------
   openVote(input, { quiet = false } = {}) {
     if (this.vote?.state === 'open') throw new Error('이미 진행 중인 투표가 있어요');
     let spec;
@@ -214,16 +261,19 @@ export class RavensNest {
     this._notice(`🗳 시청자 추천 투표: ${spec.question} ${spec.options.map((o, i) => `!${i + 1} ${o}`).join(' / ')}`);
     this._changed();
   }
+
   extendVote() {
     if (this.vote?.state !== 'open') throw new Error('열린 투표가 없어요');
     this.vote.endsAt += EXTEND_MS;
     this._timer('voteEnd', Math.max(0, this.vote.endsAt - this.clock.now()), () => this._finish());
     this._changed();
   }
+
   closeVote() {
     if (this.vote?.state !== 'open') throw new Error('열린 투표가 없어요');
     this._finish();
   }
+
   cancelVote() {
     if (!this.vote) throw new Error('진행 중인 투표가 없어요');
     this._untimer('voteEnd');
@@ -231,6 +281,7 @@ export class RavensNest {
     this.vote = null;
     this._changed();
   }
+
   _finish() {
     const v = this.vote;
     if (!v || v.state !== 'open') return;
@@ -244,6 +295,7 @@ export class RavensNest {
     this._timer('banner', this.delays.banner, () => { if (this.vote === v) { this.vote = null; this._changed(); } });
     this._changed();
   }
+
   _onChat(m) {
     const v = this.vote;
     if (!v || v.state !== 'open' || !eligible(m)) return;
@@ -252,7 +304,6 @@ export class RavensNest {
     if (choice && v.box.cast(m.uid, choice)) this._changed();
   }
 
-  // ---------- chat notices (OFF by default; never for assistant-started votes) ----------
   _notice(text) {
     if (!this.settings.notices || this.vote?.quiet) return;
     if (!this.chatSender?.configured?.() || !this.chatSender?.loggedIn?.()) return;
@@ -260,6 +311,7 @@ export class RavensNest {
     while (this.noticeQueue.length > NOTICE_QUEUE) this.noticeQueue.shift();
     this._pump();
   }
+
   _pump() {
     if (this.timers.notice != null || !this.noticeQueue.length) return;
     const wait = this.lastNoticeAt + this.delays.notice - this.clock.now();
@@ -271,7 +323,6 @@ export class RavensNest {
   }
 }
 
-// the assistant's milestones: ids and numbers only (enums and ints the schema has already checked), never a string from the snapshot
 export function milestones(prev, next, rollback = false) {
   const out = [];
   if (!next.attempt) return out;

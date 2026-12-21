@@ -1,15 +1,12 @@
-// What each audience may see of the Raven's Nest feed. TWO serializers, both built on the server from the validated snapshot cache
-// (there is no viewer page in M2); nothing is filtered in the browser.
-//   overlay (OBS, no PIN)     = the public HUD state + the vote + `visible`; while the HUD is hidden it gets no state at all
-//   panel   (Stan, PIN)       = the bridge's health, his vote controls and settings, a short attempt summary
-// Neither carries a token, a bridge address, a chat uid or chat text. The assistant's /api/v1 summary is `summary()` below.
-import { PHASE, WORD, BOSS, targetLabel } from '../../public/xylem/ravensnest-labels.js';
+// What each audience may see of the Raven's Nest feed (M4 Snapshot Contract v2).
+//   overlay (OBS, no PIN) = public HUD state + vote + subtitle + layoutMode + visible; hidden => null state/vote/subtitle
+//   panel   (Stan, PIN)   = bridge health, layoutMode, vote controls, settings, attempt summary
+import { PHASE, CAMPAIGN_PHASE, WORD, BOSS, targetLabel } from '../../public/xylem/ravensnest-labels.js';
 
 export const BANNER_MS = 8000;
 
 export const bridgeLabel = (status) => (status === 'connected' ? WORD.connected : status === 'stale' ? WORD.stale : WORD.waitingBridge);
 
-// up to four live targets: the boss first (only once it has arrived), then live mobs by number
 export function liveTargets(state) {
   const e = state?.enemies;
   if (!e) return [];
@@ -21,7 +18,6 @@ export function liveTargets(state) {
 
 const attemptOf = (state) => (state?.attempt ? { ...state.attempt } : null);
 
-// snapshot s: { now, status, state, visible, vote, lastVote, clearedToast, bridge, settings, presets }
 function hudState(s) {
   const st = s.state;
   if (!st) return null;
@@ -30,37 +26,60 @@ function hudState(s) {
   return { ...st, toasts };
 }
 
+function activeSubtitle(s) {
+  const sub = s.subtitle;
+  if (!sub) return null;
+  if (sub.expiresAt <= s.now) return null;
+  return { id: sub.id, speaker: sub.speaker, text: sub.text, priority: sub.priority, at: sub.at, expiresAt: sub.expiresAt };
+}
+
 export function overlayView(s) {
+  const layoutMode = s.settings?.layoutMode === 'compact' ? 'compact' : 'scene';
   return {
-    v: 1,
+    v: 2,
     now: s.now,
     visible: s.visible,
     status: s.status,
+    layoutMode,
     state: s.visible ? hudState(s) : null,
     vote: s.visible ? s.vote : null,
+    subtitle: s.visible ? activeSubtitle(s) : null,
   };
 }
 
 export function panelView(s) {
   const st = s.state;
+  const layoutMode = s.settings?.layoutMode === 'compact' ? 'compact' : 'scene';
   return {
-    v: 1,
+    v: 2,
     now: s.now,
     status: s.status,
     bridge: { status: s.status, label: bridgeLabel(s.status), ...s.bridge },
     visible: s.visible,
-    settings: { ...s.settings },
+    layoutMode,
+    settings: { notices: !!s.settings?.notices, layoutMode },
     empty: st ? st.empty : true,
+    campaignPhase: st?.campaignPhase ?? null,
+    campaignPhaseLabel: st?.campaignPhase ? CAMPAIGN_PHASE[st.campaignPhase] : null,
     attempt: attemptOf(st),
     phaseLabel: st?.attempt ? PHASE[st.attempt.phase] : null,
     toasts: st ? hudState(s).toasts.length : 0,
+    subtitle: activeSubtitle(s),
     vote: s.vote,
     last: s.lastVote,
     presets: s.presets,
   };
 }
 
-// the additive part of GET /api/v1/m/xylem/state: no snapshot body, no link, no token
 export function summary(s) {
-  return { status: s.status, visible: s.visible, empty: s.state ? s.state.empty : true, attempt: attemptOf(s.state), vote: s.vote, lastVote: s.lastVote };
+  return {
+    status: s.status,
+    visible: s.visible,
+    layoutMode: s.settings?.layoutMode === 'compact' ? 'compact' : 'scene',
+    empty: s.state ? s.state.empty : true,
+    campaignPhase: s.state?.campaignPhase ?? null,
+    attempt: attemptOf(s.state),
+    vote: s.vote,
+    lastVote: s.lastVote,
+  };
 }
