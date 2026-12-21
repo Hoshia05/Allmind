@@ -11,10 +11,25 @@ const dir = (sub) => fs.readdirSync(new URL(sub, FIXTURE_DIR)).sort();
 const read = (rel) => fs.readFileSync(new URL(rel, FIXTURE_DIR), 'utf8');
 
 const SHA = {
-  'invalid/boss-wrong-part.422.json': '1b5960857d06d90f', 'invalid/evasion-before-analysis.422.json': '04db90892a0514db', 'invalid/pending-unknown.422.json': '2979de1fb92410c4', 'invalid/settlement-not-settled.422.json': '79d33c08f0953536',
-  'invalid/toast-too-long.422.json': 'ce2f8aa0415aa8e8', 'invalid/unknown-nested-key.422.json': 'c0010d4962f5ed2b', 'invalid/unknown-top-key.422.json': '9419a54f106a4931',
-  'invalid/wrong-version.422.json': 'f286320ee8b7198c', 'valid/ah12-analyzed.json': '47fa79131797f607', 'valid/ah12-arrived.json': 'c97fd527f5c68f5f', 'valid/battle-r1.json': 'c9857e17b1e63d8c',
-  'valid/briefing.json': '7a7ee484bf0b1939', 'valid/empty.json': '085bce7f4dc6a589', 'valid/heartbeat.json': 'c7a8bcfe0903b5a5', 'valid/rollback.json': '26074441ac3f8829', 'valid/settled.json': 'e8e8c7cf939843f2',
+  'invalid/boss-order-before-arrival.422.json': '653a9fdc15018ab1',
+  'invalid/contracts-wrong-phase.422.json': '7282c2d7e441a397',
+  'invalid/evasion-before-analysis.422.json': '0d906c61572b4153',
+  'invalid/garage-wrong-phase.422.json': '83001c05f068983c',
+  'invalid/map-outside-mission.422.json': 'd1a3684cefc4fc36',
+  'invalid/settlement-not-settled.422.json': '4fb31469556728eb',
+  'invalid/unknown-nested-key.422.json': 'a6ffc7e831d4c0d5',
+  'invalid/unknown-top-key.422.json': '0d4392fa565faf74',
+  'invalid/wrong-version.422.json': '18653e06a56ce638',
+  'valid/ah12-analyzed.json': 'df244e40358c04d0',
+  'valid/ah12-arrived.json': '2725d4d117dce69c',
+  'valid/battle-r1.json': '4a4a6af8cd2d317d',
+  'valid/briefing.json': '33227e2c6ce3d424',
+  'valid/contracts-oracle.json': '0abff101059da209',
+  'valid/empty.json': '2aa3975b29a2e8f8',
+  'valid/garage.json': '0f9238ad9c0ddfa0',
+  'valid/heartbeat.json': '60ef98f9373c27e8',
+  'valid/rollback.json': '5f128270f010198b',
+  'valid/settled.json': '67673ed8cf6956ef',
 };
 test("the golden files are Builder A's, byte for byte (sha256 prefixes), canonical JSON, and each hash verifies", () => {
   const have = [...dir('valid/').map((f) => `valid/${f}`), ...dir('invalid/').map((f) => `invalid/${f}`)];
@@ -48,9 +63,10 @@ test('the error path points at the offending key', () => {
   const path = (f) => validateEnvelope(JSON.parse(read(`invalid/${f}`))).path;
   assert.equal(path('unknown-top-key.422.json'), '/extra');
   assert.equal(path('unknown-nested-key.422.json'), '/state/campaign/motto');
-  assert.equal(path('pending-unknown.422.json'), '/state/pending');
-  assert.equal(path('toast-too-long.422.json'), '/state/toasts/0/text');
-  assert.equal(path('boss-wrong-part.422.json'), '/state/enemies/boss/parts/1/id');
+  assert.equal(path('boss-order-before-arrival.422.json'), '/state/order/1/unit');
+  assert.equal(path('contracts-wrong-phase.422.json'), '/state/contracts');
+  assert.equal(path('garage-wrong-phase.422.json'), '/state/garage');
+  assert.equal(path('map-outside-mission.422.json'), '/state/map');
   assert.equal(path('evasion-before-analysis.422.json'), '/state/enemies/boss/baseEvasion');
   assert.equal(path('settlement-not-settled.422.json'), '/state/settlement');
   assert.equal(path('wrong-version.422.json'), '/v');
@@ -111,14 +127,14 @@ test('values: ranges, enums and lengths', () => {
   bad((s) => { s.squad.pilot.area = 'ABCDE'; }, '/state/squad/pilot/area');
   bad((s) => { s.squad.wingmen[0].id = 'W3'; }, '/state/squad/wingmen/0/id');
   bad((s) => { s.enemies.mobs[0].n = 21; }, '/state/enemies/mobs/0/n');
-  bad((s) => { s.markers[0].id = 5; }, '/state/markers/0/id');
+  bad((s) => { s.markers[0].id = 9; }, '/state/markers/0/id');
   bad((s) => { s.order[0].unit = 'W9'; }, '/state/order/0/unit');
   bad((s) => { s.order[0].card = 'KKKKK'; }, '/state/order/0/card');
   bad((s) => { s.toasts[0].kind = 'chat'; }, '/state/toasts/0/kind');
   bad((s) => { s.toasts = Array.from({ length: 6 }, (_, i) => ({ seq: i, kind: 'info', text: 't' })); }, '/state/toasts');
   bad((s) => { s.toasts[0].text = 'a\nb'; }, '/state/toasts/0/text');
   bad((s) => { s.activeTurn = 'boss'; }, '/state/activeTurn');
-  bad((s) => { s.attempt = null; }, '/state/attempt');
+  bad((s) => { s.attempt = null; s.campaignPhase = 'garage'; }, '/state/map');
 });
 
 test('empty:true needs the empty shape; a boss in the order needs the boss; kinds and types', () => {

@@ -9,7 +9,7 @@ import { RavensNest } from '../../modules/xylem/ravensnest.js';
 import { fakeClock, fakeHost, fakeChat } from './poker-test-kit.mjs';
 import { envelope, heartbeat, SCRIPT, BRIEFING, BATTLE_START, BATTLE_R1, BATTLE_R2, AH12_ARRIVED, EMPTY, SETTLED } from './lib/ravensnest-script.mjs';
 
-const golden = (rel) => JSON.parse(fs.readFileSync(new URL(`./fixtures/ravensnest/${rel}`, import.meta.url), 'utf8'));
+const golden = (rel) => JSON.parse(fs.readFileSync(new URL(`./fixtures/ravensnest/v2/${rel}`, import.meta.url), 'utf8'));
 const DELAYS = { state: 50, banner: 8000, stale: 45000 };
 
 function env(over = {}) {
@@ -100,7 +100,7 @@ test('heartbeat: synced:true with the same hash, synced:false otherwise or with 
 test('invalid bodies are 422 {error:"schema", path} and never reach the cache; golden invalid files', () => {
   const { rn, push } = env();
   push(BATTLE_R1);
-  for (const f of fs.readdirSync(new URL('./fixtures/ravensnest/invalid/', import.meta.url))) {
+  for (const f of fs.readdirSync(new URL('./fixtures/ravensnest/v2/invalid/', import.meta.url))) {
     const r = rn.receive(golden(`invalid/${f}`));
     assert.equal(r.status, 422, f);
     assert.equal(r.body.error, 'schema');
@@ -112,7 +112,7 @@ test('invalid bodies are 422 {error:"schema", path} and never reach the cache; g
 
 test('the golden valid files are all accepted', () => {
   const { rn } = env();
-  for (const f of ['empty', 'briefing', 'battle-r1', 'heartbeat', 'ah12-arrived', 'ah12-analyzed', 'settled', 'rollback'] /* in sentAt order */) {
+  for (const f of ['empty', 'garage', 'contracts-oracle', 'briefing', 'battle-r1', 'heartbeat', 'ah12-arrived', 'ah12-analyzed', 'settled', 'rollback'] /* in sentAt order */) {
     assert.equal(rn.receive(golden(`valid/${f}.json`)).status, 200, f);
   }
 });
@@ -372,7 +372,7 @@ test('status() is the additive /api/v1 summary: no state body, no link, no token
   push(AH12_ARRIVED);
   rn.setVisible(true);
   const s = rn.status();
-  assert.deepEqual(Object.keys(s).sort(), ['attempt', 'empty', 'lastVote', 'status', 'visible', 'vote']);
+  assert.deepEqual(Object.keys(s).sort(), ['attempt', 'campaignPhase', 'empty', 'lastVote', 'layoutMode', 'status', 'visible', 'vote']);
   assert.equal(s.attempt.phase, 'BATTLE');
   assert.equal(s.visible, true);
   assert.equal('link' in s, false);
