@@ -4,8 +4,13 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { FELTS } from '../../public/xylem/poker-felt.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const BASE = 'http://127.0.0.1:8080';
 const PUB = 'http://127.0.0.1:8788';
@@ -166,7 +171,7 @@ test('Start plays the saved rules; themed overlay hides cards before showdown an
 
   await ov.waitForFunction(() => {
     const sr = document.querySelector('.xy-layer[data-layer-id="poker"]')?.shadowRoot;
-    return !!sr?.querySelector('.showdown-banner') && sr.querySelectorAll('.card.win-glow').length >= 5;
+    return !!sr?.querySelector('.showdown-banner') && sr.querySelectorAll('.card.win-glow').length >= 5 && sr.querySelectorAll('.seat-cards .card.back').length === 0;
   }, null, { timeout: 15000 });
   const sdInfo = await ov.evaluate(() => {
     const sr = document.querySelector('.xy-layer[data-layer-id="poker"]').shadowRoot;
@@ -179,8 +184,8 @@ test('Start plays the saved rules; themed overlay hides cards before showdown an
   });
   assert.ok(sdInfo.glows >= 5, 'winning 5 cards glow at showdown');
   assert.ok(sdInfo.dimmed >= 1, 'unused cards are dimmed at showdown');
-  assert.equal(sdInfo.backs, 0, 'both hands are revealed at showdown');
-  assert.match(sdInfo.banner, /SHOWDOWN/, 'showdown banner shown');
+  assert.equal(sdInfo.backs, 0, 'both hands are revealed once each flip completes');
+  assert.match(sdInfo.banner, /쇼다운/, 'showdown banner shown');
   await ov.screenshot({ path: shot('overlay-showdown-1920x1080.png') });
 
   await api('/api/poker/stop', {});
@@ -508,5 +513,327 @@ test('team page: a viewer refused by a full listener reconnects by itself when a
   } finally {
     streams.forEach((s) => s.ctl.abort());
     await api('/api/poker/stop', {});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 2: browser privacy matrix, timer paths (hide / scene switch),
+// and layout save -> reload persistence of 효과
+// ---------------------------------------------------------------------------
+async function assertNoHoleLeak(page, secretCodes, label) {
+  const secretDisplay = secretCodes.map(show);
+  const report = await page.evaluate(({ codes, display }) => {
+    const host = document.querySelector('.xy-layer[data-layer-id="poker"]');
+    const sr = host?.shadowRoot;
+    if (!sr) return { ok: false, reason: 'poker shadowRoot missing' };
+    const findings = [];
+    // 1. Hole card slots must be backs only, no faces
+    const seatFaces = sr.querySelectorAll('.seat-cards .card:not(.back)').length;
+    if (seatFaces > 0) findings.push(`seatFaces=${seatFaces}`);
+    // 2. DOM text (non-board): seat area, fx layer, and console (excluding random hex hash & URL slug)
+    const strictText = [
+      ...Array.from(sr.querySelectorAll('.seat-wrap, .fx-layer')).map((el) => el.innerText || el.textContent || ''),
+    ].join(' ');
+    const consoleClone = sr.querySelector('.hud-console')?.cloneNode(true);
+    if (consoleClone) {
+      for (const skip of consoleClone.querySelectorAll('.f-hash, .team-join-url, .team-link-box span')) skip.remove();
+    }
+    const consoleText = consoleClone ? (consoleClone.textContent || '') : '';
+    const wordRe = (s) => new RegExp(`(?<![A-Za-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`);
+    for (const s of display) {
+      if (s && (strictText.includes(s) || consoleText.includes(s))) findings.push(`text:${s}`);
+    }
+    for (const s of codes) {
+      if (s && (strictText.includes(s) || wordRe(s).test(consoleText))) findings.push(`text:${s}`);
+    }
+    // 3. Attributes and data-* across all shadow DOM elements (excluding QR SVG paths, hash, and URL)
+    for (const el of sr.querySelectorAll('*')) {
+      if (el.closest('.team-qr-wrap')) continue;
+      for (const attr of el.attributes) {
+        const val = `${attr.name}=${attr.value}`;
+        for (const s of display) {
+          if (s && attr.value.includes(s)) findings.push(`attr:${val}`);
+        }
+        for (const s of codes) {
+          if (s && wordRe(s).test(attr.value)) findings.push(`attr:${val}`);
+        }
+      }
+    }
+    // 4. CSS generated content (::before / ::after)
+    for (const el of sr.querySelectorAll('*')) {
+      for (const pseudo of ['::before', '::after']) {
+        const content = getComputedStyle(el, pseudo).content || '';
+        if (!content || content === 'none' || content === 'normal' || content === '""' || content === "''") continue;
+        for (const s of [...codes, ...display, '♣', '♦', '♥', '♠']) {
+          if (s && content.includes(s)) findings.push(`css:${pseudo}:${content}`);
+        }
+      }
+    }
+    // 5. Preloaded / img elements
+    const preloads = Array.from(document.querySelectorAll('link[rel="preload"], img'))
+      .concat(Array.from(sr.querySelectorAll('img')));
+    for (const el of preloads) {
+      const ref = el.getAttribute('href') || el.getAttribute('src') || '';
+      if (/card|poker/i.test(ref)) findings.push(`preload:${ref}`);
+      for (const s of codes) {
+        if (ref.includes(s)) findings.push(`preload:${s}`);
+      }
+    }
+    // 6. Canvas: no card-face draw calls before showdown
+    const canvasCount = sr.querySelectorAll('canvas').length;
+    const drawLog = window.__canvasTextOrImg || [];
+    if (drawLog.length > 0) findings.push(`canvasDraw:${drawLog.join(',')}`);
+    return { ok: findings.length === 0, findings, canvasCount };
+  }, { codes: secretCodes, display: secretDisplay });
+  assert.ok(report.ok, `${label}: leak check failed -> ${JSON.stringify(report)}`);
+}
+
+test('privacy matrix (browser): no hole-card rank/suit leaks before showdown across fold, all-in runout, reload, reconnect, and 효과 switches', async () => {
+  await api('/api/poker/stop', {});
+  await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 10, voteSec: 3, teamPage: true } });
+  await api('/api/poker/public-url', { url: 'https://poker.example.com' });
+  await pokerLayer(true);
+
+  browser ||= await chromium.launch({ headless: true });
+  const ctx = await soundContext({ width: 1920, height: 1080 });
+  await ctx.addInitScript(() => {
+    window.__canvasTextOrImg = [];
+    const origFillText = CanvasRenderingContext2D.prototype.fillText;
+    const origStrokeText = CanvasRenderingContext2D.prototype.strokeText;
+    const origDrawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.fillText = function (t, ...a) { window.__canvasTextOrImg.push(`fillText:${t}`); return origFillText.call(this, t, ...a); };
+    CanvasRenderingContext2D.prototype.strokeText = function (t, ...a) { window.__canvasTextOrImg.push(`strokeText:${t}`); return origStrokeText.call(this, t, ...a); };
+    CanvasRenderingContext2D.prototype.drawImage = function (...a) { window.__canvasTextOrImg.push('drawImage'); return origDrawImage.apply(this, a); };
+  });
+  const ov = await ctx.newPage();
+  const readSecrets = async () => {
+    const stan = await stanView();
+    const basePath = stan.teamLink.replace('https://poker.example.com', '');
+    const team = await firstState(`${PUB}${basePath}events`);
+    return [...(stan.me || []), ...(team.me || [])];
+  };
+  try {
+    // 1. Fold win
+    assert.ok((await api('/api/poker/start', {})).ok);
+    let secrets = await readSecrets();
+    assert.equal(secrets.length, 4);
+    await ov.goto(`${BASE}/overlay`);
+    await inLayer(ov, "sr.querySelector('.poker-layer')");
+    await assertNoHoleLeak(ov, secrets, 'preflop');
+    const vBeforeFold = await stanView();
+    if (vBeforeFold.legal) {
+      const foldRes = await api('/api/poker/act', { action: 'fold' });
+      assert.ok(foldRes.ok, `fold action should succeed: ${JSON.stringify(foldRes)}`);
+    } else {
+      await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: 'foldvoter', text: '!폴드' }) });
+    }
+    await inLayer(ov, "sr.querySelector('.showdown-banner')?.innerText.includes('폴드')");
+    await assertNoHoleLeak(ov, secrets, 'fold-win');
+
+    // 2. All-in runout (deterministic: drive whichever side acts first to shove all-in and the other to call)
+    await api('/api/poker/stop', {});
+    await api('/api/poker/settings', { settings: { betting: 'nolimit', endMode: 'hands', hands: 10, voteSec: 3, teamPage: true } });
+    assert.ok((await api('/api/poker/start', {})).ok);
+    secrets = await readSecrets();
+    await inLayer(ov, "sr.querySelector('.seat-cards .card.back')");
+    await assertNoHoleLeak(ov, secrets, 'hand2-preflop');
+    let allinDone = false;
+    let callDone = false;
+    let chatVoteSentFor = 0;
+    const seenStreets = new Set();
+    let runoutDone = false;
+    for (let i = 0; i < 120; i++) {
+      const v = await stanView();
+      if (v.result) { runoutDone = true; break; }
+      const stackZero = v.stacks?.team === 0 || v.stacks?.stan === 0;
+      if (stackZero) allinDone = true;
+      if (v.board?.length >= 3 && !v.result?.reveal) {
+        const street = v.street || `board-${v.board.length}`;
+        if (!seenStreets.has(street)) {
+          await inLayer(ov, "sr.querySelectorAll('.board-row .card:not(.empty)').length === arg", v.board.length);
+          await assertNoHoleLeak(ov, secrets, `allin-runout-${street}`);
+          seenStreets.add(street);
+        }
+      }
+      if (!allinDone) {
+        if (v.legal?.actions?.includes('allin')) {
+          const r = await api('/api/poker/act', { action: 'allin' });
+          assert.ok(r.ok, `stan all-in failed: ${JSON.stringify(r)}`);
+          allinDone = true;
+        } else if (v.vote?.options?.includes('allin') && v.vote.endsAt !== chatVoteSentFor) {
+          chatVoteSentFor = v.vote.endsAt;
+          const mr = await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: 'allinvoter', text: '!올인' }) });
+          assert.ok(mr.ok, 'mock chat !올인 accepted');
+        }
+      } else if (!callDone && !v.board?.length) {
+        if (v.legal?.actions?.includes('call')) {
+          const r = await api('/api/poker/act', { action: 'call' });
+          assert.ok(r.ok, `stan call all-in failed: ${JSON.stringify(r)}`);
+          callDone = true;
+        } else if (v.vote?.options?.includes('call') && v.vote.endsAt !== chatVoteSentFor) {
+          chatVoteSentFor = v.vote.endsAt;
+          const mr = await fetch(`${MOCK}/mock/chat`, { method: 'POST', body: JSON.stringify({ nick: 'callvoter', text: '!콜' }) });
+          assert.ok(mr.ok, 'mock chat !콜 accepted');
+          callDone = true;
+        }
+      }
+      await ov.waitForTimeout(250);
+    }
+    assert.ok(allinDone, 'all-in action must actually happen');
+    assert.ok(callDone, 'all-in must be called to trigger runout');
+    assert.ok(seenStreets.has('flop') && seenStreets.has('turn'),
+      `expected all-in runout through pre-showdown flop/turn before showdown, saw: ${[...seenStreets].join(', ')}`);
+    assert.ok(runoutDone, 'all-in runout should reach showdown');
+
+    // Fresh mid-hand for reload / reconnect / 효과 switch checks so they never race a finished runout
+    await api('/api/poker/stop', {});
+    await api('/api/poker/settings', { settings: { voteSec: 20 } });
+    assert.ok((await api('/api/poker/start', {})).ok);
+    secrets = await readSecrets();
+    await inLayer(ov, "sr.querySelector('.seat-cards .card.back')");
+    await assertNoHoleLeak(ov, secrets, 'hand3-preflop');
+
+    // 3. Reload mid-hand
+    await ov.reload();
+    await inLayer(ov, "sr.querySelector('.poker-layer')");
+    await assertNoHoleLeak(ov, secrets, 'reload-mid-hand');
+
+    // 4. Reconnect mid-hand (dispatch hello + state replay with holes null)
+    const view = { ...(await stanView()), me: undefined, legal: undefined, holes: { team: null, stan: null }, result: null };
+    const pack = (await (await fetch(`${BASE}/xylem/manifest.json`)).json()).version;
+    await ov.evaluate(({ packVer, stateData }) => {
+      const es = window.__es.find((e) => e.url.includes('/overlay/events'));
+      es.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify({ pack: packVer }) }));
+      es.dispatchEvent(new MessageEvent('topic', { data: JSON.stringify({ topic: 'poker', event: 'state', data: stateData }) }));
+    }, { packVer: pack, stateData: view });
+    await ov.waitForTimeout(200);
+    await assertNoHoleLeak(ov, secrets, 'reconnect-mid-hand');
+
+    // 5. 효과 switch mid-hand (fancy -> off -> normal -> fancy)
+    for (const fx of ['off', 'normal', 'fancy']) {
+      const res = await api('/api/xylem/overlay/layer', { id: 'poker', patch: { opts: { fx } } });
+      assert.ok(res.ok, `set fx=${fx}`);
+      await ov.waitForTimeout(250);
+      await assertNoHoleLeak(ov, secrets, `fx-switch-${fx}`);
+    }
+  } finally {
+    await api('/api/poker/stop', {});
+    await api('/api/xylem/overlay/layer', { id: 'poker', patch: { opts: { fx: 'fancy' } } });
+    await pokerLayer(false);
+    await ctx.close();
+  }
+});
+
+test('timer paths (browser): pending celebration does not fire after layer hide or scene switch', async () => {
+  await api('/api/poker/stop', {});
+  await pokerLayer(true);
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { opts: { fx: 'fancy' } } });
+
+  const scene = (name) => {
+    const result = spawnSync(process.execPath, ['tools/dev/obs.mjs', 'SetCurrentProgramScene', JSON.stringify({ sceneName: name })],
+      { cwd: ROOT, encoding: 'utf8', timeout: 5000 });
+    assert.match(result.stdout || '', /SetCurrentProgramScene ok/);
+  };
+  const baseState = {
+    phase: 'hand', hasHand: true, handNo: 9, hands: 10, actionNo: 2, button: 'stan', street: 'river',
+    board: ['2c', '7d', '9h', 'Js', '3d'], pot: 1800, stacks: { team: 0, stan: 0 }, bets: { team: 0, stan: 0 },
+    holes: { team: null, stan: null }, vote: null, last: null, toAct: null, result: null,
+    session: { over: false, reason: null, winner: null }, sound: { on: false, volume: 0 }, link: null,
+  };
+  const showdownState = {
+    ...baseState, actionNo: 3, holes: { team: ['As', 'Ah'], stan: ['Kd', 'Qc'] },
+    result: { reason: 'showdown', winners: ['team'], split: false, pot: 1800, reveal: true, desc: { team: '풀하우스', stan: '하이카드' }, winCards: ['As', 'Ah', '2c', '9h', 'Js'] },
+  };
+  const dispatchShowdown = async (page) => {
+    await page.evaluate(({ s1, s2 }) => {
+      const es = window.__es.find((e) => e.url.includes('/overlay/events'));
+      const send = (d) => es.dispatchEvent(new MessageEvent('topic', { data: JSON.stringify({ topic: 'poker', event: 'state', data: { ...d, now: Date.now() } }) }));
+      send(s1);
+      send(s2);
+    }, { s1: baseState, s2: showdownState });
+  };
+
+  browser ||= await chromium.launch({ headless: true });
+  const ctx = await soundContext({ width: 1920, height: 1080 });
+  await ctx.addInitScript(() => {
+    window.__burstShapes = 0;
+    const origFillRect = CanvasRenderingContext2D.prototype.fillRect;
+    const origArc = CanvasRenderingContext2D.prototype.arc;
+    CanvasRenderingContext2D.prototype.fillRect = function (...a) { window.__burstShapes++; return origFillRect.apply(this, a); };
+    CanvasRenderingContext2D.prototype.arc = function (...a) { window.__burstShapes++; return origArc.apply(this, a); };
+  });
+  const ov = await ctx.newPage();
+
+  // Save initial scene layout map so we can clean up BRB override
+  let initialLayout = await api('/api/xylem/overlay/layout');
+  const hadBrbMap = !!initialLayout.layout?.sceneMap?.BRB;
+  try {
+    // Path 1: hide layer mid-flip before burst timer fires
+    await ov.goto(`${BASE}/overlay`);
+    await ov.waitForFunction(() => window.__es?.some((e) => e.url.includes('/overlay/events')), null, { timeout: 15000 });
+    await ov.waitForSelector('.xy-layer[data-layer-id="poker"]', { timeout: 15000 });
+    await dispatchShowdown(ov);
+    await ov.waitForTimeout(200);
+    assert.equal(await ov.evaluate(() => window.__burstShapes), 0, 'burst not fired yet before hide');
+    await pokerLayer(false);
+    await ov.waitForFunction(() => !document.querySelector('.xy-layer[data-layer-id="poker"]'), null, { timeout: 5000 });
+    await ov.waitForTimeout(1500);
+    assert.equal(await ov.evaluate(() => window.__burstShapes), 0, 'pending burst never fired after layer hide');
+
+    // Path 2: switch OBS scene to BRB (where poker is hidden) mid-flip before burst timer fires
+    scene('Main');
+    await pokerLayer(true);
+    let cur = await api('/api/xylem/overlay/layout');
+    const copyRes = await api('/api/xylem/overlay/scene-layout', { scene: 'BRB', action: 'copy', sourceProfile: 'default', replace: true, revision: cur.revision });
+    assert.ok(copyRes.ok, `copy BRB scene-layout: ${copyRes.error}`);
+    const brbProfile = copyRes.profile.id;
+    assert.ok((await api('/api/xylem/overlay/layer', { id: 'poker', profile: brbProfile, patch: { visible: false }, revision: copyRes.revision })).ok);
+    await ov.waitForSelector('.xy-layer[data-layer-id="poker"]', { timeout: 15000 });
+    await ov.evaluate(() => { window.__burstShapes = 0; });
+    await dispatchShowdown(ov);
+    await ov.waitForTimeout(200);
+    assert.equal(await ov.evaluate(() => window.__burstShapes), 0, 'burst not fired yet before scene switch');
+    scene('BRB');
+    await ov.waitForFunction(() => !document.querySelector('.xy-layer[data-layer-id="poker"]'), null, { timeout: 5000 });
+    await ov.waitForTimeout(1500);
+    assert.equal(await ov.evaluate(() => window.__burstShapes), 0, 'pending burst never fired after scene switch');
+  } finally {
+    scene('Main');
+    if (!hadBrbMap) {
+      const cur = await api('/api/xylem/overlay/layout');
+      if (cur.layout?.sceneMap?.BRB) await api('/api/xylem/overlay/scene-layout', { scene: 'BRB', action: 'clear', revision: cur.revision });
+    }
+    await pokerLayer(false);
+    await ctx.close();
+  }
+});
+
+test('layout editor persists 효과 (off / normal / fancy) across save and reload', async () => {
+  await api('/api/xylem/overlay/layer', { id: 'poker', patch: { opts: { fx: 'fancy' } } });
+  browser ||= await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  const selectFx = async (val) => {
+    await page.locator('.lay-row[data-id="poker"] .nm').click();
+    await page.locator('#lyFx').waitFor({ timeout: 10000 });
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/xylem/overlay/layer') && r.request().method() === 'POST');
+    await page.selectOption('#lyFx', val);
+    const res = await saved;
+    assert.equal(res.status(), 200, `save fx=${val} returned 200`);
+    const body = await res.json();
+    assert.equal(body.layer?.opts?.fx, val, `saved opts.fx=${val}`);
+  };
+  try {
+    await page.goto(`${BASE}/xylem#layout`);
+    for (const val of ['off', 'normal', 'fancy']) {
+      await selectFx(val);
+      await page.reload();
+      await page.locator('.lay-row[data-id="poker"] .nm').click();
+      await page.locator('#lyFx').waitFor({ timeout: 10000 });
+      assert.equal(await page.inputValue('#lyFx'), val, `fx=${val} survived reload`);
+    }
+  } finally {
+    await api('/api/xylem/overlay/layer', { id: 'poker', patch: { opts: { fx: 'fancy' } } });
+    await ctx.close();
   }
 });

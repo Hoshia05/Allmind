@@ -608,6 +608,7 @@ export function mount(el, x) {
           <label class="field" style="margin:0">세로 오프셋<input class="in" type="number" data-po="offsetY" value="${shownTp.offsetY}" ${tp && !ro2 ? '' : 'disabled'}></label>
           <button class="btn ghost sm" data-q="placement-default" ${tp && !ro2 ? '' : 'disabled'}>기본 위치 사용</button>
         </div></div>` : ''}
+      ${l.type === 'poker' ? `<label class="field" style="margin-top:10px">효과<select class="in" id="lyFx" ${ro2}>${[['off', '끔'], ['normal', '보통'], ['fancy', '화려']].map(([v, t]) => `<option value="${v}" ${(l.opts?.fx || 'fancy') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label><div class="hint">카드 움직임, 올인·승리 연출, 팟 숫자 올라가기. 끔은 예전 모습 그대로예요.</div>` : ''}
       ${d?.hasAudio ? '<div class="hint" style="margin-top:8px">🔊 이 레이어는 소리가 나요. 볼륨은 이 기능의 설정에서 바꿔요.</div>' : ''}
       <div class="lay-scopebox">
         <div class="hint"><b>${esc(targetName())}</b> 배치에서는 목록의 👁 눈으로 켜고 꺼요. ${gh ? '지금은 <b>모든 장면에서 숨겨져 있어요.</b>' : ''}</div>
@@ -639,6 +640,7 @@ export function mount(el, x) {
       if (!Number.isFinite(n)) { t.value = tp[t.dataset.po]; return; }
       edit(l.id, { textPlacement: { ...tp, [t.dataset.po]: clamp(n, -W, W) } });
     } else if (t.id === 'lyFit') edit(l.id, { fit: t.value });
+    else if (t.id === 'lyFx') edit(l.id, { opts: { ...(l.opts || {}), fx: t.value } });
     else if (t.id === 'lyOp' && opGesture) {
       const g = opGesture;
       opGesture = null;

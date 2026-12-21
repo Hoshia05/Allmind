@@ -134,7 +134,7 @@ test('layer: renders the public state (board, pot, stacks, face-down hands, link
   clock.advance(200);
   p.stanAct('call');
   clock.advance(200);
-  const L = await mountLayer();
+  const L = await mountLayer({ opts: { fx: 'off' } });
   L.emit('state', p.overlayView());
   const h = L.html();
   assert.match(h, /poker\.example\.com\/TESTTOKEN/, 'link shown');
@@ -157,7 +157,7 @@ test('layer: a countdown timer runs only while a vote is open; none after the se
   const { p, clock } = env();
   await p.startSession();
   p.stanAct('call');
-  const L = await mountLayer();
+  const L = await mountLayer({ opts: { fx: 'off' } });
   assert.equal(L.dom.timers.intervals.size, 0, 'idle layer: no timer');
   L.emit('state', p.overlayView());
   assert.ok(L.dom.timers.intervals.size <= 1 && L.dom.timers.intervals.size >= 1, 'one countdown while chat votes');
@@ -177,7 +177,7 @@ test('layer: a countdown timer runs only while a vote is open; none after the se
 });
 
 test('layer: text from the server is escaped (nicknames never reach the poker view, but the link and result text still are)', async () => {
-  const L = await mountLayer();
+  const L = await mountLayer({ opts: { fx: 'off' } });
   L.emit('state', { phase: 'hand', hasHand: true, link: 'https://x.example/"><img src=x onerror=alert(1)>', board: [], stacks: { team: 1, stan: 1 }, bets: {}, pot: 2, holes: { team: null, stan: null }, vote: null, last: { label: '<b>x</b>' }, session: null });
   assert.ok(!L.html().includes('<img src=x'), 'markup in the link is escaped');
   assert.ok(!L.html().includes('<b>x</b>'));
