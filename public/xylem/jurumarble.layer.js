@@ -300,8 +300,12 @@ export function mount(root, api) {
       </div>`;
     } else if (state.currentCard) {
       const c = state.currentCard;
-      bodyHtml = `<div class="jm-card${fxLevel() !== 'off' ? ' chance-flip' : ''}" style="border-color:#c084fc">
-        <div class="jm-card-kicker" style="color:#d8b4fe">찬스 카드</div>
+      const isMission = c.effect?.kind === 'mission';
+      const border = isMission ? '#4ade80' : '#c084fc';
+      const kickerColor = isMission ? '#86efac' : '#d8b4fe';
+      const kickerText = isMission ? '찬스 미션' : '찬스 카드';
+      bodyHtml = `<div class="jm-card${fxLevel() !== 'off' ? ' chance-flip' : ''}" style="border-color:${border}">
+        <div class="jm-card-kicker" style="color:${kickerColor}">${kickerText}</div>
         <div class="jm-card-text">${esc(c.displayText || c.text)}</div>
       </div>`;
     } else if (state.currentTile) {

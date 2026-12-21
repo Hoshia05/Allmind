@@ -413,6 +413,10 @@ export class JurumarbleEngine {
       for (const pl of s.players) this._applyDrinkTo(pl, eff.amount || 'sip', 1);
       this._banner(`찬스! ${text}`, 'accent', 'chance');
       s.phase = 'tile_result';
+    } else if (eff.kind === 'mission') {
+      p.missions += 1;
+      this._banner(`미션 찬스! ${p.name}님: ${text}`, 'good', 'mission');
+      s.phase = 'tile_result';
     } else if (eff.kind === 'swap') {
       this._openPickVote(`${p.name}님 자리 바꾸기 대상 선택!`);
     } else if (eff.kind === 'pick') {

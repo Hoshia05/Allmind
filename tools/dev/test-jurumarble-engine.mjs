@@ -150,6 +150,19 @@ test('chance deck handles move, goto, swap, pass, allDrink (sober-aware), pick, 
   assert.ok(eng.state.currentCard);
 });
 
+test('chance card with effect.kind=mission counts as a mission for the drawer', () => {
+  const missionCard = { id: 'cm1', text: '좋아하는 간식을 하나 말해요.', effect: { kind: 'mission' } };
+  const eng = new JurumarbleEngine({ rng: makeRng(19) });
+  eng.startGame({ players: players(3), board: DEFAULT_BOARD, deck: [missionCard], mode: 'sober' });
+  const card = eng.drawChanceCard();
+  assert.equal(card.effect.kind, 'mission');
+  assert.equal(eng.state.players[0].missions, 1);
+  assert.equal(eng.state.players[0].drinks, 0);
+  assert.equal(eng.state.players[1].missions, 0, 'mission applies to drawer only');
+  assert.equal(eng.state.phase, 'tile_result');
+  assert.ok(eng.state.activeBanner.text.includes('좋아하는 간식을 하나 말해요.'));
+});
+
 test('undo restores previous turn state cleanly', () => {
   const eng = new JurumarbleEngine({ rng: makeRng(3) });
   eng.startGame({ players: players(3), board: DEFAULT_BOARD, deck: CHANCE_DECK });

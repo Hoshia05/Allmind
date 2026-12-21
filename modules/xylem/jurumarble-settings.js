@@ -1,7 +1,7 @@
 // Settings, presets, validation and JSON import/export helpers for Xylem Jurumarble.
 import { DEFAULT_BOARD, CHANCE_DECK, toSober, validateBoard } from './jurumarble-boards.js';
 
-const CHANCE_KINDS = ['move', 'goto', 'swap', 'pass', 'allDrink', 'pick'];
+const CHANCE_KINDS = ['move', 'goto', 'swap', 'pass', 'allDrink', 'pick', 'mission'];
 const AMOUNTS = ['sip', 'glass', 'shot'];
 
 export function validateChanceDeck(deck) {
