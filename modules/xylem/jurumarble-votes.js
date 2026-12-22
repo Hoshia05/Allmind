@@ -8,14 +8,22 @@ const DEFAULT_BAD_WORDS = [
 
 const DRINK_WORDS = [
   '술', '소주', '맥주', '와인', '위스키', '보드카', '막걸리', '하이볼',
-  '원샷', '반샷', '마시', '마셔', '건배', '한잔', '두잔', '세잔', '병', '음주',
+  '원샷', '반샷', '마시', '마셔', '건배', '한잔', '두잔', '세잔', '음주',
 ];
 
-const LINK = /(?:https?:|www\.|[a-z\d-]+\.(?:com|net|org|kr|gg|io|tv|me|ly|co|be)(?![a-z]))/i;
+// any latin domain ending (never a decimal), common endings after a Korean name, or an IP address
+const LINK = /(?:https?:|www\.|[a-z\d-]+\.(?:[a-z]{2,}|한국)|[\p{L}\p{N}-]+\.(?:com|net|org|kr|xyz)(?![a-z])|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d))/iu;
 
 // What a filter should read: full-width letters folded, invisible characters gone.
-const readable = (s) => s.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\u115F\u1160\u3164]/gu, '').toLowerCase();
-const squash = (s) => readable(s).replace(/[\s._-]+/g, '');
+const readable = (s) => s.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{M}\u115F\u1160\u3164]/gu, '').toLowerCase();
+// Spaces, punctuation and symbols are dropped, so "f/u/c/k" reads as one word. Punctuation followed by a space after a
+// word of two or more letters ends a phrase and is kept apart, so "다시, 발라드" is not read as one.
+const squash = (s) => readable(s)
+  .replace(/(?<=[\p{L}\p{N}]{2})[\p{P}\p{S}]+\s+/gu, '\n')
+  .replace(/(?:(?!\n)\s|[\p{P}\p{S}])+/gu, '');
+// 술 and 병 sit inside ordinary words (마술, 병아리): skip those words, and count 병 only as a bottle being counted or drunk
+const NOT_DRINK = /마술|미술|예술|기술|수술|무술|검술|입술|술래/g;
+const BOTTLE = /(?:^|[^가-힣])(?:\d+|[한두세네몇반]|다섯|여러)\s*병(?![아원사])|병\s*(?:째|나발|샷|비우|따(?!개))/;
 
 export function parseChoice(text, maxOption = 6) {
   if (typeof text !== 'string') return null;
@@ -80,8 +88,8 @@ export class PenaltyQueue {
     return this.badWords.some((w) => norm.includes(w));
   }
   _hasDrinkWord(text) {
-    const norm = squash(text);
-    return DRINK_WORDS.some((w) => norm.includes(squash(w)));
+    const norm = squash(text).replace(NOT_DRINK, ' ');
+    return DRINK_WORDS.some((w) => norm.includes(w)) || BOTTLE.test(readable(text));
   }
   add(uid, nick, rawText, now = Date.now(), { sober = false } = {}) {
     const idKey = String(uid || '').trim();

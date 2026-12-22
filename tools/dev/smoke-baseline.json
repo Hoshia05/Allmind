@@ -1,6 +1,6 @@
 {
-  "recorded": "2026-12-15",
-  "version": "0.60.1",
+  "recorded": "2026-12-22",
+  "version": "0.61.0",
   "checks": {
     "platform/ping": {
       "status": 200,
@@ -453,6 +453,7 @@
         "decor",
         "dogfight",
         "draw",
+        "jurumarble",
         "ok",
         "overlay",
         "overlays",
@@ -469,6 +470,7 @@
         "decor",
         "dogfight",
         "draw",
+        "jurumarble",
         "layout",
         "pets",
         "poker",
@@ -506,6 +508,7 @@
         "decor",
         "dogfight",
         "draw",
+        "jurumarble",
         "pets",
         "poker",
         "ravensnest",
@@ -627,6 +630,7 @@
           "GET /api/v1/m/xylem/ravensnest/events",
           "GET /api/v1/m/xylem/state",
           "POST /api/v1/m/xylem/draw",
+          "POST /api/v1/m/xylem/ravensnest/gm-line",
           "POST /api/v1/m/xylem/ravensnest/state",
           "POST /api/v1/m/xylem/text",
           "POST /api/v1/m/xylem/vts-throw",

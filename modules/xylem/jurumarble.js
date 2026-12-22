@@ -66,6 +66,7 @@ export class Jurumarble {
     this.voteEndsAt = 0;
     this._voteTimer = null;
     this._voteRemainingMs = 0;
+    this._leftVotes = new Map(); // votes that were on screen: time left and ballots, for 되돌리기
     this._lastNoticeAt = 0;
 
     this.donationQueue = [];
@@ -140,6 +141,14 @@ export class Jurumarble {
     this._voteTimer.unref?.();
   }
 
+  // Call before anything that may end or replace the open vote.
+  _stashVote(closing = true) {
+    const s = this.engine.state;
+    if (!s.activeVote || !this.voteEndsAt) return; // no vote with a running (or paused) clock
+    const ms = s.phase === 'paused' ? this._voteRemainingMs : this.voteEndsAt - this.clock();
+    this._leftVotes.set(JSON.stringify(s.activeVote), { ms: Math.max(0, ms), box: this.voteBox, closing });
+  }
+
   _resetDonationCounters() {
     this._clearDonationTimer();
     this.donationQueue = [];
@@ -166,6 +175,7 @@ export class Jurumarble {
     this.voteBox = null;
     this.voteEndsAt = 0;
     this._resetDonationCounters();
+    this._leftVotes.clear();
     if (this.settings.mode === 'sober') this.penaltyQueue.purgeDrinkWords();
     const board = activeBoardFor(this.settings);
     this.engine.startGame({
@@ -199,6 +209,7 @@ export class Jurumarble {
   }
 
   confirmTile() {
+    this._stashVote();
     this._clearVoteTimer();
     this.voteBox = null;
     this.voteEndsAt = 0;
@@ -208,17 +219,19 @@ export class Jurumarble {
   }
 
   undo() {
-    const voteBefore = JSON.stringify(this.engine.state.activeVote);
-    const box = this.voteBox;
+    this._stashVote(false);
     this._clearVoteTimer();
     this.voteBox = null;
     this.voteEndsAt = 0;
     const ok = this.engine.undo();
-    // undo may land in (or stay in) a vote, which needs a box and a timer again
+    // undo may land in (or stay in) a vote, which needs its box and a timer again
     const s = this.engine.state;
     if (s.activeVote) {
-      if (JSON.stringify(s.activeVote) === voteBefore) this.voteBox = box;
-      this._armVoteTimer(null, true);
+      const was = this._leftVotes.get(JSON.stringify(s.activeVote));
+      // a vote that had been closed gets at least the shortest vote length, or it would close again at once
+      const ms = !was ? null : was.closing ? Math.max(5000, was.ms) : was.ms;
+      this.voteBox = was?.box || null;
+      this._armVoteTimer(ms, true);
       if (s.phase === 'paused') { this._voteRemainingMs = this.voteEndsAt - this.clock(); this._clearVoteTimer(); }
     }
     this._broadcast();
@@ -271,6 +284,7 @@ export class Jurumarble {
       ? Number(manualNum)
       : resolveVote(this.voteBox?.counts() || {}, optNums, this.rng);
     const kind = s.activeVote.kind;
+    this._stashVote();
     this.voteBox = null;
     this.voteEndsAt = 0;
     this._voteRemainingMs = 0;
@@ -281,6 +295,7 @@ export class Jurumarble {
   }
 
   vetoPenalty() {
+    this._stashVote();
     this._clearVoteTimer();
     this.voteBox = null;
     this.voteEndsAt = 0;
@@ -469,6 +484,7 @@ export class Jurumarble {
         }
 
         const hadVote = !!s.activeVote;
+        this._stashVote();
         const applied = this.engine.applyDonationEffect({
           effect: job.effect,
           donorNick: job.donorNick,
