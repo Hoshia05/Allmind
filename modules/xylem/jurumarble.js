@@ -208,10 +208,19 @@ export class Jurumarble {
   }
 
   undo() {
+    const voteBefore = JSON.stringify(this.engine.state.activeVote);
+    const box = this.voteBox;
     this._clearVoteTimer();
     this.voteBox = null;
     this.voteEndsAt = 0;
     const ok = this.engine.undo();
+    // undo may land in (or stay in) a vote, which needs a box and a timer again
+    const s = this.engine.state;
+    if (s.activeVote) {
+      if (JSON.stringify(s.activeVote) === voteBefore) this.voteBox = box;
+      this._armVoteTimer(null, true);
+      if (s.phase === 'paused') { this._voteRemainingMs = this.voteEndsAt - this.clock(); this._clearVoteTimer(); }
+    }
     this._broadcast();
     return ok;
   }
@@ -495,6 +504,7 @@ export class Jurumarble {
           kind: s.activeVote.kind,
           prompt: s.activeVote.prompt,
           endsAt: this.voteEndsAt,
+          ...(s.phase === 'paused' ? { leftMs: this._voteRemainingMs } : {}),
           total: this.voteBox?.total || 0,
           counts: this.voteBox?.counts() || {},
           options: s.activeVote.options,

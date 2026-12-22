@@ -11,6 +11,12 @@ const DRINK_WORDS = [
   '원샷', '반샷', '마시', '마셔', '건배', '한잔', '두잔', '세잔', '병', '음주',
 ];
 
+const LINK = /(?:https?:|www\.|[a-z\d-]+\.(?:com|net|org|kr|gg|io|tv|me|ly|co|be)(?![a-z]))/i;
+
+// What a filter should read: full-width letters folded, invisible characters gone.
+const readable = (s) => s.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\u115F\u1160\u3164]/gu, '').toLowerCase();
+const squash = (s) => readable(s).replace(/[\s._-]+/g, '');
+
 export function parseChoice(text, maxOption = 6) {
   if (typeof text !== 'string') return null;
   const m = /^!([1-9])$/.exec(text.trim());
@@ -65,17 +71,17 @@ export class PenaltyQueue {
   constructor({ maxLen = 40, maxSize = 50, badWords = DEFAULT_BAD_WORDS } = {}) {
     this.maxLen = maxLen;
     this.maxSize = maxSize;
-    this.badWords = badWords.map((w) => w.toLowerCase());
+    this.badWords = badWords.map(squash);
     this.items = []; // { id, uid, nick, text, at }
     this._seq = 1;
   }
   _hasBadWord(text) {
-    const norm = text.toLowerCase().replace(/[\s._-]+/g, '');
-    return this.badWords.some((w) => norm.includes(w.toLowerCase()));
+    const norm = squash(text);
+    return this.badWords.some((w) => norm.includes(w));
   }
   _hasDrinkWord(text) {
-    const norm = text.toLowerCase().replace(/[\s._-]+/g, '');
-    return DRINK_WORDS.some((w) => norm.includes(w));
+    const norm = squash(text);
+    return DRINK_WORDS.some((w) => norm.includes(squash(w)));
   }
   add(uid, nick, rawText, now = Date.now(), { sober = false } = {}) {
     const idKey = String(uid || '').trim();
@@ -84,6 +90,7 @@ export class PenaltyQueue {
     if (!text) return { ok: false, reason: '벌칙 내용을 입력해 주세요' };
     if ([...text].length > this.maxLen) return { ok: false, reason: `벌칙은 ${this.maxLen}자까지예요` };
     if (this._hasBadWord(text)) return { ok: false, reason: '사용할 수 없는 단어가 포함되어 있어요' };
+    if (LINK.test(readable(text))) return { ok: false, reason: '링크는 벌칙으로 등록할 수 없어요' };
     if (sober && this._hasDrinkWord(text)) return { ok: false, reason: '무알콜 모드에서는 음주 관련 벌칙을 등록할 수 없어요' };
 
     // One active suggestion per viewer: replace existing entry instead of duplicating.

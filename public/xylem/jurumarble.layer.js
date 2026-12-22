@@ -226,6 +226,10 @@ export function mount(root, api) {
   let lastRollSeq = 0;
   let lastCardSeq = 0;
   let diceAnimUntil = 0;
+  let rolling = false; // until the dice stop, nothing that tells the result is drawn
+  let flipUntil = 0;
+  let countdown = 0;
+  let voteDeadline = 0;
   let shownPos = {}; // playerId -> fractional or int tile index
   let tokenNodes = {}; // playerId -> DOM node
   let particles = [];
@@ -282,21 +286,21 @@ function renderBoardTiles() {
       centerEl.innerHTML = `<div class="jm-idle">주루마블판 대기 중</div>`;
       return;
     }
-    const rolling = now < diceAnimUntil && fxLevel() !== 'off';
     const d1 = rolling ? (Math.floor(now / 85) % 6) + 1 : (state.lastRoll?.d1 || 1);
     const d2 = rolling ? (Math.floor(now / 110 + 2) % 6) + 1 : (state.lastRoll?.d2 || 1);
 
     const b = state.activeBanner;
-    const bannerHtml = b ? `<div class="jm-banner ${esc(b.tone || '')}">${esc(b.text)}</div>` : '';
+    const bannerHtml = b && !rolling ? `<div class="jm-banner ${esc(b.tone || '')}">${esc(b.text)}</div>` : '';
     const diceHtml = `<div class="jm-dice-row">${renderDie(d1, rolling)}${renderDie(d2, rolling)}</div>`;
 
     let bodyHtml = '';
-    if (state.vote) {
+    if (rolling) {
+      // dice only
+    } else if (state.vote) {
       const v = state.vote;
       const total = Math.max(1, v.total || 0);
-      const leftSec = Math.max(0, Math.ceil((v.endsAt - Date.now()) / 1000));
       bodyHtml = `<div class="jm-vote">
-        <div class="jm-vote-head"><span>${esc(v.prompt)}</span><span>${leftSec}초 · ${v.total || 0}표</span></div>
+        <div class="jm-vote-head"><span>${esc(v.prompt)}</span><span class="jm-vote-left">${voteLeftText()}</span></div>
         ${v.options.map((o) => {
           const c = v.counts?.[o.num] || 0;
           const pct = v.total ? Math.round((c / total) * 100) : 0;
@@ -313,7 +317,7 @@ function renderBoardTiles() {
       const border = isMission ? '#4ade80' : '#c084fc';
       const kickerColor = isMission ? '#86efac' : '#d8b4fe';
       const kickerText = isMission ? '찬스 미션' : '찬스 카드';
-      bodyHtml = `<div class="jm-card${fxLevel() !== 'off' ? ' chance-flip' : ''}" style="border-color:${border}">
+      bodyHtml = `<div class="jm-card${now < flipUntil ? ' chance-flip' : ''}" style="border-color:${border}">
         <div class="jm-card-kicker" style="color:${kickerColor}">${kickerText}</div>
         <div class="jm-card-text">${esc(c.displayText || c.text)}</div>
       </div>`;
@@ -329,7 +333,7 @@ function renderBoardTiles() {
     }
 
     let summaryHtml = '';
-    if (state.phase === 'ended' && state.summary) {
+    if (!rolling && state.phase === 'ended' && state.summary) {
       const isSober = state.mode === 'sober';
       summaryHtml = `<div class="jm-summary">
         <h2>최종 결과</h2>
@@ -343,6 +347,43 @@ function renderBoardTiles() {
     }
 
     centerEl.innerHTML = `${bannerHtml}${diceHtml}${bodyHtml}${summaryHtml}`;
+  }
+
+  function voteLeftText() {
+    const v = state.vote;
+    const paused = state.phase === 'paused';
+    const ms = paused ? v.leftMs || 0 : voteDeadline - Date.now();
+    // an exe without leftMs cannot say how much is left while paused
+    const left = paused && v.leftMs === undefined ? '' : `${Math.max(0, Math.ceil(ms / 1000))}초`;
+    return [left, paused ? '일시정지' : '', `${v.total || 0}표`].filter(Boolean).join(' · ');
+  }
+
+  // Ticks only while a vote is on screen.
+  function syncCountdown() {
+    const ticking = !!state?.vote && state.phase !== 'paused' && !rolling;
+    if (ticking && !countdown) {
+      countdown = kit.setInterval(() => {
+        const el = centerEl.querySelector('.jm-vote-left');
+        if (el && state.vote) el.textContent = voteLeftText();
+      }, 250);
+    } else if (!ticking && countdown) {
+      clearInterval(countdown);
+      countdown = 0;
+    }
+  }
+
+  // Everything that may tell the result of a roll: card, banner, stats, active tile, then the pieces move.
+  function reveal(now) {
+    rolling = false;
+    if (state?.currentCard && state.currentCard.seq !== lastCardSeq) {
+      lastCardSeq = state.currentCard.seq;
+      if (fxLevel() !== 'off') flipUntil = now + 450;
+      if (fxLevel() === 'fancy') spawnBurst(BOARD_W / 2, BOARD_H / 2, '#c084fc', 18);
+    }
+    renderBoardTiles();
+    renderCenter(now);
+    renderSide();
+    syncCountdown();
   }
 
   function renderSide() {
@@ -393,7 +434,11 @@ function renderBoardTiles() {
 
   const loop = kit.loop((now) => {
     const players = state?.players || [];
-    let moving = false;
+    if (rolling) {
+      if (now < diceAnimUntil) { renderCenter(now); return; }
+      if (fxLevel() === 'fancy' && state.lastRoll?.double) spawnBurst(BOARD_W / 2, BOARD_H / 2, '#fde047', 20);
+      reveal(now);
+    }
     if (fxLevel() !== 'off') {
       for (const p of players) {
         const cur = shownPos[p.id] ?? p.pos;
@@ -402,8 +447,8 @@ function renderBoardTiles() {
           if (diff < -14) diff += 28;
           if (diff > 14) diff -= 28;
           shownPos[p.id] = cur + Math.sign(diff) * Math.min(Math.abs(diff), 0.28);
+          shownPos[p.id] = ((shownPos[p.id] % 28) + 28) % 28; // past the start line 28 is tile 0 again
           if (Math.abs(shownPos[p.id] - p.pos) <= 0.05) shownPos[p.id] = p.pos;
-          moving = true;
         }
       }
     } else {
@@ -428,41 +473,37 @@ function renderBoardTiles() {
     }
 
     syncTokens();
-    if (now < diceAnimUntil || moving) renderCenter(now);
   }, () => {
-    const now = performance.now();
     const anyMoving = (state?.players || []).some((p) => Math.abs((shownPos[p.id] ?? p.pos) - p.pos) > 0.01);
-    return !anyMoving && particles.length === 0 && now >= diceAnimUntil;
+    return !rolling && !anyMoving && particles.length === 0;
   });
 
   function applyState(next) {
+    const first = state === null; // just mounted or shown: the last roll is old news
     state = next;
     app.className = `jm-root fx-${fxLevel()}`;
     const now = performance.now();
-    if (state?.lastRoll && state.lastRoll.seq !== lastRollSeq) {
-      lastRollSeq = state.lastRoll.seq;
-      if (fxLevel() !== 'off') diceAnimUntil = now + 950;
-      if (fxLevel() === 'fancy' && state.lastRoll.double) {
-        spawnBurst(BOARD_W / 2, BOARD_H / 2, '#fde047', 20);
-      }
+    const seq = state?.lastRoll?.seq || 0;
+    if (!first && seq > lastRollSeq && fxLevel() !== 'off') {
+      diceAnimUntil = now + 950;
+      rolling = true;
+    } else if (!seq || seq < lastRollSeq || fxLevel() === 'off') {
+      rolling = false; // new game, undo, effects off
     }
-    if (state?.currentCard && state.currentCard.seq !== lastCardSeq) {
-      lastCardSeq = state.currentCard.seq;
-      if (fxLevel() === 'fancy') spawnBurst(BOARD_W / 2, BOARD_H / 2, '#c084fc', 18);
-    }
-    renderBoardTiles();
-    renderCenter(now);
-    renderSide();
+    lastRollSeq = seq;
+    if (state?.vote) voteDeadline = Date.now() + (state.vote.endsAt - (state.now ?? Date.now()));
+    if (first && state?.currentCard) lastCardSeq = state.currentCard.seq;
+    if (rolling) { renderCenter(now); syncCountdown(); } else reveal(now);
     syncTokens();
     loop.wake();
   }
 
   kit.onCleanup(() => { for (const el of particleEls) el.remove(); particles = []; particleEls = []; });
   api.on('state', applyState);
-  api.on('resize', () => stage.resize());
 
   return {
     unmount() { kit.unmount(); },
+    resize() { stage.resize(); },
     // Helper hook for headless mock captures & perf timing.
     emitState: applyState,
   };

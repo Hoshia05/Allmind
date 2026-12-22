@@ -23,12 +23,12 @@ export const TREE_CSS = `
   height: 100%;
   overflow: visible;
 }
-.tree-ornament {
+.tree-orn-body {
   transform-box: fill-box;
   transform-origin: center top;
   animation: tree-orn-pop 0.45s cubic-bezier(0.22, 1.25, 0.36, 1) both;
 }
-.tree-star {
+.tree-star-body {
   transform-box: fill-box;
   transform-origin: center;
 }
@@ -36,10 +36,12 @@ export const TREE_CSS = `
 .tree-stage[hidden] {
   display: none;
 }
-.tree-star.is-lit {
+.tree-star.is-lit .tree-star-body {
   animation: tree-star-pop 0.65s cubic-bezier(0.22, 1.3, 0.36, 1) both;
 }
 .tree-light {
+  transform-box: fill-box;
+  transform-origin: center;
   opacity: 0.72;
   transition: opacity 0.25s ease;
 }
@@ -49,7 +51,7 @@ export const TREE_CSS = `
 .tree-art.tree-twinkle .tree-light:nth-child(odd) {
   animation-delay: 0.14s;
 }
-.tree-art.tree-twinkle .tree-ornament {
+.tree-art.tree-twinkle .tree-orn-body {
   animation: tree-orn-shimmer 0.7s ease-in-out 3 alternate;
 }
 .tree-art.tree-twinkle .tree-glow {
@@ -274,7 +276,9 @@ function createTreeSvg() {
   // Star topper (hidden until star is lit)
   const starGroup = svgEl('g', { class: 'tree-star', transform: 'translate(210, 94)' });
   starGroup.setAttribute('hidden', '');
-  starGroup.append(
+  const starBody = svgEl('g', { class: 'tree-star-body' });
+  starGroup.append(starBody);
+  starBody.append(
     svgEl('circle', { cx: 0, cy: 0, r: 26, fill: 'rgba(255, 224, 102, 0.28)' }),
     svgEl('polygon', {
       points: '0,-20 5.6,-6.8 19.6,-6.2 8.6,2.8 12.2,16.5 0,8.6 -12.2,16.5 -8.6,2.8 -19.6,-6.2 -5.6,-6.8',
@@ -381,7 +385,9 @@ export function createTreeView(container, { timers = window } = {}) {
         if (node) node.remove();
         node = svgEl('g', { class: 'tree-ornament', 'data-id': id, transform: `translate(${pos.x}, ${pos.y})` });
         node.dataset.sig = sig;
-        node.append(renderOrnamentShape(o.icon, slotIdx));
+        const body = renderOrnamentShape(o.icon, slotIdx);
+        body.setAttribute('class', 'tree-orn-body');
+        node.append(body);
         ornamentNodes.set(id, node);
         ornamentsGroup.append(node);
       }
