@@ -348,13 +348,18 @@ export class YouTubeGuard extends EventEmitter {
       // Nothing on our key — is OBS sending to another key of this channel (YouTube's default "Stream now"
       // key, or an older key from before a new one was made)? Then the archive IS running, just not on ours.
       const other = await this._liveElsewhere().catch((e) => { console.log(`[youtube] active broadcasts: ${e.message}`); return null; });
-      if (other && this._ours(other.b) && (other.streamId === this.st.streamId || !fed)) {
-        // one of Allmind's own broadcasts is the live one (an extra one YouTube picked): follow it
-        console.log(`[youtube] following our live broadcast ${other.b.id} (was watching ${this.st.broadcastId})`);
+      if (other && (other.streamId === this.st.streamId || (this._ours(other.b) && !fed))) {
+        // Whatever is live on our key is the archive, whoever made it; one of our own broadcasts that went live
+        // on another key (nothing on ours) too. Following doesn't make it ours: never reused or deleted.
+        console.log(`[youtube] following live broadcast ${other.b.id}${this._ours(other.b) ? '' : ' (not made by Allmind)'} (was watching ${this.st.broadcastId})`);
         this.st.broadcastId = other.b.id;
         if (other.streamId) this.st.streamId = other.streamId;
         this._save();
-        cur = this._tooPublic(other.b) ? await this._makePrivate(other.b) : other.b;
+        cur = other.b;
+        if (this._tooPublic(other.b)) {
+          cur = await this._makePrivate(other.b);
+          this.emit('toast', { text: this._fixedToast(other.b.status.privacyStatus), bad: true });
+        }
         this._tidy(cur.id).catch(() => {});
       } else if (other && !fed) {
         if (this._tooPublic(other.b)) {
@@ -381,12 +386,13 @@ export class YouTubeGuard extends EventEmitter {
     this._set({ b: this._summary(cur), alert, error: null });
   }
 
-  // a broadcast that is live on the logged-in channel but isn't ours, and the key it runs on
+  // a broadcast that is live on the logged-in channel but isn't the one we watch, and the key it runs on
   async _liveElsewhere() {
     const r = await this.g.api('GET', '/youtube/v3/liveBroadcasts', { query: { part: 'id,snippet,status,contentDetails', broadcastStatus: 'active', broadcastType: 'all', maxResults: 5 } });
     const live = (r.items || []).filter((x) => x.id !== this.st.broadcastId && x.status?.lifeCycleStatus === 'live');
-    // ours on our key first (an extra one YouTube picked), then ours on another key, then anything
-    const b = live.find((x) => this._ours(x) && x.contentDetails?.boundStreamId === this.st.streamId) || live.find((x) => this._ours(x)) || live[0];
+    // anything on our key first (ours before others: an extra one YouTube picked), then ours on another key, then anything
+    const onKey = live.filter((x) => x.contentDetails?.boundStreamId === this.st.streamId);
+    const b = onKey.find((x) => this._ours(x)) || onKey[0] || live.find((x) => this._ours(x)) || live[0];
     if (!b) return null;
     const streamId = b.contentDetails?.boundStreamId || '';
     let keyName = '';
