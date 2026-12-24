@@ -155,7 +155,11 @@ export class YouTubeGuard extends EventEmitter {
         if (READY.has(life) && (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b))) b = await this._retitle(b, this.title());
       } else {
         // lost track of it (or it's used up): reuse one of our waiting broadcasts before making another
-        const spare = await this._upcomingOurs().then((l) => l.find((x) => x.contentDetails?.boundStreamId === this.st.streamId) || l.find((x) => !x.contentDetails?.boundStreamId)).catch(() => null);
+        // never a left-over 파트 나누기 part: it doesn't start by itself, so the next stream's archive wouldn't either
+        const spare = await this._upcomingOurs().then((all) => {
+          const l = all.filter((x) => x.contentDetails?.enableAutoStart !== false);
+          return l.find((x) => x.contentDetails?.boundStreamId === this.st.streamId) || l.find((x) => !x.contentDetails?.boundStreamId);
+        }).catch(() => null);
         if (spare) {
           b = spare;
           this.st.broadcastId = b.id;
@@ -282,7 +286,15 @@ export class YouTubeGuard extends EventEmitter {
     const cur = await this._get(this.st.broadcastId);
     if (!cur || cur.status?.lifeCycleStatus !== 'live') return null;
     const t = String(title || '').trim().slice(0, 100) || this.title();
-    const b = await this._create({ title: t, autoStart: false, track: false });
+    const earlier = this.nextPart;
+    let b;
+    try {
+      b = await this._create({ title: t, autoStart: false, track: false });
+    } catch (e) {
+      // no handle for the caller to discard(): drop what was made here (never an earlier split's part)
+      if (this.nextPart !== earlier) await this.discard({ to: this.nextPart });
+      throw e;
+    }
     console.log(`[youtube] next part prepared: ${b.id} ("${t}") — current ${cur.id}`);
     return { from: cur.id, to: b.id };
   }

@@ -198,3 +198,72 @@ test('a cleanup that reads its list while cut() is switching to the new part kee
   assert.equal(await find(g, standby), undefined);
   assert.equal(r.live, true);
 });
+
+// makes the next matching API call fail, once
+function failOnce(g, match, message) {
+  const api = g.api;
+  let failed = false;
+  g.api = async (method, p, opts) => {
+    if (!failed && match(method, p, opts)) { failed = true; throw new Error(message); }
+    return api(method, p, opts);
+  };
+}
+const isBind = (method, p) => method === 'POST' && p.endsWith('/liveBroadcasts/bind');
+// ids of the broadcasts created from here on
+function created(g) {
+  const api = g.api;
+  const ids = [];
+  g.api = async (method, p, opts) => {
+    const r = await api(method, p, opts);
+    if (method === 'POST' && p === '/youtube/v3/liveBroadcasts') ids.push(r.id);
+    return r;
+  };
+  return ids;
+}
+// the stream ends; resolves with the broadcast that waits for the next one, once the cleanup is done
+async function endStream(g, yt) {
+  const tidy = yt._tidy.bind(yt);
+  let done;
+  yt._tidy = (keepId) => (done = tidy(keepId));
+  yt.streaming = false;
+  await yt._afterStream();
+  await done;
+  return find(g, yt.st.broadcastId);
+}
+
+test('파트 나누기 that fails after making the next part removes that part', async () => {
+  const { g, yt, release } = await followWithHeldTidy();
+  const made = created(g);
+  failOnce(g, isBind, 'bind failed');
+  await assert.rejects(yt.prepareNext('2부'), /bind failed/);
+  const [part] = made;
+  assert.equal(yt.nextPart, null);
+  assert.equal(await find(g, part), undefined, 'the made part is still there');
+  assert.ok(!yt.st.made.includes(part));
+  await release();
+});
+
+test('a failed part that cannot be deleted is still not the next standby', async () => {
+  const { g, yt, release } = await followWithHeldTidy();
+  const made = created(g);
+  failOnce(g, isBind, 'bind failed');
+  failOnce(g, (method, p, opts) => method === 'DELETE' && opts.query.id === made[0], 'delete failed');
+  await assert.rejects(yt.prepareNext('2부'), /bind failed/);
+  const [part] = made;
+  await release();
+  const next = await endStream(g, yt);
+  assert.notEqual(next.id, part, 'the failed part became the standby');
+  assert.equal(next.contentDetails.enableAutoStart, true);
+});
+
+test('a part left over because cut() could not end the old one is not reused but deleted', async () => {
+  const { g, yt, standby } = await onAir(OURS);
+  await g.api('POST', '/_yt/set', { body: { id: standby, status: { lifeCycleStatus: 'live' } } });
+  const h = await yt.prepareNext('2부');
+  failOnce(g, (method, p, opts) => p.endsWith('/transition') && opts.query.broadcastStatus === 'complete', 'complete failed');
+  await assert.rejects(yt.cut(h), /complete failed/);
+  const next = await endStream(g, yt);
+  assert.equal(next.contentDetails.enableAutoStart, true, 'the leftover part became the standby');
+  assert.notEqual(next.id, h.to);
+  assert.equal(await find(g, h.to), undefined, 'the leftover part is still there');
+});
