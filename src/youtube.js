@@ -46,6 +46,7 @@ export class YouTubeGuard extends EventEmitter {
     this.liveSince = 0;
     this.timer = null;
     this.busy = null;
+    this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     google.on('login', () => {
       // logged in to a different channel: the saved key/broadcast belong to the old one
       const ch = google.auth?.channelId;
@@ -154,7 +155,11 @@ export class YouTubeGuard extends EventEmitter {
         if (READY.has(life) && (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b))) b = await this._retitle(b, this.title());
       } else {
         // lost track of it (or it's used up): reuse one of our waiting broadcasts before making another
-        const spare = await this._upcomingOurs().then((l) => l.find((x) => x.contentDetails?.boundStreamId === this.st.streamId) || l.find((x) => !x.contentDetails?.boundStreamId)).catch(() => null);
+        // never a left-over 파트 나누기 part: it doesn't start by itself, so the next stream's archive wouldn't either
+        const spare = await this._upcomingOurs().then((all) => {
+          const l = all.filter((x) => x.contentDetails?.enableAutoStart !== false);
+          return l.find((x) => x.contentDetails?.boundStreamId === this.st.streamId) || l.find((x) => !x.contentDetails?.boundStreamId);
+        }).catch(() => null);
         if (spare) {
           b = spare;
           this.st.broadcastId = b.id;
@@ -191,7 +196,8 @@ export class YouTubeGuard extends EventEmitter {
   // Ones on another key stay: OBS may still be sending to that key, and they'd be its only archive.
   async _tidy(keepId) {
     for (const b of await this._upcomingOurs()) {
-      if (b.id === keepId) continue;
+      // checked before every delete: 파트 나누기 may have made or switched to a part while we waited for YouTube
+      if (b.id === keepId || b.id === this.st.broadcastId || b.id === this.nextPart) continue;
       const on = b.contentDetails?.boundStreamId;
       if (on && on !== this.st.streamId) continue;
       await this.g.api('DELETE', '/youtube/v3/liveBroadcasts', { query: { id: b.id } });
@@ -212,6 +218,7 @@ export class YouTubeGuard extends EventEmitter {
     });
     if (track) this.st.broadcastId = b.id;
     this._remember(b.id);
+    if (!track) this.nextPart = b.id;
     await this._bind(b.id);
     return (await this._get(b.id)) || b;
   }
@@ -279,7 +286,15 @@ export class YouTubeGuard extends EventEmitter {
     const cur = await this._get(this.st.broadcastId);
     if (!cur || cur.status?.lifeCycleStatus !== 'live') return null;
     const t = String(title || '').trim().slice(0, 100) || this.title();
-    const b = await this._create({ title: t, autoStart: false, track: false });
+    const earlier = this.nextPart;
+    let b;
+    try {
+      b = await this._create({ title: t, autoStart: false, track: false });
+    } catch (e) {
+      // no handle for the caller to discard(): drop what was made here (never an earlier split's part)
+      if (this.nextPart !== earlier) await this.discard({ to: this.nextPart });
+      throw e;
+    }
     console.log(`[youtube] next part prepared: ${b.id} ("${t}") — current ${cur.id}`);
     return { from: cur.id, to: b.id };
   }
@@ -289,6 +304,7 @@ export class YouTubeGuard extends EventEmitter {
     await this.g.api('DELETE', '/youtube/v3/liveBroadcasts', { query: { id: h.to } }).catch((e) => console.log(`[youtube] discard ${h.to}: ${e.message}`));
     this.st.made = (this.st.made || []).filter((x) => x !== h.to);
     this._save();
+    if (this.nextPart === h.to) this.nextPart = null;
   }
   // Step 2 (right after OBS cut the file): the old part ends, the new one goes live. Resolves { live, waited }.
   async cut(h) {
@@ -324,6 +340,7 @@ export class YouTubeGuard extends EventEmitter {
       return { live, waited: Date.now() - t0 };
     } finally {
       this.splitting = false;
+      if (this.nextPart === h.to) this.nextPart = null;
     }
   }
 
@@ -348,13 +365,18 @@ export class YouTubeGuard extends EventEmitter {
       // Nothing on our key — is OBS sending to another key of this channel (YouTube's default "Stream now"
       // key, or an older key from before a new one was made)? Then the archive IS running, just not on ours.
       const other = await this._liveElsewhere().catch((e) => { console.log(`[youtube] active broadcasts: ${e.message}`); return null; });
-      if (other && this._ours(other.b) && (other.streamId === this.st.streamId || !fed)) {
-        // one of Allmind's own broadcasts is the live one (an extra one YouTube picked): follow it
-        console.log(`[youtube] following our live broadcast ${other.b.id} (was watching ${this.st.broadcastId})`);
+      if (other && (other.streamId === this.st.streamId || (this._ours(other.b) && !fed))) {
+        // Whatever is live on our key is the archive, whoever made it; one of our own broadcasts that went live
+        // on another key (nothing on ours) too. Following doesn't make it ours: never reused or deleted.
+        console.log(`[youtube] following live broadcast ${other.b.id}${this._ours(other.b) ? '' : ' (not made by Allmind)'} (was watching ${this.st.broadcastId})`);
         this.st.broadcastId = other.b.id;
         if (other.streamId) this.st.streamId = other.streamId;
         this._save();
-        cur = this._tooPublic(other.b) ? await this._makePrivate(other.b) : other.b;
+        cur = other.b;
+        if (this._tooPublic(other.b)) {
+          cur = await this._makePrivate(other.b);
+          this.emit('toast', { text: this._fixedToast(other.b.status.privacyStatus), bad: true });
+        }
         this._tidy(cur.id).catch(() => {});
       } else if (other && !fed) {
         if (this._tooPublic(other.b)) {
@@ -381,12 +403,13 @@ export class YouTubeGuard extends EventEmitter {
     this._set({ b: this._summary(cur), alert, error: null });
   }
 
-  // a broadcast that is live on the logged-in channel but isn't ours, and the key it runs on
+  // a broadcast that is live on the logged-in channel but isn't the one we watch, and the key it runs on
   async _liveElsewhere() {
     const r = await this.g.api('GET', '/youtube/v3/liveBroadcasts', { query: { part: 'id,snippet,status,contentDetails', broadcastStatus: 'active', broadcastType: 'all', maxResults: 5 } });
     const live = (r.items || []).filter((x) => x.id !== this.st.broadcastId && x.status?.lifeCycleStatus === 'live');
-    // ours on our key first (an extra one YouTube picked), then ours on another key, then anything
-    const b = live.find((x) => this._ours(x) && x.contentDetails?.boundStreamId === this.st.streamId) || live.find((x) => this._ours(x)) || live[0];
+    // anything on our key first (ours before others: an extra one YouTube picked), then ours on another key, then anything
+    const onKey = live.filter((x) => x.contentDetails?.boundStreamId === this.st.streamId);
+    const b = onKey.find((x) => this._ours(x)) || onKey[0] || live.find((x) => this._ours(x)) || live[0];
     if (!b) return null;
     const streamId = b.contentDetails?.boundStreamId || '';
     let keyName = '';
