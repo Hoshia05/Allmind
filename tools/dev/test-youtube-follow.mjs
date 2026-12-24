@@ -144,3 +144,57 @@ test('nothing live anywhere still alerts', async () => {
   assert.equal(idle.yt.alert.level, 'bad');
   assert.match(idle.yt.alert.text, /영상이 들어가지 않고/);
 });
+
+// follows a foreign live broadcast with _tidy()'s list of upcoming broadcasts held back until release().
+// release() resolves once the cleanup has read the list (only then, so it sees what exists by now) and finished.
+async function followWithHeldTidy() {
+  const air = await onAir(OURS);
+  const { g, yt, key } = air;
+  const id = await foreign(g, key);
+  const api = g.api.bind(g);
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  g.api = async (method, p, opts) => {
+    if (method === 'GET' && opts?.query?.broadcastStatus === 'upcoming') await gate;
+    return api(method, p, opts);
+  };
+  const tidy = yt._tidy.bind(yt);
+  let done;
+  yt._tidy = (keepId) => (done = tidy(keepId));
+  await yt.check();
+  assert.equal(yt.st.broadcastId, id);
+  assert.ok(done, 'the cleanup is waiting for its list');
+  return { ...air, id, release: () => { open(); return done; } };
+}
+
+test('a cleanup that reads its list after 파트 나누기 prepared the next part keeps that part', async () => {
+  const { g, yt, standby, release } = await followWithHeldTidy();
+  const h = await yt.prepareNext('2부');
+  await release();
+  assert.ok(await find(g, h.to), 'the prepared next part was deleted');
+  assert.equal(await find(g, standby), undefined, 'the unused old standby is still deleted');
+  assert.equal((await yt.cut(h)).live, true);
+  assert.equal(yt.st.broadcastId, h.to);
+  assert.equal((await find(g, h.to)).status.lifeCycleStatus, 'live');
+});
+
+test('a cleanup that reads its list while cut() is switching to the new part keeps it', async () => {
+  const { g, yt, standby, release } = await followWithHeldTidy();
+  const h = await yt.prepareNext('2부');
+  const api = g.api;
+  let released = false;
+  g.api = async (method, p, opts) => {
+    // cut() has switched to the new part, which is not live yet (still in the upcoming list)
+    if (!released && p.endsWith('/transition') && opts.query.broadcastStatus === 'live') {
+      released = true;
+      assert.equal(yt.st.broadcastId, h.to);
+      await release();
+    }
+    return api(method, p, opts);
+  };
+  const r = await yt.cut(h);
+  assert.ok(released);
+  assert.ok(await find(g, h.to), 'the new part was deleted');
+  assert.equal(await find(g, standby), undefined);
+  assert.equal(r.live, true);
+});

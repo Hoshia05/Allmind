@@ -46,6 +46,7 @@ export class YouTubeGuard extends EventEmitter {
     this.liveSince = 0;
     this.timer = null;
     this.busy = null;
+    this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     google.on('login', () => {
       // logged in to a different channel: the saved key/broadcast belong to the old one
       const ch = google.auth?.channelId;
@@ -191,7 +192,8 @@ export class YouTubeGuard extends EventEmitter {
   // Ones on another key stay: OBS may still be sending to that key, and they'd be its only archive.
   async _tidy(keepId) {
     for (const b of await this._upcomingOurs()) {
-      if (b.id === keepId) continue;
+      // checked before every delete: 파트 나누기 may have made or switched to a part while we waited for YouTube
+      if (b.id === keepId || b.id === this.st.broadcastId || b.id === this.nextPart) continue;
       const on = b.contentDetails?.boundStreamId;
       if (on && on !== this.st.streamId) continue;
       await this.g.api('DELETE', '/youtube/v3/liveBroadcasts', { query: { id: b.id } });
@@ -212,6 +214,7 @@ export class YouTubeGuard extends EventEmitter {
     });
     if (track) this.st.broadcastId = b.id;
     this._remember(b.id);
+    if (!track) this.nextPart = b.id;
     await this._bind(b.id);
     return (await this._get(b.id)) || b;
   }
@@ -289,6 +292,7 @@ export class YouTubeGuard extends EventEmitter {
     await this.g.api('DELETE', '/youtube/v3/liveBroadcasts', { query: { id: h.to } }).catch((e) => console.log(`[youtube] discard ${h.to}: ${e.message}`));
     this.st.made = (this.st.made || []).filter((x) => x !== h.to);
     this._save();
+    if (this.nextPart === h.to) this.nextPart = null;
   }
   // Step 2 (right after OBS cut the file): the old part ends, the new one goes live. Resolves { live, waited }.
   async cut(h) {
@@ -324,6 +328,7 @@ export class YouTubeGuard extends EventEmitter {
       return { live, waited: Date.now() - t0 };
     } finally {
       this.splitting = false;
+      if (this.nextPart === h.to) this.nextPart = null;
     }
   }
 
