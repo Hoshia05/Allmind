@@ -35,12 +35,13 @@ export class SafetyScene extends EventEmitter {
     Object.assign(this, { obs, settings, save, isLive, remoteDashboards, now, log });
     this.gen = 0; // bumps whenever something happens that makes an action already under way wrong
     this.busy = false;
-    this.lastMeter = 0;
+    this.lastMeter = null;
     this.reset();
 
     obs.on('InputVolumeMeters', (d) => this._meters(d));
     obs.on('CurrentProgramSceneChanged', ({ sceneName }) => {
-      if (this.engaged && sceneName === this.engaged.to) return; // our own switch
+      if (this.engaged && sceneName === this.engaged.to) return; // our own fallback switch
+      if (this.returning && sceneName === this.returning.to) return; // our own return switch
       this._picked();
     });
     obs.on('SceneTransitionStarted', () => this._touch());
@@ -63,10 +64,12 @@ export class SafetyScene extends EventEmitter {
   reset() {
     this.gen++;
     this.engaged = null; // { from, to } while Allmind's switch stands
+    this.returning = null; // { from, to } while switching back from fallback
     this.held = false; // somebody picked a scene over ours: no second cut until the voice has been back
     this.quietSince = null;
     this.loudSince = null;
     this.lastLoud = 0;
+    this.lastMeter = null;
   }
 
   // a scene was chosen in Allmind (OBS sends nothing when it is the one already showing)
@@ -76,10 +79,20 @@ export class SafetyScene extends EventEmitter {
 
   _picked() {
     this._touch();
+    if (this.returning) {
+      this.returning = null;
+      this.held = true;
+      this.log('[safety] the scene was changed by hand — staying there, not switching back');
+      return;
+    }
     if (!this.engaged) return;
     this.engaged = null;
     this.held = true;
     this.log('[safety] the scene was changed by hand — staying there, not switching back');
+  }
+
+  _metersFresh(t = this.now()) {
+    return this.lastMeter !== null && t - this.lastMeter <= GAP_MS;
   }
 
   _touch() {
@@ -99,7 +112,7 @@ export class SafetyScene extends EventEmitter {
       return;
     }
     const t = this.now();
-    if (t - this.lastMeter > GAP_MS) this.quietSince = this.loudSince = null;
+    if (!this._metersFresh(t)) this.quietSince = this.loudSince = null;
     this.lastMeter = t;
 
     const inp = inputs?.find((i) => i.inputName === s.input);
@@ -134,14 +147,26 @@ export class SafetyScene extends EventEmitter {
     const { gen, quietSince } = this;
     const waited = Math.round((this.now() - quietSince) / 1000);
     const giveUp = (why) => { this.quietSince = null; this.log(`[safety] not switching: ${why}`); }; // wait a whole period again
+    if (!this._metersFresh()) {
+      this.loudSince = null;
+      return giveUp('meter stream stalled');
+    }
     let from, scenes;
     try {
       await this.obs.call('GetInputMute', { inputName: input });
-      from = (await this.obs.call('GetCurrentProgramScene')).currentProgramSceneName;
       scenes = (await this.obs.call('GetSceneList')).scenes.map((x) => x.sceneName);
-    } catch (e) { return giveUp(e.message); }
-    // everything must still hold: the voice, a dashboard, a scene pick or the stream may have changed meanwhile
-    if (gen !== this.gen || quietSince !== this.quietSince || !this.isLive() || this.remoteDashboards() > 0) return;
+      from = (await this.obs.call('GetCurrentProgramScene')).currentProgramSceneName;
+    } catch (e) {
+      return gen === this.gen ? giveUp(e.message) : undefined;
+    }
+    // final synchronous guard (no await before SetCurrentProgramScene):
+    // fresh meters, voice, dashboard, scene pick, settings or stream may have changed meanwhile
+    if (gen !== this.gen || quietSince !== this.quietSince) return;
+    if (this.engaged || this.held || !this.settings().enabled || !this.isLive() || this.remoteDashboards() > 0) return;
+    if (!this._metersFresh()) {
+      this.loudSince = null;
+      return giveUp('meter stream stalled');
+    }
     if (!scenes.includes(scene)) return giveUp(`there is no scene "${scene}"`);
     if (from === scene) return giveUp(`"${scene}" is already showing`);
     const mine = (this.engaged = { from, to: scene });
@@ -149,29 +174,57 @@ export class SafetyScene extends EventEmitter {
     try {
       await this.obs.call('SetCurrentProgramScene', { sceneName: scene });
     } catch (e) {
-      if (this.engaged === mine) this.engaged = null;
-      return giveUp(e.message);
+      if (this.engaged === mine) {
+        this.engaged = null;
+        return giveUp(e.message);
+      }
+      return;
     }
+    if (this.engaged !== mine) return; // superseded while in flight
     this.log(`[safety] no voice on "${input}" for ${waited} s and no dashboard on another device — "${from}" → "${scene}"`);
     this.emit('switched', { kind: 'fallback', from, to: scene, waited });
   }
 
   async _back() {
     const { gen, engaged } = this;
-    const current = (await this.obs.call('GetCurrentProgramScene')).currentProgramSceneName;
-    const scenes = (await this.obs.call('GetSceneList')).scenes.map((x) => x.sceneName);
-    if (gen !== this.gen || engaged !== this.engaged) return;
+    if (!this._metersFresh()) {
+      this.loudSince = null;
+      return;
+    }
+    let scenes, current;
+    try {
+      scenes = (await this.obs.call('GetSceneList')).scenes.map((x) => x.sceneName);
+      current = (await this.obs.call('GetCurrentProgramScene')).currentProgramSceneName;
+    } catch (e) {
+      if (gen === this.gen && engaged === this.engaged) this.loudSince = null;
+      throw e;
+    }
+    // final synchronous guard (no await before SetCurrentProgramScene):
+    // fresh meters, active voice, same engagement, no pick/reset meanwhile
+    if (gen !== this.gen || engaged !== this.engaged || this.held || !this.settings().enabled) return;
+    if (!this._metersFresh()) {
+      this.loudSince = null;
+      return;
+    }
+    if (this.loudSince === null) return;
     // a pick still in transition has not been announced yet, but OBS already names it as current
     if (current !== engaged.to) return this._picked();
     this.engaged = null;
     if (!scenes.includes(engaged.from)) return this.log(`[safety] the voice is back, but there is no scene "${engaged.from}" any more`);
+    const ret = (this.returning = { from: engaged.to, to: engaged.from });
     try {
       await this.obs.call('SetCurrentProgramScene', { sceneName: engaged.from });
     } catch (e) {
-      if (!this.engaged && !this.held) this.engaged = engaged;
-      this.loudSince = null; // try again after another 3 s of voice
-      throw e;
+      if (this.returning === ret) {
+        this.returning = null;
+        if (!this.engaged && !this.held) this.engaged = engaged;
+        this.loudSince = null; // try again after another 3 s of voice
+        throw e;
+      }
+      return;
     }
+    if (this.returning !== ret) return; // superseded while in flight
+    this.returning = null;
     this.log(`[safety] the voice is back — "${engaged.to}" → "${engaged.from}"`);
     this.emit('switched', { kind: 'back', from: engaged.to, to: engaged.from });
   }

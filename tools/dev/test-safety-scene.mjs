@@ -258,6 +258,113 @@ test('voice or a dashboard arriving while OBS is being asked cancels the cut', a
   }
 });
 
+test('regression (in-flight race): delayed OBS queries before SetCurrentProgramScene cancel cut and return', async () => {
+  // cut: voice/pick/disable while GetCurrentProgramScene is held
+  for (const what of ['voice', 'pick', 'disabled']) {
+    const r = rig();
+    r.obs.hold = 'GetCurrentProgramScene';
+    await r.feed(15500);
+    if (what === 'voice') await r.feed(100, 'loud');
+    if (what === 'pick') r.obs.pick('Game');
+    if (what === 'disabled') { r.settings.enabled = false; r.safety.reset(); }
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.obs.cuts, 0, `cut cancelled on ${what}`);
+  }
+
+  // back: unannounced scene change while GetSceneList is held must not be overwritten
+  {
+    const r = rig();
+    await engaged(r);
+    r.obs.hold = 'GetSceneList';
+    await r.feed(3200, 'loud');
+    r.obs.scene = 'Game'; // in transition, no event yet
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.obs.scene, 'Game', 'unannounced pick wins over return');
+    assert.equal(r.obs.cuts, 1, 'no return SetCurrentProgramScene');
+  }
+
+  // back: manual pick or voice drop while GetCurrentProgramScene is held cancels return
+  for (const what of ['pick', 'voice-drop']) {
+    const r = rig();
+    await engaged(r);
+    r.obs.hold = 'GetCurrentProgramScene';
+    await r.feed(3200, 'loud');
+    if (what === 'pick') r.obs.pick('Game');
+    if (what === 'voice-drop') await r.feed(1200, 'quiet');
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.obs.cuts, 1, `return cancelled on ${what}`);
+  }
+});
+
+test('regression (in-flight race): stale SetCurrentProgramScene completion cannot emit or resurrect engaged', async () => {
+  // cut superseded by manual pick while SetCurrentProgramScene is in flight
+  {
+    const r = rig();
+    r.obs.hold = 'SetCurrentProgramScene';
+    await r.feed(15500);
+    assert.equal(r.obs.cuts, 1);
+    r.obs.pick('Game');
+    r.obs.release();
+    await tick(); await tick();
+    assert.deepEqual(r.switched, [], 'stale cut must not emit switched');
+    assert.equal(r.safety.engaged, null);
+    assert.equal(r.safety.held, true);
+  }
+
+  // back superseded by disconnect while SetCurrentProgramScene is in flight (reject path must not resurrect engaged)
+  {
+    const r = rig();
+    await engaged(r);
+    r.switched.length = 0;
+    r.obs.hold = 'SetCurrentProgramScene';
+    r.obs.fail.add('SetCurrentProgramScene');
+    await r.feed(3200, 'loud');
+    assert.equal(r.obs.cuts, 2);
+    r.obs.emit('disconnected');
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.safety.engaged, null, 'disconnected return must not resurrect engaged');
+    assert.equal(r.safety.returning, null);
+    assert.deepEqual(r.switched, [], 'failed/stale return must not emit switched');
+  }
+});
+
+test('regression (stalled meters): OBS query stalling past meter gap does not cut or return without fresh meters', async () => {
+  // cut: meters stop during GetSceneList
+  {
+    const r = rig();
+    r.obs.hold = 'GetSceneList';
+    await r.feed(15500);
+    r.t += 3000; // > GAP_MS (2000) with no InputVolumeMeters arriving
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.obs.cuts, 0, 'stalled meters must not trigger fallback cut');
+    assert.equal(r.obs.scene, 'Main');
+    // quiet timer was reset: must observe a full waiting period of fresh silent meters before cutting
+    await r.feed(14000);
+    assert.equal(r.obs.cuts, 0, 'must wait full period after stall reset');
+    await r.feed(1500);
+    assert.equal(r.obs.scene, 'BRB');
+    assert.equal(r.obs.cuts, 1);
+  }
+
+  // back: meters stop during GetCurrentProgramScene
+  {
+    const r = rig();
+    await engaged(r);
+    r.obs.hold = 'GetCurrentProgramScene';
+    await r.feed(3200, 'loud');
+    r.t += 3000; // > GAP_MS (2000) with no InputVolumeMeters arriving
+    r.obs.release();
+    await tick(); await tick();
+    assert.equal(r.obs.cuts, 1, 'stalled meters must not trigger return');
+    assert.equal(r.obs.scene, 'BRB');
+  }
+});
+
 test('missing fallback, missing input, or already showing: nothing, and not asked again for a waiting time', async () => {
   for (const setup of [(r) => { r.settings.scene = 'Gone'; }, (r) => { r.obs.inputs = []; }, (r) => { r.obs.scene = 'BRB'; }]) {
     const r = rig();
