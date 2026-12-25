@@ -13,7 +13,14 @@ export function createSseHub({
   const getMeta = (res) => {
     let m = metaMap.get(res);
     if (!m) {
-      m = { busy: false, busySince: 0, queuedBytes: 0, queuedCount: 0, pendingState: null };
+      m = {
+        busy: false,
+        busySince: 0,
+        queuedBytes: 0,
+        queuedCount: 0,
+        pendingState: null,
+        pendingStateBytes: 0,
+      };
       metaMap.set(res, m);
     }
     return m;
@@ -22,7 +29,16 @@ export function createSseHub({
     clients.delete(res);
     try { res.destroy(); } catch {}
   };
-  const writeSse = (res, payload, meta) => {
+  const bufferedBytes = (res) => (typeof res.writableLength === 'number' ? res.writableLength : 0);
+  const formatPayload = (event, data, raw = false) =>
+    `event: ${event}\ndata: ${raw ? data : JSON.stringify(data)}\n\n`;
+
+  const writeSse = (res, payload, payloadBytes, meta) => {
+    // Check aggregate cap before every write (including the initial write before busy is set).
+    if (bufferedBytes(res) + meta.pendingStateBytes + payloadBytes > maxBufferedBytes) {
+      dropClient(res);
+      return false;
+    }
     const ok = res.write(payload);
     if (!ok && !meta.busy) {
       meta.busy = true;
@@ -36,36 +52,61 @@ export function createSseHub({
         meta.queuedCount = 0;
         if (meta.pendingState) {
           const st = meta.pendingState;
+          const stBytes = meta.pendingStateBytes;
           meta.pendingState = null;
-          if (clients.has(res)) writeSse(res, st, meta);
+          meta.pendingStateBytes = 0;
+          if (clients.has(res)) writeSse(res, st, stBytes, meta);
         }
       });
     }
+    return true;
   };
-  const sendAll = (event, data) => {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+  const deliver = (res, event, payload, payloadBytes, t = now()) => {
+    const meta = getMeta(res);
+    if (meta.busy) {
+      const buffered = bufferedBytes(res);
+      const isState = event === 'state';
+      const isDroppable = droppable.has(event);
+      const nextPendingStateBytes = isState ? payloadBytes : meta.pendingStateBytes;
+      const incomingExtra = isState ? 0 : payloadBytes;
+      const totalBuffered = buffered + nextPendingStateBytes + incomingExtra;
+      const totalQueued = meta.queuedBytes + nextPendingStateBytes + (isState || isDroppable ? 0 : payloadBytes);
+      if (
+        t - meta.busySince > maxBusyMs
+        || totalBuffered > maxBufferedBytes
+        || totalQueued > maxBufferedBytes
+        || (!isState && !isDroppable && meta.queuedCount >= maxPendingEvents)
+      ) {
+        dropClient(res);
+        return false;
+      }
+      if (isDroppable) return true;
+      if (isState) {
+        meta.pendingState = payload;
+        meta.pendingStateBytes = payloadBytes;
+        return true;
+      }
+      meta.queuedBytes += payloadBytes;
+      meta.queuedCount += 1;
+    }
+    return writeSse(res, payload, payloadBytes, meta);
+  };
+
+  const sendTo = (res, event, data, { raw = false } = {}) => {
+    const payload = formatPayload(event, data, raw);
+    const payloadBytes = Buffer.byteLength(payload);
+    return deliver(res, event, payload, payloadBytes);
+  };
+
+  const sendAll = (event, data, { raw = false } = {}) => {
+    const payload = formatPayload(event, data, raw);
     const payloadBytes = Buffer.byteLength(payload);
     const t = now();
     for (const res of [...clients]) {
-      const meta = getMeta(res);
-      if (meta.busy) {
-        const buffered = typeof res.writableLength === 'number' ? res.writableLength : 0;
-        if (
-          t - meta.busySince > maxBusyMs
-          || buffered + payloadBytes > maxBufferedBytes
-          || meta.queuedBytes + payloadBytes > maxBufferedBytes
-          || meta.queuedCount >= maxPendingEvents
-        ) {
-          dropClient(res);
-          continue;
-        }
-        if (droppable.has(event)) continue;
-        if (event === 'state') { meta.pendingState = payload; continue; }
-        meta.queuedBytes += payloadBytes;
-        meta.queuedCount += 1;
-      }
-      writeSse(res, payload, meta);
+      deliver(res, event, payload, payloadBytes, t);
     }
   };
-  return { sendAll, dropClient, getMeta };
+
+  return { sendAll, sendTo, dropClient, getMeta };
 }

@@ -387,7 +387,7 @@ async function main() {
     const j = JSON.stringify(tracks);
     if (j !== tracksJson) {
       tracksJson = j;
-      for (const res of clients) res.write(`event: tracks\ndata: ${j}\n\n`);
+      sendAll('tracks', j, { raw: true });
     }
     return rest;
   };
@@ -435,7 +435,7 @@ async function main() {
     ] : [];
     return [...own, ...(config.links || []).filter((l) => !PLACEHOLDER.has(l.url))];
   }
-  const { sendAll } = createSseHub({ clients });
+  const { sendAll, sendTo } = createSseHub({ clients });
   let stateTimer = null;
   const stateChanged = () => {
     if (stateTimer) return;
@@ -1634,15 +1634,21 @@ async function main() {
 
     if (key === 'GET /api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-      res.write(`event: state\ndata: ${JSON.stringify(snapshot())}\n\n`);
-      res.write(`event: tracks\ndata: ${tracksJson}\n\n`); // (snapshot() just brought it up to date)
-      if (studio.health) res.write(`event: health\ndata: ${JSON.stringify(studio.health)}\n\n`);
-      res.write(`event: chat-history\ndata: ${JSON.stringify(chzzk.chat)}\n\n`);
-      res.write(`event: donations-history\ndata: ${JSON.stringify(chzzk.donationList())}\n\n`);
-      if (todo) res.write(`event: todo\ndata: ${JSON.stringify(todo.view())}\n\n`);
+      const initial = [
+        ['state', snapshot()],
+        ['tracks', tracksJson, true], // (snapshot() just brought it up to date)
+        ...(studio.health ? [['health', studio.health]] : []),
+        ['chat-history', chzzk.chat],
+        ['donations-history', chzzk.donationList()],
+        ...(todo ? [['todo', todo.view()]] : []),
+      ];
       clients.add(res);
       req.on('close', () => clients.delete(res));
       res.on('error', () => clients.delete(res));
+      for (const [ev, data, raw] of initial) {
+        if (!clients.has(res)) break;
+        if (!sendTo(res, ev, data, { raw })) break;
+      }
       return;
     }
 

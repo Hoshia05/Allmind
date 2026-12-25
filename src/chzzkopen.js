@@ -90,23 +90,44 @@ export class ChzzkOpen extends EventEmitter {
       if (isRefresh) this._setRefreshAmbiguous(true);
       throw e;
     }
-    const j = await res.json().catch(() => ({}));
-    const c = j.content || j;
-    if (!res.ok || !c.accessToken) {
-      if (isRefresh && (res.status >= 500 || (res.ok && !c.accessToken))) this._setRefreshAmbiguous(true);
+    let parsed = null;
+    let validJson = false;
+    try {
+      const raw = await res.text();
+      if (raw) {
+        const v = JSON.parse(raw);
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          parsed = v;
+          validJson = true;
+        }
+      }
+    } catch {}
+    const j = validJson ? parsed : {};
+    const c = (j.content && typeof j.content === 'object' && !Array.isArray(j.content)) ? j.content : j;
+    const accessToken = typeof c.accessToken === 'string' && c.accessToken.trim() ? c.accessToken : null;
+    const refreshToken = typeof c.refreshToken === 'string' && c.refreshToken.trim() ? c.refreshToken : null;
+    if (!res.ok) {
+      if (isRefresh && (res.status >= 500 || !validJson)) this._setRefreshAmbiguous(true);
       throw Object.assign(new Error(j.message || `HTTP ${res.status}`), { status: res.status });
+    }
+    if (!accessToken || (isRefresh && !refreshToken)) {
+      if (isRefresh) this._setRefreshAmbiguous(true);
+      const msg = !accessToken
+        ? (j.message || `HTTP ${res.status}`)
+        : '토큰 갱신 응답에 새 refresh token이 없어요';
+      throw Object.assign(new Error(msg), { status: res.status });
     }
     if (isRefresh) this._refreshReplyLost = false;
     const nextAuth = {
       ...(this.auth || {}),
-      accessToken: c.accessToken,
-      refreshToken: c.refreshToken || this.auth?.refreshToken,
+      accessToken,
+      refreshToken: refreshToken || this.auth?.refreshToken,
       expiresAt: Date.now() + (Number(c.expiresIn) || 86400) * 1000,
       refreshUntil: Date.now() + 30 * 86400000,
     };
     delete nextAuth.refreshAmbiguous;
     this.auth = nextAuth;
-    saveState('chzzk-auth', this.auth);
+    saveStateNow('chzzk-auth', this.auth);
   }
 
   async callback({ code, state }) {

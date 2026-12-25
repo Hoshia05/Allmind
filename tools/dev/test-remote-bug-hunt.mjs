@@ -469,6 +469,26 @@ test('R-F3 #1 (client): doSplit reuses pending reqId across timeout retries and 
 });
 
 // -------- R-F3 #2: BGM & remote pause explicit state + in-flight guard --------
+function makeFakePauseDom(initialLabel) {
+  let label = initialLabel;
+  let clicks = 0;
+  const button = {
+    disabled: false,
+    get innerText() { return label; },
+    getAttribute: () => null,
+    click() {
+      clicks++;
+      label = /재시작|재개|시작|켜기/.test(label) ? '알림 정지' : '알림 재시작';
+    },
+  };
+  return {
+    get label() { return label; },
+    set label(v) { label = v; },
+    get clicks() { return clicks; },
+    document: { querySelectorAll: () => [button] },
+  };
+}
+
 test('R-F3 #2 (server): ChzzkRemote.setPaused is idempotent and guards concurrent presses', async () => {
   const origLoop = ChzzkRemote.prototype._loop;
   ChzzkRemote.prototype._loop = async () => {};
@@ -478,20 +498,20 @@ test('R-F3 #2 (server): ChzzkRemote.setPaused is idempotent and guards concurren
   } finally {
     ChzzkRemote.prototype._loop = origLoop;
   }
-  let clicks = 0;
+  const dom = makeFakePauseDom('알림 정지');
   let release;
   remote.state = { buttons: ['알림 정지'] };
-  remote._eval = async () => {
-    clicks++;
-    if (release) await release;
-    remote.state = { buttons: ['알림 재시작'] };
-    return '알림 정지';
+  remote._eval = async (expr) => {
+    const out = vm.runInNewContext(expr, { document: dom.document });
+    if (release && out && out.pressed) await release;
+    return out;
   };
 
   // Already unpaused -> setPaused(false) is a no-op
   const noop1 = await remote.setPaused(false);
   assert.equal(noop1.already, true);
-  assert.equal(clicks, 0);
+  assert.equal(noop1.paused, false);
+  assert.equal(dom.clicks, 0);
 
   // Concurrent calls -> second rejects while first is in flight
   let done;
@@ -501,13 +521,53 @@ test('R-F3 #2 (server): ChzzkRemote.setPaused is idempotent and guards concurren
   done();
   const r1 = await p1;
   assert.equal(r1.paused, true);
-  assert.equal(clicks, 1);
+  assert.equal(r1.pressed, '알림 정지');
+  assert.equal(dom.clicks, 1);
 
   // Now paused ("알림 재시작") -> setPaused(true) is a no-op
   release = null;
   const noop2 = await remote.setPaused(true);
   assert.equal(noop2.already, true);
-  assert.equal(clicks, 1);
+  assert.equal(noop2.paused, true);
+  assert.equal(dom.clicks, 1);
+});
+
+test('R-F3-r2 #1: ChzzkRemote.setPaused inspects live DOM atomically on retry before poll updates', async () => {
+  const origLoop = ChzzkRemote.prototype._loop;
+  ChzzkRemote.prototype._loop = async () => {};
+  let remote;
+  try {
+    remote = new ChzzkRemote({ interact: { debugPort: 9 }, chzzk: {} });
+  } finally {
+    ChzzkRemote.prototype._loop = origLoop;
+  }
+  const dom = makeFakePauseDom('알림 정지');
+  remote.state = { buttons: ['알림 정지'] };
+  remote._eval = async (expr) => vm.runInNewContext(expr, { document: dom.document });
+
+  // First click succeeds on the live DOM ('알림 정지' -> '알림 재시작'),
+  // but polling has NOT updated remote.state yet (still stale '알림 정지').
+  const first = await remote.setPaused(true);
+  assert.equal(first.paused, true);
+  assert.equal(dom.clicks, 1);
+  assert.equal(dom.label, '알림 재시작');
+  assert.deepEqual(remote.state.buttons, ['알림 정지'], 'simulate stale polled label');
+
+  // Retry before poll runs: must inspect live DOM, NOT click back to unpaused!
+  const retry = await remote.setPaused(true);
+  assert.equal(retry.already, true);
+  assert.equal(retry.pressed, null);
+  assert.equal(retry.paused, true);
+  assert.equal(dom.clicks, 1, 'retry must not click the opposite action on stale polled state');
+  assert.equal(dom.label, '알림 재시작');
+  assert.deepEqual(remote.state.buttons, ['알림 재시작'], 'stale cached label should sync to live DOM');
+
+  // Reverse stale case: cached says paused ('알림 재시작'), live DOM already unpaused ('알림 정지')
+  dom.label = '알림 정지';
+  const r2 = await remote.setPaused(true);
+  assert.equal(r2.pressed, '알림 정지');
+  assert.equal(r2.paused, true);
+  assert.equal(dom.clicks, 2);
 });
 
 test('R-F3 #2 (client): toggleBgm and toggleRemotePause send explicit state and ignore double press while in flight', async () => {
@@ -621,6 +681,83 @@ test('R-F3 #4: ChzzkOpen marks refresh 5xx as ambiguous and persists flag across
   }
 });
 
+test('R-F3-r2 #2a: ChzzkOpen rejects 200 refresh without replacement refreshToken and persists ambiguity', async () => {
+  let hits = 0;
+  const srv = http.createServer((_req, res) => {
+    hits++;
+    if (hits === 1) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ content: { accessToken: 'new-access', expiresIn: 3600 } }));
+      return;
+    }
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ message: 'INVALID_REFRESH_TOKEN' }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    fs.writeFileSync(path.join(DATA, 'chzzk-auth.json'), JSON.stringify({
+      accessToken: 'old-access',
+      refreshToken: 'old-refresh',
+      expiresAt: Date.now() - 1000,
+      refreshUntil: Date.now() + 86400000,
+    }));
+    const open1 = new ChzzkOpen({ chzzkOpen: { clientId: 'cid', clientSecret: 'csec', apiBase: `http://127.0.0.1:${port}` } });
+    await assert.rejects(() => open1.accessToken(true));
+
+    const persisted = JSON.parse(fs.readFileSync(path.join(DATA, 'chzzk-auth.json'), 'utf8'));
+    assert.equal(persisted.refreshAmbiguous, true, '200 refresh missing refreshToken must persist refreshAmbiguous');
+    assert.equal(persisted.accessToken, 'old-access', 'incomplete 200 refresh must not overwrite tokens');
+    assert.equal(persisted.refreshToken, 'old-refresh');
+
+    const open2 = new ChzzkOpen({ chzzkOpen: { clientId: 'cid', clientSecret: 'csec', apiBase: `http://127.0.0.1:${port}` } });
+    await assert.rejects(() => open2.accessToken(true));
+    assert.ok(open2.loggedIn(), '401 after restart following incomplete 200 refresh must not wipe login');
+  } finally {
+    srv.closeAllConnections?.();
+    srv.close();
+  }
+});
+
+test('R-F3-r2 #2b: ChzzkOpen treats malformed 400/401 refresh JSON bodies as ambiguous across restart', async () => {
+  for (const status of [400, 401]) {
+    let hits = 0;
+    const srv = http.createServer((_req, res) => {
+      hits++;
+      if (hits === 1) {
+        res.writeHead(status, { 'content-type': 'text/html' });
+        res.end('<html>proxy error</html>');
+        return;
+      }
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'INVALID_REFRESH_TOKEN' }));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      fs.writeFileSync(path.join(DATA, 'chzzk-auth.json'), JSON.stringify({
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+        expiresAt: Date.now() - 1000,
+        refreshUntil: Date.now() + 86400000,
+      }));
+      const open1 = new ChzzkOpen({ chzzkOpen: { clientId: 'cid', clientSecret: 'csec', apiBase: `http://127.0.0.1:${port}` } });
+      await assert.rejects(() => open1.accessToken(true));
+      assert.ok(open1.loggedIn(), `malformed ${status} body must not delete login`);
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(DATA, 'chzzk-auth.json'), 'utf8'));
+      assert.equal(persisted.refreshAmbiguous, true, `malformed ${status} body must persist refreshAmbiguous`);
+
+      const open2 = new ChzzkOpen({ chzzkOpen: { clientId: 'cid', clientSecret: 'csec', apiBase: `http://127.0.0.1:${port}` } });
+      await assert.rejects(() => open2.accessToken(true));
+      assert.ok(open2.loggedIn(), `401 after restart following malformed ${status} must not wipe login`);
+    } finally {
+      srv.closeAllConnections?.();
+      srv.close();
+    }
+  }
+});
+
 // -------- R-F3 #5: SSE backpressure enforces byte and count caps --------
 test('R-F3 #5: createSseHub drops backpressured client when byte or pending event cap is exceeded', () => {
   const makeFakeRes = () => {
@@ -683,6 +820,70 @@ test('R-F3 #5: createSseHub drops backpressured client when byte or pending even
   slow3.emit('drain');
   assert.equal(slow3.chunks.length, 2);
   assert.match(slow3.chunks[1], /"v":2/, 'drain should flush only the latest coalesced state');
+});
+
+test('R-F3-r2 #3: createSseHub checks oversized first write, pending state + buffer accounting, and tracks raw broadcasts', () => {
+  const makeFakeRes = () => {
+    const r = new EventEmitter();
+    r.chunks = [];
+    r.destroyed = false;
+    r.writableLength = 0;
+    r.backpressured = false;
+    r.write = (chunk) => {
+      r.chunks.push(chunk);
+      if (r.backpressured) {
+        r.writableLength += Buffer.byteLength(chunk);
+        return false;
+      }
+      return true;
+    };
+    r.destroy = () => { r.destroyed = true; };
+    return r;
+  };
+
+  // Oversized first write (client not yet busy) must be dropped BEFORE res.write
+  const clients1 = new Set();
+  const hub1 = createSseHub({ clients: clients1, maxBufferedBytes: 100 });
+  const c1 = makeFakeRes();
+  clients1.add(c1);
+  const ok1 = hub1.sendTo(c1, 'state', { big: 'x'.repeat(120) });
+  assert.equal(ok1, false);
+  assert.equal(c1.chunks.length, 0, 'oversized first write must never call res.write');
+  assert.equal(c1.destroyed, true);
+  assert.equal(clients1.has(c1), false);
+
+  // Combined res.writableLength + pendingStateBytes + incoming payload bytes
+  const clients2 = new Set();
+  const hub2 = createSseHub({ clients: clients2, maxBufferedBytes: 220, maxPendingEvents: 100 });
+  const c2 = makeFakeRes();
+  c2.backpressured = true;
+  clients2.add(c2);
+  hub2.sendAll('chat', { a: 1 }); // enters busy (~30B buffered)
+  hub2.sendAll('state', { s: 'x'.repeat(120) }); // coalesced (~145B pendingState)
+  assert.equal(c2.destroyed, false);
+  // Incoming chat (~55B): buffered (~30) + pendingState (~145) + incoming (~55) > 220
+  hub2.sendAll('chat', { m: 'y'.repeat(30) });
+  assert.equal(c2.destroyed, true, 'must drop when writableLength + pendingStateBytes + incoming exceeds cap');
+  assert.equal(clients2.has(c2), false);
+
+  // Raw track broadcasts go through the hub with cap enforcement and exact framing
+  const clients3 = new Set();
+  const hub3 = createSseHub({ clients: clients3, maxBufferedBytes: 200 });
+  const fast = makeFakeRes();
+  const tinyCapSlow = makeFakeRes();
+  clients3.add(fast);
+  clients3.add(tinyCapSlow);
+  tinyCapSlow.writableLength = 190;
+  hub3.sendAll('tracks', '[{"title":"t1"}]', { raw: true });
+  assert.equal(fast.chunks.length, 1);
+  assert.equal(fast.chunks[0], 'event: tracks\ndata: [{"title":"t1"}]\n\n');
+  assert.equal(tinyCapSlow.chunks.length, 0, 'tracks broadcast must enforce cap before writing');
+  assert.equal(tinyCapSlow.destroyed, true);
+  assert.equal(clients3.has(tinyCapSlow), false);
+
+  // server.js must not bypass the hub with raw res.write(`event: ...`)
+  const server = readSrc('src/server.js');
+  assert.doesNotMatch(server, /res\.write\(`event:/, 'server.js must route all SSE writes through createSseHub');
 });
 
 // -------- R-F3 #6: stale timer only refreshed by ping/state, not chat/toast --------

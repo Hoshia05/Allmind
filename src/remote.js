@@ -13,7 +13,27 @@ import { parseFrame } from './jsonframe.js';
 const SKIP = /넘기기|건너뛰기|스킵/;
 // while paused the real 리모컨 shows "알림 재시작" (owner's log 2026-11-01), older UIs "알림 재개"
 const PAUSE = /알림\s*(정지|재개|재시작|시작|켜기|끄기)/;
-const isPausedLabel = (label) => /재개|재시작|시작|켜기/.test(label || '');
+const PAUSED_LABEL = /재개|재시작|시작|켜기/;
+const isPausedLabel = (label) => PAUSED_LABEL.test(label || '');
+
+function pauseScript(desired) {
+  const hasDesired = typeof desired === 'boolean';
+  return `(() => {
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const re = new RegExp(${JSON.stringify(PAUSE.source)});
+    const pausedRe = new RegExp(${JSON.stringify(PAUSED_LABEL.source)});
+    const els = [...document.querySelectorAll('button, [role="button"]')];
+    const b = els.find((e) => re.test(norm(e.innerText || e.getAttribute('aria-label'))) && !e.disabled);
+    if (!b) return null;
+    const label = norm(b.innerText || b.getAttribute('aria-label'));
+    const curPaused = pausedRe.test(label);
+    const hasDesired = ${hasDesired ? 'true' : 'false'};
+    const desired = ${desired === true ? 'true' : 'false'};
+    if (hasDesired && curPaused === desired) return { pressed: null, already: true, label, paused: curPaused };
+    b.click();
+    return { pressed: label, already: false, label, paused: !curPaused };
+  })()`;
+}
 
 // The playing 영도 in the list has a round green button with a stop square
 // (others have purple play buttons). It has no text, so look for a stop-ish
@@ -321,14 +341,24 @@ export class ChzzkRemote extends EventEmitter {
     if (this._pausePending) throw new Error('알림 정지/재개 요청이 이미 처리 중이에요');
     this._pausePending = true;
     try {
-      const buttons = this.state?.buttons || [];
-      const curLabel = buttons.find((b) => PAUSE.test(b)) || null;
-      if (typeof desired === 'boolean' && curLabel) {
-        const curPaused = isPausedLabel(curLabel);
-        if (curPaused === desired) return { pressed: null, already: true, paused: curPaused };
+      const r = await this._eval(pauseScript(desired));
+      if (!r) {
+        const found = this.state.buttons.join(', ') || '(없음)';
+        console.log(`[remote] no 알림 정지 button; buttons on the page: ${found}`);
+        throw new Error('리모컨에서 "알림 정지" 버튼을 찾지 못했어요');
       }
-      const r = await this._press(PAUSE, '알림 정지');
-      return { ...r, paused: typeof desired === 'boolean' ? desired : !isPausedLabel(r.pressed) };
+      if (r.already) {
+        if (r.label && this.state?.buttons) {
+          const next = this.state.buttons.some((b) => PAUSE.test(b))
+            ? this.state.buttons.map((b) => (PAUSE.test(b) ? r.label : b))
+            : [...this.state.buttons, r.label];
+          this._set({ state: { ...this.state, buttons: next } });
+        }
+        return { pressed: null, already: true, paused: r.paused };
+      }
+      console.log(`[remote] pressed "${r.pressed}"`);
+      setTimeout(() => this._read(), 400); // label changes (알림 정지 → 알림 재시작)
+      return { pressed: r.pressed, paused: r.paused };
     } finally {
       this._pausePending = false;
     }
