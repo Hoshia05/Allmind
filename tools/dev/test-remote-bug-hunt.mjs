@@ -1010,3 +1010,52 @@ test('trip-release #2: prep/apply deduplicates retried form submissions via reqI
   assert.equal(d.n, 2);
   assert.equal(e.n, 3, 'requests without reqId (old tab) must keep running normally');
 });
+
+test('trip-release #3: relaunchObs and startObs share a single-flight guard', async () => {
+  const srv = readSrc('src/server.js');
+  // Extract the relaunchObs / startObs block from src/server.js
+  const startIdx = srv.indexOf('  let obsLaunchPromise = null;');
+  const altStartIdx = srv.indexOf('  async function relaunchObs() {');
+  const from = startIdx !== -1 ? startIdx : altStartIdx;
+  const endIdx = srv.indexOf('\n  function restart()', from);
+  assert.ok(from !== -1 && endIdx !== -1, 'could not locate relaunchObs/startObs in src/server.js');
+  const block = srv.slice(from, endIdx);
+
+  let closeCalls = 0;
+  let launchCalls = 0;
+  let releaseClose;
+  const closeGate = new Promise((res) => { releaseClose = res; });
+  let running = true;
+  const ctx = {
+    obs: { connected: true },
+    obsStreaming: false,
+    markers: { status: () => ({ recording: false }) },
+    updater: { assertIdle: async () => {} },
+    obsInfo: async () => ({ debugOn: false, exe: 'C:\\obs64.exe', running }),
+    checkObsDebug: async () => {},
+    runningCache: { at: 0, value: true },
+    console: { log: () => {} },
+    setTimeout: (fn) => setTimeout(fn, 0),
+    Promise,
+    Date,
+    win: {
+      closeObs: async () => { closeCalls++; await closeGate; running = false; return true; },
+      launchObs: async () => { launchCalls++; running = true; return { skipped: false }; },
+      isObsRunning: async () => running,
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${block}\nthis.relaunchObs = relaunchObs;\nthis.startObs = startObs;`, ctx);
+
+  // Start relaunchObs, then fire a second relaunchObs and a startObs while the first is closing OBS
+  const p1 = ctx.relaunchObs();
+  await new Promise((r) => setTimeout(r, 10));
+  const p2 = ctx.relaunchObs();
+  const p3 = ctx.startObs();
+  releaseClose();
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(closeCalls, 1, 'second relaunchObs must never close OBS a second time');
+  assert.equal(launchCalls, 1, 'concurrent relaunchObs/startObs must launch OBS only once');
+  assert.deepEqual(r1, r2);
+  assert.deepEqual(r1, r3);
+});

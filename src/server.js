@@ -778,25 +778,39 @@ async function main() {
 
   // "OBS 다시 켜기": close OBS the normal way and start it again with the options — never while live.
   // If OBS crashed mid-stream (disconnected and freshly confirmed obs64.exe is gone), allow starting it remotely.
-  async function relaunchObs() {
-    if (!obs.connected) {
-      const freshlyRunning = await win.isObsRunning();
-      runningCache = { at: Date.now(), value: freshlyRunning };
-      if (!freshlyRunning) return startObs();
-    }
-    if (obsStreaming || markers.status().recording) throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요');
-    await updater.assertIdle().catch(() => { throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요'); });
-    const info = await obsInfo();
-    if (info.debugOn) { await checkObsDebug(); return { already: true }; }
-    if (!info.exe) throw new Error('OBS가 어디 설치돼 있는지 몰라서 다시 켤 수 없어요 — 설정 창 → OBS에서 위치를 지정해 주세요');
-    console.log("[obs] closing OBS to start it again with Allmind's options");
-    if (!(await win.closeObs())) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
-    runningCache = { at: Date.now(), value: false };
-    await new Promise((r) => setTimeout(r, 1500));
-    return startObs();
+  // Single-flight guard shared by relaunchObs() and startObs() so concurrent clicks never close a freshly started OBS.
+  let obsLaunchPromise = null;
+  function singleObsLaunch(fn) {
+    if (obsLaunchPromise) return obsLaunchPromise;
+    obsLaunchPromise = Promise.resolve().then(fn).finally(() => { obsLaunchPromise = null; });
+    return obsLaunchPromise;
   }
 
-  async function startObs() {
+  function relaunchObs() {
+    return singleObsLaunch(async () => {
+      if (!obs.connected) {
+        const freshlyRunning = await win.isObsRunning();
+        runningCache = { at: Date.now(), value: freshlyRunning };
+        if (!freshlyRunning) return _startObs();
+      }
+      if (obsStreaming || markers.status().recording) throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요');
+      await updater.assertIdle().catch(() => { throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요'); });
+      const info = await obsInfo();
+      if (info.debugOn) { await checkObsDebug(); return { already: true }; }
+      if (!info.exe) throw new Error('OBS가 어디 설치돼 있는지 몰라서 다시 켤 수 없어요 — 설정 창 → OBS에서 위치를 지정해 주세요');
+      console.log("[obs] closing OBS to start it again with Allmind's options");
+      if (!(await win.closeObs())) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
+      runningCache = { at: Date.now(), value: false };
+      await new Promise((r) => setTimeout(r, 1500));
+      return _startObs();
+    });
+  }
+
+  function startObs() {
+    return singleObsLaunch(_startObs);
+  }
+
+  async function _startObs() {
     const info = await obsInfo();
     if (info.running) throw new Error('OBS가 이미 실행 중이에요');
     if (!info.exe) throw new Error('OBS를 찾을 수 없어요 — 설정에서 OBS 위치를 지정해 주세요');
