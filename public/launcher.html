@@ -380,6 +380,22 @@
       </div>
     </details>
 
+    <details class="mod" id="m-safety" data-group="links">
+      <summary><span class="m-ico">🛟</span><span class="m-t"><b>원격 방송 안전 화면</b><small>방송 PC 앞에 아무도 없을 때 음성이 끊기면 대체 장면으로</small></span><span class="pill" data-pill></span></summary>
+      <div class="m-body" id="safetyCard">
+        <p class="why">방송 중에 <b>음성 입력에 소리가 없고</b> 다른 기기에서 <b>대시보드를 연 사람도 없으면</b>, 정한 시간이 지난 뒤 대체 장면으로 바꿔요. 음성이 3초 동안 돌아오면 원래 장면으로 돌아와요. 그사이에 누가 장면을 바꾸면 그대로 두고, 방송과 녹화는 끄지 않아요. OBS 연결이 끊기거나 Allmind가 다시 켜지면 자동으로 돌아오지 않아요.</p>
+        <p class="tip-line">💡 음성 입력은 대체 장면에서도 켜져 있어야 돌아온 걸 알 수 있어요. 켜 둔 메인 PC 같은 다른 기기에 대시보드가 열려 있으면 전환하지 않아요.</p>
+        <div class="fields">
+          <label class="check"><input type="checkbox" id="safetyOn"><span>원격 방송 안전 화면 켜기</span></label>
+          <label>음성 입력<input type="text" id="safetyInput" list="inputList"></label>
+          <label>대체 장면<input type="text" id="safetyScene" list="sceneList"></label>
+          <datalist id="sceneList"></datalist>
+          <label>기다리는 시간 (초) <span class="hint">기본 15초 · 5~600초</span><input type="number" id="safetyWait" min="5" max="600" step="1"></label>
+        </div>
+        <div class="m-save"><button class="btn accent" type="button" id="safetySave">저장</button></div>
+      </div>
+    </details>
+
     <!-- ================= 관리 ================= -->
     <h3 class="group-h">관리</h3>
 

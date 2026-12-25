@@ -39,6 +39,7 @@ import { Deck } from './deck.js';
 import { Access, isSelf, cookieHeader, newDeckToken } from './access.js';
 import { VTS } from './vts.js';
 import { runPreflight } from './preflight.js';
+import { SafetyScene, cleanSafetySettings, countRemote } from './safety.js';
 import { StreamReports } from './report.js';
 import * as win from './win.js';
 import { stampTitles, trayPlan, settingsPlace } from './module-ui.js';
@@ -363,6 +364,15 @@ async function main() {
 
   // ---------- live state to the pages (Server-Sent Events) ----------
   const clients = new Set();
+  // 원격 방송 안전 화면 (src/safety.js). A hand-edited config never turns it on half-configured.
+  try { config.safetyScene = cleanSafetySettings(config.safetyScene); }
+  catch { config.safetyScene = cleanSafetySettings({ ...config.safetyScene, enabled: false }); }
+  const safety = new SafetyScene(obs, {
+    settings: () => config.safetyScene,
+    save: (patch) => { config.safetyScene = { ...config.safetyScene, ...patch }; saveConfig({ safetyScene: patch }); },
+    isLive: () => obsStreaming,
+    remoteDashboards: () => countRemote(clients),
+  });
   // The setlist can be hundreds of songs, so it isn't part of every state
   // update: it goes out as its own event, only when it actually changes.
   let moduleReg = null; // optional modules (src/modules.js), loaded before the first request
@@ -583,6 +593,14 @@ async function main() {
     if (chat) parts.push(`💬 채팅 ${chat.toLocaleString('en-US')}개`);
     if (count) parts.push(chat ? `⭐ ${count}개` : `⭐ 마크 ${count}개`);
     sendAll('toast', { text: `${parts.join(' · ')} 저장됨${file ? ` — 영상과 함께 ${file} 도 올려 주세요` : ''}`, long: true });
+  });
+  safety.on('switched', ({ kind, from, to, waited }) => {
+    const text = kind === 'fallback'
+      ? `🛟 원격 안전 화면: 음성이 ${waited}초 동안 없어서 대체 장면으로 바꿨어요 (${from} → ${to})`
+      : `🛟 원격 안전 화면: 음성이 돌아와서 원래 장면으로 돌아왔어요 (${from} → ${to})`;
+    chzzk.note(text);
+    sendAll('toast', { text, long: true });
+    reports?.problem(`safety:${Date.now()}`, text);
   });
   // chat log for SkyEye: only live messages (not the history replayed on reconnect)
   chzzk.on('live-chat', (list) => { for (const m of list) markers.addChat(m); });
@@ -879,7 +897,7 @@ async function main() {
     'POST /api/remote/stop': () => remote.stopVideo(),
     'POST /api/remote/donation-active': (b) => remote.setDonationActive(b.type, b.active),
     'POST /api/remote/donations': async () => ({ donations: await remote.refreshDonations() }),
-    'POST /api/scene': (b) => studio.setScene(String(b.name || '')),
+    'POST /api/scene': async (b) => { await studio.setScene(String(b.name || '')); safety.picked(); },
     'POST /api/mark/label': (b) => markers.setLabel(Number(b.index), b.label),
     'POST /api/sb/play': (b) => soundboard.play(String(b.id || '')),
     'POST /api/sb/stop': () => soundboard.stop(),
@@ -1100,6 +1118,8 @@ async function main() {
         remoteUrl: chzzk.channelId ? `https://studio.chzzk.naver.com/${chzzk.channelId}/remotecontrol` : null,
         firewall: await firewall(),
         inputs,
+        scenes: studio.scenes,
+        safety: config.safetyScene,
         musicCount: countMusic(config.bgm.folder),
         soundCount: config.soundboard?.folder ? countMusic(config.soundboard.folder) : undefined,
         settings: {
@@ -1151,6 +1171,14 @@ async function main() {
       const portChanged = (Number(s.port) || 8080) !== PORT;
       setTimeout(restart, 300);
       return { restarting: true, newUrl: portChanged ? `http://127.0.0.1:${Number(s.port)}/launcher` : null };
+    },
+    // 원격 방송 안전 화면: applies at once (no restart, so it can be changed mid-stream)
+    'POST /api/launcher/safety-save': (b) => {
+      const v = cleanSafetySettings(b);
+      saveConfig({ safetyScene: v });
+      config.safetyScene = v;
+      safety.reset();
+      return { safety: v };
     },
     'GET /api/launcher/deck': () => ({ addresses: lanAddresses(), token: deck.token, ...deck.catalog() }),
     // the bundled Stream Deck plugin → a temp file, opened with Stream Deck (it asks to install)
@@ -1410,6 +1438,7 @@ async function main() {
       needObs();
       if (!studio.scenes.includes(name)) v1fail(400, 'bad-request', `"${name}" 장면이 OBS에 없어요`);
       await studio.setScene(name);
+      safety.picked();
       return { scene: name };
     },
     'POST /api/v1/mark': async (b) => {
@@ -1610,6 +1639,14 @@ async function main() {
 
     if (key === 'GET /api/ping') return json(res, 200, { app: 'allmind', version: VERSION });
 
+    // a dashboard's answer to a ping (not in routes: it changes no state to broadcast)
+    if (key === 'POST /api/dashboard-alive') {
+      const { id } = await readBody(req).catch(() => ({}));
+      const client = [...clients].find((c) => c.clientId === id);
+      if (client) client.seen = Date.now();
+      return json(res, 200, { ok: true, known: !!client });
+    }
+
     if (key === 'GET /api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write(`event: state\ndata: ${JSON.stringify(snapshot())}\n\n`);
@@ -1618,6 +1655,10 @@ async function main() {
       res.write(`event: chat-history\ndata: ${JSON.stringify(chzzk.chat)}\n\n`);
       res.write(`event: donations-history\ndata: ${JSON.stringify(chzzk.donationList())}\n\n`);
       if (todo) res.write(`event: todo\ndata: ${JSON.stringify(todo.view())}\n\n`);
+      res.otherDevice = !isSelf(req);
+      res.clientId = crypto.randomUUID();
+      res.seen = Date.now();
+      res.write(`event: hello\ndata: ${JSON.stringify({ id: res.clientId })}\n\n`);
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;

@@ -3,6 +3,7 @@
 // dashboard is open and OBS isn't live. Costs a handful of OBS requests (no screenshots).
 import fs from 'node:fs';
 import { vtsFixHint } from './module-ui.js';
+import { safetyPreflight } from './safety.js';
 
 // status: ok | warn | bad | info (just so you know) | off (feature not used)
 const item = (id, group, label, status, detail, fix) => ({ id, group, label, status, detail: detail || '', fix: fix || '' });
@@ -78,6 +79,8 @@ export async function runPreflight(c) {
     const st = c.studio.status();
     if (st.mic?.name) out.push(item('mic', '화면 · 소리', '마이크', st.mic.muted ? 'warn' : 'ok', st.mic.muted ? `${st.mic.name} — 음소거 중` : st.mic.name, st.mic.muted ? '대시보드에서 마이크 음소거 풀기' : ''));
   }
+
+  out.push(await safetyPreflight(obs, config.safetyScene));
 
   // ---------- 치지직 ----------
   const cz = c.chzzk.status();

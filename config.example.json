@@ -57,6 +57,13 @@
     "soundboard": "Soundboard"
   },
 
+  "safetyScene": {
+    "enabled": false,
+    "input": "",
+    "scene": "",
+    "waitSec": 15
+  },
+
   "chzzk": {
     "channelId": "",
     "pollSeconds": 15,

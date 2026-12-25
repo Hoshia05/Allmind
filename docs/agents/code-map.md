@@ -38,6 +38,7 @@ Server startup exit codes: a non-Allmind `EADDRINUSE` collision logs the port an
   ad skip), `ProgramViewer` (방송 화면), quality presets `QUALITY`.
 - `src/feed.js` — `FrameFeed`: paced OBS screenshots shared by all viewers; adaptive fps; `fpsCap` from the guard.
 - `src/studio.js` — scenes, mic mute/level, stream health (GetStats every 2 s only while watched).
+- `src/safety.js` — 원격 방송 안전 화면 (`docs/plans/remote-safety-scene.md`: state table, limits), off by default. Clocked only by `InputVolumeMeters`; cuts to the fallback scene when OBS is live, the voice input is listed but silent and no dashboard from another device is on `/api/events` and answering pings (`POST /api/dashboard-alive`) for `waitSec`; returns after 3 s of voice unless somebody changed the scene. Settings card `#m-safety` → `POST /api/launcher/safety-save` (no restart); 점검 line `safetyPreflight`. Mock: `MockMic {level: silent|talk}`. Tests: `tools/dev/test-safety-scene*.mjs`.
 - **OBS controls** (`docs/plans/archive/obs-controls.md`, 0.44): `src/obspanel.js` `ObsPanel` — LIVE pill → sheet `#outWrap` (start = one press,
   stop = two presses) via `POST /api/obs/output`; opt-in pinned scene items / audio (`obs-pins.json`, picker `GET /api/obs/catalog`),
   events only, levels ride on `InputVolumeMeters` → `level` SSE `obs`. Panel `#obsPanel` (dock tab with 사운드보드, folded in fixed

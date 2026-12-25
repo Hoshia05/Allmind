@@ -67,6 +67,12 @@ async function checkPin() {
 // ---------------- live state ----------------
 function connectEvents() {
   const es = new EventSource('/api/events');
+  // answer the pings, so the helper knows this screen is really still there
+  let clientId = '';
+  es.addEventListener('hello', (e) => { clientId = JSON.parse(e.data).id; });
+  es.addEventListener('ping', () => fetch('/api/dashboard-alive', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: clientId }),
+  }).catch(() => {}));
   es.addEventListener('state', (e) => { S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); });
   // the setlist comes separately, only when it changes
   es.addEventListener('bgmpos', (e) => { if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });

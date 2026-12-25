@@ -213,6 +213,7 @@ function handle(type, d) {
     case 'GetVersion': return { obsVersion: '31.0.0-mock' };
     // test helper: node tools/dev/obs.mjs MockEmit '{"eventType":"StreamStateChanged","eventData":{…}}' sends any event
     case 'MockEmit': broadcast(d.eventType, d.eventData || {}, 0x7ff); return {};
+    case 'MockMic': mockMic = d.level || null; return {};
     case 'GetProfileParameter': { // recording settings for the 방송 전 점검 (MOCK_REC_FORMAT, MOCK_REC_TRACKS = bitmask)
       const v = { 'Output/Mode': 'Advanced', 'AdvOut/RecFormat2': process.env.MOCK_REC_FORMAT || 'hybrid_mp4', 'AdvOut/RecTracks': process.env.MOCK_REC_TRACKS || '31' }[`${d.parameterCategory}/${d.parameterName}`];
       return { parameterValue: v ?? null, defaultParameterValue: null };
@@ -392,7 +393,8 @@ setInterval(() => {
   lastTick = now;
 }, 100);
 
-// volume meters at 20 Hz
+// volume meters at 20 Hz. MockMic sets the mic for tests: 'silent' (listed, no signal), 'talk' (steady voice), null = the default chatter
+let mockMic = null;
 setInterval(() => {
   const loud = donationLoud();
   const amp = loud ? 0.1 + Math.random() * 0.2 : 0;
@@ -403,7 +405,7 @@ setInterval(() => {
       ...(inputs.has(BGM) ? [{ inputName: BGM, inputLevelsMul: [[bgmAmp, bgmAmp, bgmAmp]] }] : []),
       { inputName: 'Desktop Audio', inputLevelsMul: inputs.get('Desktop Audio')?.muted ? [[0, 0, 0]] : [[0.1, 0.05 + Math.random() * 0.15, 0.3]] },
       { inputName: 'Discord', inputLevelsMul: inputs.get('Discord')?.muted || Math.random() < 0.6 ? [[0, 0, 0]] : [[0.1, 0.1 + Math.random() * 0.3, 0.4]] },
-      { inputName: 'Mic', inputLevelsMul: inputs.get('Mic')?.muted ? [[0, 0, 0]] : [[0.05, Math.random() < 0.5 ? 0.02 + Math.random() * 0.3 : 0.003, 0.3]] },
+      { inputName: 'Mic', inputLevelsMul: mockMic === 'silent' ? [] : mockMic === 'talk' ? [[0.1, 0.2, 0.3]] : inputs.get('Mic')?.muted ? [[0, 0, 0]] : [[0.05, Math.random() < 0.5 ? 0.02 + Math.random() * 0.3 : 0.003, 0.3]] },
     ],
   }, 1 << 16);
 }, 50);

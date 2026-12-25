@@ -99,9 +99,26 @@ async function refresh() {
   $('inputList').innerHTML = browserFirst.map((i) => `<option value="${escapeAttr(i.name)}">${i.kind}</option>`).join('');
   $('inputsHint').textContent = r.inputs.length ? `OBS 소스 ${r.inputs.length}개 — 입력칸을 클릭하면 목록에서 고를 수 있어요` : 'OBS에 연결되면 소스 목록에서 고를 수 있어요';
 
-  if (!formFilled) fillForm(r);
+  $('sceneList').innerHTML = r.scenes.map((n) => `<option value="${escapeAttr(n)}"></option>`).join('');
+
+  if (!formFilled) { fillForm(r); fillSafety(r.safety); }
   basicStatus();
 }
+
+function fillSafety(s) {
+  $('safetyOn').checked = s.enabled;
+  $('safetyInput').value = s.input;
+  $('safetyScene').value = s.scene;
+  $('safetyWait').value = s.waitSec;
+}
+$('safetySave').addEventListener('click', async () => {
+  const r = await call('/safety-save', { enabled: $('safetyOn').checked, input: $('safetyInput').value.trim(), scene: $('safetyScene').value.trim(), waitSec: Number($('safetyWait').value) });
+  if (!r.ok) return;
+  info.safety = r.safety;
+  fillSafety(r.safety);
+  basicStatus();
+  toast(r.safety.enabled ? '원격 방송 안전 화면을 켰어요' : '저장했어요 (원격 방송 안전 화면은 꺼져 있어요)');
+});
 
 function escapeAttr(s) { return String(s).replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]); }
 
@@ -778,6 +795,8 @@ function basicStatus() {
   const rc = info.remote;
   step('rc.connected', rc.connected); step('rc.login', rc.connected && !rc.needsLogin);
   setMod('m-remote', rc.connected ? (rc.needsLogin ? 'warn' : 'ok') : 'off', rc.connected ? (rc.needsLogin ? '독에서 로그인 필요' : '연결됨') : '안 씀');
+
+  setMod('m-safety', info.safety.enabled ? 'ok' : 'off', info.safety.enabled ? '켜짐' : '안 씀');
 
   const n = info.deckPlugins || 0;
   step('deck.connected', n > 0);
