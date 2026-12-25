@@ -89,7 +89,9 @@ export class Markers extends EventEmitter {
       r.paused = true;
       r.stopping = true;
     } else if (s === 'STOPPED' && r) {
-      this._finish(r, outputPath || r.outputPath);
+      // OBS reports the output's configured path here: after a split that is still the FIRST file.
+      // So the path this part already has wins, and a later part never takes the reported one.
+      this._finish(r, r.outputPath || (r.part > 1 ? null : outputPath));
     }
   }
 
@@ -266,6 +268,7 @@ export class Markers extends EventEmitter {
   // of our estimate; the estimate is off by any paused time, hence the slack).
   _recover(r) {
     if (!r.dir) return;
+    const estimate = r.startedAt.getTime(); // when the whole recording output began, as far as OBS's clock tells
     let best = null;
     try {
       for (const f of fs.readdirSync(r.dir)) {
@@ -273,9 +276,12 @@ export class Markers extends EventEmitter {
         try {
           const j = JSON.parse(fs.readFileSync(path.join(r.dir, f), 'utf8'));
           const t = Date.parse(j.recording?.started_at);
-          const diff = Math.abs(t - r.startedAt.getTime());
-          if (j.format === 'vodscout-markers' && diff < 30 * 60000 && t <= r.startedAt.getTime() + 30000 && (!best || diff < best.diff)) {
-            best = { f, j, t, diff };
+          if (j.format !== 'vodscout-markers') continue;
+          // a part started by a split began obs_offset into the output (unless OBS counts each file from 0)
+          const offset = Number(j.allmind?.obs_offset) || 0;
+          for (const at of offset ? [estimate, estimate + offset] : [estimate]) {
+            const diff = Math.abs(t - at);
+            if (diff < 30 * 60000 && t <= at + 30000 && (!best || diff < best.diff)) best = { f, j, t, diff };
           }
         } catch {}
       }
@@ -296,6 +302,7 @@ export class Markers extends EventEmitter {
     // a part started by a split: our clock is OBS's total minus where OBS's clock stood at the cut (saved with the file)
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
+    if (typeof a?.video === 'string' && fs.existsSync(a.video)) r.outputPath = a.video;
     if (a?.held_title) r.heldTitle = String(a.held_title); // the name this part was given (kept across a restart)
     if (a?.was_live) r.wasLive = true;
     if (r.part > 1) {
@@ -324,7 +331,7 @@ export class Markers extends EventEmitter {
     const tmp = r.dir && path.join(r.dir, r.tmpFile);
     if (r.outputPath) {
       const p = path.parse(r.outputPath);
-      r.file = path.join(p.dir, `${p.name}.markers.json`);
+      r.file = this._freeName(r, path.join(p.dir, `${p.name}.markers.json`));
     } else {
       r.file = r.savedAt || tmp; // video unknown: keep the in-progress name (VOD Scout matches by length)
     }
@@ -337,6 +344,18 @@ export class Markers extends EventEmitter {
     this.emit('saved', { count: r.marks.length, chat: chatCount, file: r.file ? path.basename(r.file) : '' });
     this._finished(r);
     this.emit('change');
+  }
+
+  // Never write over another recording's markers file: that chat log can't be made again.
+  _freeName(r, file) {
+    for (let n = 1; ; n++) {
+      const f = n === 1 ? file : file.replace(/\.markers\.json$/, ` (${n}).markers.json`);
+      if (!fs.existsSync(f)) return f;
+      try {
+        if (Date.parse(JSON.parse(fs.readFileSync(f, 'utf8')).recording?.started_at) === r.startedAt.getTime()) return f;
+      } catch {} // unreadable: leave it alone too
+      this._log('write', `${path.basename(f)} belongs to another recording — keeping it`);
+    }
   }
 
   // For the Drive upload: the video, its markers file (if any) and the title to name them by.
@@ -468,7 +487,7 @@ export class Markers extends EventEmitter {
     };
     if (this.saveChat) o.chat = r.chat;
     // only while the recording is in progress (so a restart of Allmind can pick the right clock up again); dropped when it ends
-    if (!r.done) o.allmind = { part: r.part || 1, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true };
+    if (!r.done) o.allmind = { part: r.part || 1, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true, video: r.outputPath || null };
     return o;
   }
 

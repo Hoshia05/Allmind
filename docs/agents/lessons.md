@@ -37,6 +37,8 @@ Moved from [CLAUDE.md](../../CLAUDE.md). Read `CLAUDE.md` first for working rule
   need admin → `denied`). Mock: `MOCK_NO_DEBUG=1`. Close/relaunch and .lnk editing are Windows-only, untested here.
 - Real OBS sends `RecordStateChanged STOPPED` only after the file is finished (seconds
   later) — use `STOPPING` for timing. Hybrid MP4 is needed for record chapters.
+- **`outputPath` after a split is the FIRST file** (stream of 2026-12-25; obs-websocket reads the output's `path`
+  setting, which a split doesn't change). Take a split part's name from `RecordFileChanged` only. The mock does the same.
 - OBS's own state isn't reset between streams unless it restarts; the owner's frame drops
   were mostly an OBS left open ~25 h. Ask for the OBS log (`%APPDATA%\obs-studio\logs`,
   end-of-session lagged/skipped-frame lines) and `data\allmind.log` (`[guard]` lines)

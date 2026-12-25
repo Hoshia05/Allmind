@@ -16,6 +16,9 @@ General platform feature (no game/category names in code). Lives in core: record
    the key is already receiving video). Reset `liveSince`, make `youtube.b` the new broadcast (ytchat follows its `liveChatId`).
 4. `markers.js` closes part N (its own markers file next to its video, Drive queue item named from the title held for N) and
    starts part N+1 with its own clock at 0.
+When the recording later stops, OBS's `outputPath` still names the first file, so each part keeps the path it got from
+`RecordFileChanged` (0.61.2; found on the first real split, 2026-12-25).
+
 No spare broadcast is ever waiting while a stream runs, so YouTube is never confused about which one to start, and the existing
 "never delete waiting broadcasts while streaming" rule is untouched. After the stream ends `_afterStream` ends the last part and
 prepares the next stream's broadcast as before.
