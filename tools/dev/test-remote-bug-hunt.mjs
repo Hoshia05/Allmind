@@ -1081,3 +1081,21 @@ test('trip-release #5: OBS disconnect clears stale health chip and restores soun
   const app = readSrc('public/app.js');
   assert.match(app, /addEventListener\('state'[\s\S]{0,260}!S\.obs\.connected[\s\S]{0,60}renderHealth\(null\)/, 'state listener should clear health when OBS is disconnected');
 });
+
+test('trip-release #7: a finished reqId stops counting after its ttl, a running one never does', async () => {
+  let t = 0;
+  let runs = 0;
+  const dedupe = createReqIdDeduper({ ttlMs: 1000, now: () => t });
+  await dedupe('a', () => ++runs);
+  t = 900;
+  assert.equal(await dedupe('a', () => ++runs), 1, 'inside the ttl: the first answer');
+  t = 1100;
+  assert.equal(await dedupe('a', () => ++runs), 2, 'after the ttl: a new action');
+  let release;
+  const slow = dedupe('b', () => new Promise((r) => { release = r; }));
+  t = 9000;
+  const again = dedupe('b', () => { throw new Error('must not run twice'); });
+  await Promise.resolve();
+  release('done');
+  assert.deepEqual(await Promise.all([slow, again]), ['done', 'done']);
+});

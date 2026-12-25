@@ -1167,3 +1167,55 @@ test('trip-release #4: RecordFileChanged after STARTED and before StartRecord an
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The recording the sound check started keeps running: it has to become a normal one (markers, Drive).
+async function stopFailureCase({ onStop, stopTimeoutMs, recordingAfter = true }) {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    const obsFile = path.join(dir, 'kept.mkv');
+    fs.writeFileSync(obsFile, 'v');
+    obs.recordPath = obsFile;
+    obs.onCall = (type) => (type === 'StopRecord' ? onStop(obs) : undefined);
+    const finished = [];
+    let promotions = 0;
+    let sc;
+    const markers = new Markers(obs, { fallbackDir: path.join(dir, 'markers'), suppress: () => sc.suppressesObsRecord() });
+    markers.on('finished', (rec) => finished.push(rec));
+    sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      stopTimeoutMs,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm'),
+      onPromote: () => { promotions += 1; markers.adoptActive(); },
+    });
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'error');
+    assert.equal(sc.suppressesObsRecord(), false);
+    if (recordingAfter) {
+      await waitFor(() => markers.status().recording === true);
+      assert.equal(promotions, 1);
+      assert.match(sc.status().message, /일반 녹화로 이어집니다/);
+      obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: obsFile });
+      await waitFor(() => finished.length === 1);
+      assert.equal(finished[0].video, obsFile);
+    } else {
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(promotions, 0, 'nothing is recording, so there is nothing to hand over');
+      assert.equal(markers.status().recording, false);
+    }
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 1);
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+test('trip-release #6: StopRecord fails while OBS keeps recording -> the recording becomes a normal one', () =>
+  stopFailureCase({ onStop: () => { throw new Error('refused'); } }));
+test('trip-release #6: StopRecord is accepted but OBS never stops -> the recording becomes a normal one', () =>
+  stopFailureCase({ onStop: () => ({}), stopTimeoutMs: 80 }));
+test('trip-release #6: StopRecord fails because nothing is recording -> no hand-over', () =>
+  stopFailureCase({ onStop: (obs) => { obs.recordActive = false; throw new Error('not active'); }, recordingAfter: false }));

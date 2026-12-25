@@ -18,9 +18,10 @@ export function createReqIdDeduper({ ttlMs = 5 * 60000, maxSize = 200, now = () 
   return (reqId, fn) => {
     const id = reqId ? String(reqId).slice(0, 80) : '';
     if (!id) return Promise.resolve().then(fn);
-    const hit = cache.get(id);
-    if (hit) return hit.promise;
     const t = now();
+    const hit = cache.get(id);
+    if (hit && (hit.pending || t - hit.at <= ttlMs)) return hit.promise;
+    cache.delete(id);
     prune(t);
     const entry = { at: t, promise: null, pending: true };
     cache.set(id, entry);

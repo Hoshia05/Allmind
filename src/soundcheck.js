@@ -16,6 +16,7 @@ export const DURATION_MS = 15_000;
 export const NO_SIGNAL_DB = -60;
 export const CLIP_DB = -1;
 const START_TIMEOUT_MS = 10_000;
+const STOP_TIMEOUT_MS = 15_000;
 const AUDIO_PREFIX = 'allmind-sound-check-';
 const NO_SIGNAL_MSG = '소리가 거의 들어오지 않았어요 — 마이크가 꺼져 있는지 또는 입력 장치가 올바른지 확인해 주세요';
 
@@ -40,6 +41,7 @@ export class SoundCheck extends EventEmitter {
     bgmLoops,
     dataDir,
     durationMs = DURATION_MS,
+    stopTimeoutMs = STOP_TIMEOUT_MS,
     isStreaming = () => false,
     isRecording = () => false,
     extractAudio = null,
@@ -51,6 +53,7 @@ export class SoundCheck extends EventEmitter {
     this.bgmLoops = bgmLoops;
     this.dir = path.join(dataDir, 'sound-check');
     this.durationMs = durationMs;
+    this.stopTimeoutMs = stopTimeoutMs;
     this.isStreaming = isStreaming;
     this.isRecording = isRecording;
     this.extractAudio = extractAudio || defaultExtractAudio;
@@ -83,6 +86,7 @@ export class SoundCheck extends EventEmitter {
     this.ffmpegMissing = false;
 
     this._startTimer = null;
+    this._stopTimer = null;
     this._recordTimer = null;
     this._tickTimer = null;
 
@@ -204,6 +208,7 @@ export class SoundCheck extends EventEmitter {
   }
 
   _clearTimers() {
+    if (this._stopTimer) { clearTimeout(this._stopTimer); this._stopTimer = null; }
     if (this._startTimer) { clearTimeout(this._startTimer); this._startTimer = null; }
     if (this._recordTimer) { clearTimeout(this._recordTimer); this._recordTimer = null; }
     if (this._tickTimer) { clearInterval(this._tickTimer); this._tickTimer = null; }
@@ -402,15 +407,33 @@ export class SoundCheck extends EventEmitter {
     this.message = '녹화를 마치고 소리를 뽑는 중…';
     this._emit();
 
+    this._stopTimer = setTimeout(() => this._stopFailed('OBS가 녹화를 멈추지 않았어요'), this.stopTimeoutMs);
+    this._stopTimer.unref?.();
     try {
       await this.obs.call('StopRecord');
     } catch (e) {
-      this.owns = false;
-      this.weSentStop = false;
-      this.phase = 'error';
-      this.message = `녹화를 멈추지 못했어요 (${e.message})`;
+      await this._stopFailed(`녹화를 멈추지 못했어요 (${e.message})`);
+    }
+  }
+
+  // The stop didn't work: let go of the recording, and if OBS is still recording, hand it over as a normal one.
+  async _stopFailed(message) {
+    if (!this.owns || this.phase !== 'stopping') return;
+    this._clearTimers();
+    this._activeAttempt = 0;
+    this.owns = false;
+    this.weSentStop = false;
+    this.phase = 'error';
+    this.message = message;
+    this._emit();
+    let active;
+    try { active = (await this.obs.call('GetRecordStatus'))?.outputActive !== false; } catch { active = this.obs.connected; }
+    if (!active) return;
+    if (this.phase === 'error' && this.message === message) {
+      this.message = `${message} — 지금 녹화는 일반 녹화로 이어집니다`;
       this._emit();
     }
+    try { this.onPromote?.(); } catch {}
   }
 
   _abort(message, { promote = false } = {}) {
