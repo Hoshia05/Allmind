@@ -455,6 +455,17 @@ export class SoundCheck extends EventEmitter {
   }
 
   _handleRecordFile() {
+    if (this._startingRecord) {
+      const hadStarted = !!this._pendingStartedEvent;
+      this._eventGen += 1;
+      this._abort(
+        hadStarted
+          ? '녹화 파일이 나뉘어 소리 확인을 중단했어요 — 지금 녹화는 일반 녹화로 이어집니다'
+          : '다른 곳에서 녹화 상태가 바뀌어 소리 확인을 중단했어요',
+        { promote: hadStarted },
+      );
+      return;
+    }
     if (!this.owns) return;
     this._abort('녹화 파일이 나뉘어 소리 확인을 중단했어요 — 지금 녹화는 일반 녹화로 이어집니다', { promote: true });
   }

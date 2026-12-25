@@ -1120,3 +1120,50 @@ test('regression (R-H-r3 #2): stale start timeout callback from aborted attempt 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('trip-release #4: RecordFileChanged after STARTED and before StartRecord answer aborts and promotes', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    let resolveStartRecord;
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        return new Promise((res) => { resolveStartRecord = res; });
+      }
+    };
+    let promotions = 0;
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 80,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm4a'),
+      onPromote: () => { promotions += 1; },
+    });
+
+    const part1 = path.join(dir, 'part1.mkv');
+    fs.writeFileSync(part1, 'v1');
+
+    const startPromise = sc.start();
+    await waitFor(() => !!resolveStartRecord);
+
+    obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: part1 });
+    obs.emit('RecordFileChanged', { newOutputPath: path.join(dir, 'part2.mkv') });
+
+    assert.equal(sc.status().phase, 'aborted', 'RecordFileChanged after STARTED must abort sound check');
+    assert.equal(sc.owns, false, 'sound check must not own a split recording');
+    assert.equal(promotions, 1, 'onPromote must be called so the recording becomes normal');
+
+    resolveStartRecord({});
+    await assert.rejects(() => startPromise, /중단/);
+
+    // Wait past durationMs to ensure nothing stops the recording
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0, 'StopRecord must never be sent after split during start');
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
