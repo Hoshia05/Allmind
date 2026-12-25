@@ -957,3 +957,28 @@ test('R-F3 #6: connectEvents stale timer is not refreshed by chat/toast, only pi
   intervalFn();
   assert.equal(instances[1].closed, false, 'state should refresh stale timer');
 });
+
+test('trip-release #1: slow api() calls use extended timeouts and do not report failure on timeout', () => {
+  const app = readSrc('public/app.js');
+  const expectTimeout = [
+    ['prep/apply', 60000],
+    ['obs/relaunch', 60000],
+    ['youtube/adopt', 60000],
+    ['preflight', 60000],
+    ['bgm/loop/detect', 60000],
+    ['bgm/loop/save', 60000],
+  ];
+  for (const [route, ms] of expectTimeout) {
+    const re = new RegExp(`api\\('${route}'[\\s\\S]{0,300}?timeoutMs:\\s*${ms}\\b`);
+    assert.match(app, re, `api('${route}') should use timeoutMs: ${ms}`);
+  }
+  const ffmpegCalls = app.match(/api\('bgm\/loop\/ffmpeg'[^;]+/g) || [];
+  assert.equal(ffmpegCalls.length, 2, 'expected two bgm/loop/ffmpeg calls');
+  for (const call of ffmpegCalls) {
+    assert.match(call, /timeoutMs:\s*120000\b/, `expected 120000ms timeout on: ${call}`);
+  }
+  // findLoopPoints must not say '분석하지 못했어요' when the request times out
+  const detectBlock = app.match(/async function findLoopPoints\(\) \{[\s\S]*?\n\}/);
+  assert.ok(detectBlock, 'findLoopPoints not found');
+  assert.match(detectBlock[0], /r\.timeout/, 'findLoopPoints should handle r.timeout without failure wording');
+});

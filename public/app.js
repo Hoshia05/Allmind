@@ -1032,7 +1032,7 @@ $('prepApply').addEventListener('click', async () => {
   const btn = $('prepApply');
   btn.disabled = true;
   $('prepNote').textContent = '적용 중…';
-  const r = await api('prep/apply', { title: $('prepTitle').value, category: prepState.category, tags: $('prepTags').value, ytTitle: prepState.autoYt ? '' : $('prepYt').value, fileName: prepState.autoFile ? '' : $('prepFile').value, sync: $('prepSync').checked, split: $('prepSplit').checked });
+  const r = await api('prep/apply', { title: $('prepTitle').value, category: prepState.category, tags: $('prepTags').value, ytTitle: prepState.autoYt ? '' : $('prepYt').value, fileName: prepState.autoFile ? '' : $('prepFile').value, sync: $('prepSync').checked, split: $('prepSplit').checked }, { timeoutMs: 60000 });
   btn.disabled = false;
   $('prepNote').textContent = '';
   if (!r.ok) return;
@@ -1101,7 +1101,7 @@ $('banners').addEventListener('click', async (ev) => {
   }
   if (btn.dataset.act === 'yt-adopt') {
     if (!confirm('OBS가 지금 보내고 있는 유튜브 스트림 키를 Allmind가 관리하게 할까요?\n다음 방송부터는 이 키에 비공개 방송을 미리 만들어 둬요. OBS 설정은 그대로 두면 돼요.')) return;
-    const r = await api('youtube/adopt');
+    const r = await api('youtube/adopt', {}, { timeoutMs: 60000 });
     if (r.ok) toast(`유튜브 키를 바꿨어요${r.keyName ? `: ${r.keyName}` : ''}`);
   }
   if (btn.dataset.act === 'obs-relaunch') {
@@ -1109,7 +1109,7 @@ $('banners').addEventListener('click', async (ev) => {
     const msg = down ? 'OBS가 꺼져 있으면 Allmind 옵션으로 켤까요? (10~20초 걸려요)' : 'OBS를 닫았다가 Allmind 옵션으로 다시 켤까요? (10~20초 걸려요)';
     if (!confirm(msg)) return;
     btn.disabled = true; btn.textContent = down ? 'OBS 켜는 중…' : 'OBS 다시 켜는 중…';
-    const r = await api('obs/relaunch');
+    const r = await api('obs/relaunch', {}, { timeoutMs: 60000 });
     btn.disabled = false; btn.textContent = down ? 'OBS 켜기' : 'OBS 다시 켜기';
     if (r.ok) toast(r.already ? '이미 Allmind 옵션으로 켜져 있어요' : down ? 'OBS를 켰어요 — 잠시 후 자동으로 연결돼요' : 'OBS를 다시 켰어요 — 연결되면 클릭 전달·리모컨이 돼요');
     return;
@@ -2192,7 +2192,7 @@ const CHECK_IC = { ok: '✅', warn: '⚠️', bad: '❌', info: 'ℹ️', off: '
 async function runCheck() {
   $('checkRun').disabled = true;
   $('checkSum').textContent = '점검하는 중…'; $('checkSum').className = 'check-sum';
-  const r = await api('preflight');
+  const r = await api('preflight', {}, { timeoutMs: 60000 });
   $('checkRun').disabled = false;
   if (!r.ok) return;
   const t = new Date(r.at);
@@ -2598,10 +2598,10 @@ async function openLoop(id) {
 async function findLoopPoints() {
   const ed = loopEd;
   ed.busy = 'detect'; ed.msg = '곡을 분석하는 중… (몇 초 걸려요)'; renderLoop();
-  const r = await api('bgm/loop/detect', { id: ed.id });
+  const r = await api('bgm/loop/detect', { id: ed.id }, { timeoutMs: 60000 });
   if (loopEd !== ed) return;
   ed.busy = null;
-  if (!r.ok) { ed.msg = r.error || '분석하지 못했어요'; renderLoop(); return; }
+  if (!r.ok) { ed.msg = r.timeout ? '응답이 늦어지고 있어요' : (r.error || '분석하지 못했어요'); renderLoop(); return; }
   if (r.found) {
     Object.assign(ed, { start: r.start, end: r.end, score: r.score, source: r.source, msg: '' });
     ed.found = r.source === 'tag' ? '파일에 적힌 루프 지점을 찾았어요' : `반복 구간을 찾았어요 — 일치도 ${r.score}%`;
@@ -2747,7 +2747,7 @@ $('loopBody').addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-lp]');
   if (!b) return;
   const what = b.dataset.lp;
-  if (what === 'ffmpeg') { const r = await api('bgm/loop/ffmpeg'); if (r.ok) { toast('ffmpeg 준비됐어요'); openLoop(ed.id); } return; }
+  if (what === 'ffmpeg') { const r = await api('bgm/loop/ffmpeg', {}, { timeoutMs: 120000 }); if (r.ok) { toast('ffmpeg 준비됐어요'); openLoop(ed.id); } return; }
   if (what === 'detect') return findLoopPoints();
   if (what === 'listen') {
     const a = $('loopAudio');
@@ -2757,7 +2757,7 @@ $('loopBody').addEventListener('click', async (ev) => {
     return;
   }
   if (what === 'save') {
-    const r = await api('bgm/loop/save', { id: ed.id, start: ed.start, end: ed.end, source: ed.source || 'manual', score: ed.score ?? null });
+    const r = await api('bgm/loop/save', { id: ed.id, start: ed.start, end: ed.end, source: ed.source || 'manual', score: ed.score ?? null }, { timeoutMs: 60000 });
     if (r.ok) { ed.saved = { start: ed.start, end: ed.end }; toast(r.loop.state === 'building' ? '무한 반복 파일을 만들기 시작했어요' : '무한 반복 켰어요'); if (r.loop.state !== 'building' && !r.loop.ready) await api('bgm/loop/enable', { id: ed.id, on: true }); renderLoop(); }
     return;
   }
