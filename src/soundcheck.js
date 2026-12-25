@@ -315,6 +315,7 @@ export class SoundCheck extends EventEmitter {
     this._pendingStartedEvent = null;
     this._startTimer = setTimeout(() => {
       if (!this._isActiveAttempt(attemptId) || this.phase !== 'starting') return;
+      const hadStarted = !!this._pendingStartedEvent;
       this._activeAttempt = 0;
       this._startingRecord = false;
       this._sawStartingEvent = false;
@@ -323,6 +324,9 @@ export class SoundCheck extends EventEmitter {
       this.phase = 'error';
       this.message = 'OBS가 녹화를 시작하지 않았어요';
       this._emit();
+      if (hadStarted) {
+        try { this.onPromote?.(); } catch {}
+      }
     }, START_TIMEOUT_MS);
     this._startTimer.unref?.();
 

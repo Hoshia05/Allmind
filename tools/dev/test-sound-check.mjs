@@ -991,3 +991,132 @@ test('regression (R-H-r2 #4): normal OBS STARTING -> STARTED during StartRecord 
     }
   }
 });
+
+test('regression (R-H-r3 #1): buffered STARTED is promoted when StartRecord times out', async () => {
+  const dir = makeTempDir();
+  const realSetTimeout = globalThis.setTimeout;
+  const startTimeouts = [];
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 10_000) {
+      startTimeouts.push(fn);
+      return realSetTimeout(() => {}, 60_000);
+    }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  try {
+    const obs = makeFakeObs();
+    const obsFile = path.join(dir, 'timeout-started.mkv');
+    fs.writeFileSync(obsFile, 'v');
+    let resolveStartRecord;
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        return new Promise((res) => { resolveStartRecord = res; });
+      }
+    };
+    let promotions = 0;
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      onPromote: () => { promotions += 1; },
+    });
+
+    const startPromise = sc.start();
+    await waitFor(() => typeof resolveStartRecord === 'function' && startTimeouts.length === 1);
+    obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: obsFile });
+    assert.equal(sc.status().phase, 'starting');
+    assert.equal(sc.owns, false);
+    assert.equal(promotions, 0);
+
+    // Fire the StartRecord timeout while STARTED is buffered
+    startTimeouts[0]();
+
+    assert.equal(sc.status().phase, 'error');
+    assert.equal(sc.owns, false);
+    assert.equal(sc._pendingStartedEvent, null);
+    assert.equal(promotions, 1, 'buffered STARTED must be promoted when StartRecord times out');
+
+    resolveStartRecord({});
+    await assert.rejects(() => startPromise, /중단/);
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+    sc.dispose();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression (R-H-r3 #2): stale start timeout callback from aborted attempt does not affect retry', async () => {
+  const dir = makeTempDir();
+  const realSetTimeout = globalThis.setTimeout;
+  const startTimeouts = [];
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 10_000) {
+      startTimeouts.push(fn);
+      return realSetTimeout(() => {}, 60_000);
+    }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  try {
+    const obs = makeFakeObs();
+    const attemptResolvers = [];
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        return new Promise((res, rej) => { attemptResolvers.push({ res, rej }); });
+      }
+    };
+    let promotions = 0;
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 120,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm4a'),
+      onPromote: () => { promotions += 1; },
+    });
+
+    // Attempt 1 enters StartRecord and is aborted while in flight
+    const attempt1 = sc.start();
+    await waitFor(() => attemptResolvers.length === 1 && startTimeouts.length === 1);
+    obs.emit('StreamStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' });
+    assert.equal(sc.status().phase, 'aborted');
+
+    // Attempt 2 starts and buffers its own STARTED event
+    const attempt2File = path.join(dir, 'retry-after-stale-timeout.mkv');
+    fs.writeFileSync(attempt2File, 'v2');
+    const attempt2 = sc.start();
+    await waitFor(() => attemptResolvers.length === 2 && startTimeouts.length === 2);
+    obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: attempt2File });
+
+    // Fire attempt 1's stale timeout callback during attempt 2
+    startTimeouts[0]();
+
+    assert.equal(sc.status().phase, 'starting', 'stale timeout must not change retry phase');
+    assert.equal(sc.owns, false, 'stale timeout must not claim ownership');
+    assert.equal(sc._pendingStartedEvent?.outputPath, attempt2File, 'stale timeout must not clear retry pending STARTED');
+    assert.equal(promotions, 0, 'stale timeout must not promote retry recording');
+
+    // Resolve attempt 1 and attempt 2 cleanly
+    attemptResolvers[0].res({});
+    await assert.rejects(() => attempt1, /중단/);
+    obs.recordPath = attempt2File;
+    attemptResolvers[1].res({});
+    await attempt2;
+    assert.equal(sc.owns, true);
+    assert.equal(sc.status().phase, 'recording');
+    assert.equal(sc.obsFilePath, attempt2File);
+
+    await waitFor(() => sc.status().phase === 'done');
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 1);
+    assert.equal(promotions, 0);
+    sc.dispose();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
