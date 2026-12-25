@@ -78,8 +78,11 @@ let es = null;
 let sseLastAt = 0;
 let sseStaleTimer = null;
 let sseHandlersBound = false;
+let sseDisconnected = false;
 function markSseDisconnected() {
+  sseDisconnected = true;
   $('chips').innerHTML = '<span class="chip bad">Allmind 연결 끊김 — 다시 연결하는 중</span>';
+  window.renderSoundCheck?.();
 }
 function connectEvents() {
   if (es) { try { es.close(); } catch {} es = null; }
@@ -90,7 +93,7 @@ function connectEvents() {
   // Only heartbeat (ping) and state snapshots prove the control path is fresh;
   // non-state traffic (chat/toast/etc.) must not mask a held-back state or dropped ping.
   cur.addEventListener('ping', touch);
-  cur.addEventListener('state', (e) => { touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); });
+  cur.addEventListener('state', (e) => { sseDisconnected = false; touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); window.renderSoundCheck?.(); });
   // the setlist comes separately, only when it changes
   cur.addEventListener('bgmpos', (e) => { if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
   cur.addEventListener('tracks', (e) => { TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });
@@ -2245,7 +2248,135 @@ $('reportBtn').addEventListener('click', () => { $('reportWrap').hidden = false;
 $('reportPick').addEventListener('change', () => showReport($('reportPick').value));
 $('reportClose').addEventListener('click', () => { $('reportWrap').hidden = true; });
 $('reportWrap').addEventListener('click', (ev) => { if (ev.target === $('reportWrap')) $('reportWrap').hidden = true; });
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { $('checkWrap').hidden = true; $('reportWrap').hidden = true; } });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { $('checkWrap').hidden = true; $('reportWrap').hidden = true; $('scWrap').hidden = true; } });
+
+// ---------------- 소리 확인 (15s off-air audio check) ----------------
+(() => {
+  const wrap = $('scWrap');
+  if (!wrap) return;
+  let lastAudioUrl = '';
+  let countdownTimer = null;
+  let localEndsAt = 0;
+  let lastPhase = '';
+
+  function openSc() {
+    wrap.hidden = false;
+    renderSoundCheck();
+  }
+  function closeSc() {
+    wrap.hidden = true;
+  }
+  window.renderSoundCheck = renderSoundCheck;
+
+  function renderSoundCheck() {
+    const sc = S?.soundCheck;
+    if (wrap.hidden) return;
+    $('scConnWarn').hidden = !sseDisconnected;
+    if (!sc) {
+      $('scStart').disabled = true;
+      $('scReason').hidden = false;
+      $('scReason').textContent = 'OBS 상태를 불러오는 중…';
+      return;
+    }
+
+    if (sc.phase === 'recording' && lastPhase !== 'recording') {
+      localEndsAt = Date.now() + (sc.remainingMs || 0);
+    } else if (sc.phase === 'recording') {
+      localEndsAt = Math.min(localEndsAt, Date.now() + (sc.remainingMs || 0) + 1200);
+    }
+    lastPhase = sc.phase;
+
+    const busy = sc.phase === 'starting' || sc.phase === 'recording' || sc.phase === 'stopping' || sc.phase === 'extracting';
+    $('scStart').disabled = !sc.canStart || busy;
+    $('scStart').textContent = busy ? '진행 중…' : '15초 소리 확인 시작';
+
+    $('scReason').hidden = !!sc.canStart || busy;
+    if (!sc.canStart && !busy) $('scReason').textContent = sc.reason || '지금은 소리 확인을 할 수 없어요';
+
+    const showCount = sc.phase === 'recording';
+    $('scCount').hidden = !showCount;
+    if (showCount) {
+      const sec = Math.max(0, Math.ceil((localEndsAt - Date.now()) / 1000));
+      $('scCount').textContent = `${sec}초`;
+      if (!countdownTimer) {
+        countdownTimer = setInterval(() => {
+          if (wrap.hidden || S?.soundCheck?.phase !== 'recording') {
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+            return;
+          }
+          const left = Math.max(0, Math.ceil((localEndsAt - Date.now()) / 1000));
+          $('scCount').textContent = `${left}초`;
+        }, 250);
+      }
+    } else if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+
+    const msgEl = $('scMsg');
+    msgEl.textContent = sc.message || '';
+    msgEl.className = 'sc-msg' + (sc.levelStatus === 'no-signal' || sc.levelStatus === 'clipping' || sc.phase === 'error' || sc.phase === 'aborted' ? ' warn' : sc.levelStatus === 'ok' && sc.phase === 'done' ? ' ok' : '');
+
+    if (sc.phase === 'done' || sc.peakDb != null) {
+      $('scPeak').hidden = false;
+      $('scPeak').textContent = sc.peakDb == null ? '가장 큰 소리: 신호 없음' : `가장 큰 소리: ${sc.peakDb.toFixed(1)} dB`;
+    } else {
+      $('scPeak').hidden = true;
+    }
+
+    const ffBtn = $('scFfmpeg');
+    const ffState = sc.ffmpeg?.state;
+    ffBtn.hidden = !sc.ffmpegMissing && ffState !== 'downloading';
+    if (ffState === 'downloading') {
+      ffBtn.disabled = true;
+      ffBtn.textContent = `ffmpeg 받는 중… ${sc.ffmpeg?.progress ?? 0}%`;
+    } else {
+      ffBtn.disabled = false;
+      ffBtn.textContent = 'ffmpeg 받기';
+    }
+
+    const audioWrap = $('scAudioWrap');
+    const audioEl = $('scAudio');
+    if (sc.audioReady && sc.audioUrl) {
+      audioWrap.hidden = false;
+      if (lastAudioUrl !== sc.audioUrl) {
+        lastAudioUrl = sc.audioUrl;
+        audioEl.src = sc.audioUrl;
+        audioEl.load();
+      }
+    } else {
+      audioWrap.hidden = true;
+    }
+
+    if (sc.obsFileName) {
+      $('scFile').hidden = false;
+      $('scFile').textContent = `OBS 원본 파일: ${sc.obsFileName} (Allmind가 지우지 않았으니 필요 없으면 직접 지워 주세요)`;
+    } else {
+      $('scFile').hidden = true;
+    }
+  }
+
+  for (const id of ['scBtn', 'homeScBtn', 'moreScBtn']) {
+    const el = $(id);
+    if (el) el.addEventListener('click', openSc);
+  }
+  $('scClose').addEventListener('click', closeSc);
+  wrap.addEventListener('click', (ev) => { if (ev.target === wrap) closeSc(); });
+  $('scStart').addEventListener('click', async () => {
+    buzz();
+    $('scStart').disabled = true;
+    const r = await api('sound-check/start', {}, { timeoutMs: 20000 });
+    if (r.ok && r.soundCheck) S.soundCheck = r.soundCheck;
+    renderSoundCheck();
+  });
+  $('scFfmpeg').addEventListener('click', async () => {
+    buzz();
+    $('scFfmpeg').disabled = true;
+    await api('bgm/loop/ffmpeg', {}, { timeoutMs: 120000 });
+    renderSoundCheck();
+  });
+})();
 
 
 // ---------------- 할 일 (오늘 / 창고 / 한 것) ----------------
