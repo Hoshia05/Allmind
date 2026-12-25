@@ -2002,6 +2002,7 @@ $('micBtn').addEventListener('click', async () => {
 function renderHealth(h) {
   const el = $('health');
   el.hidden = !h || !h.live;
+  $('scBtn').hidden = !el.hidden; // the sound check only works off air, and the live bar needs the room (test-livebar)
   if (el.hidden) return;
   el.className = 'health ' + h.level;
   const rate = h.reconnecting ? '재연결 중…' : h.kbps != null ? `${h.kbps.toLocaleString('ko-KR')} kbps` : '송출 중';
