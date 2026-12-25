@@ -56,6 +56,9 @@ export class Chzzk extends EventEmitter {
     const savedDon = loadState('donations', {});
     this.donations = savedDon.list || [];
     this.donationSession = savedDon.session || null;
+    this.donationLastLiveAt = Number(savedDon.lastLiveAt) || 0;
+    this._lastWasLive = false;
+    this._lastDonSaveAt = 0;
     this.readKeys = new Set(savedDon.read || []);
     this.chatState = 'idle'; // idle | connecting | connected | error
     this.chatError = null;
@@ -159,13 +162,34 @@ export class Chzzk extends EventEmitter {
         }
       } catch (e) { if (!this.statsErrLogged) { this.statsErrLogged = true; console.log(`[chzzk] opt-in live stats failed: ${e.message}`); } }
     }
-    if (live && openDate && !sameSession(openDate, this.donationSession)) {
-      if (this.donationSession) {
-        this.donations = [];
-        this.readKeys.clear();
-        this.emit('donations-reset');
+    const now = Date.now();
+    if (live && openDate) {
+      const same = openDate === this.donationSession
+        || sameSession(openDate, this.donationSession)
+        || (this.donationLastLiveAt > 0 && now - this.donationLastLiveAt <= 5 * 60000);
+      if (!same) {
+        if (this.donationSession) {
+          this.donations = [];
+          this.readKeys.clear();
+          this.emit('donations-reset');
+        }
+        this.donationSession = openDate;
+        this.donationLastLiveAt = now;
+        this._lastDonSaveAt = now;
+        this._saveDonations();
+      } else {
+        this.donationSession = openDate;
+        this.donationLastLiveAt = now;
+        if (!this._lastWasLive || now - this._lastDonSaveAt > 60000) {
+          this._lastDonSaveAt = now;
+          this._saveDonations();
+        }
       }
-      this.donationSession = openDate;
+      this._lastWasLive = true;
+    } else if (this._lastWasLive) {
+      this._lastWasLive = false;
+      this.donationLastLiveAt = now;
+      this._lastDonSaveAt = now;
       this._saveDonations();
     }
     if (live && viewers != null) {
@@ -583,7 +607,12 @@ export class Chzzk extends EventEmitter {
   }
 
   _saveDonations() {
-    saveState('donations', { session: this.donationSession, list: this.donations, read: [...this.readKeys] });
+    saveState('donations', {
+      session: this.donationSession,
+      lastLiveAt: this.donationLastLiveAt || 0,
+      list: this.donations,
+      read: [...this.readKeys],
+    });
   }
 
   donationList() {

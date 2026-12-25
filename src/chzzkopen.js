@@ -8,7 +8,7 @@
 // so every refresh stores the new one.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { loadState, saveState } from './config.js';
+import { loadState, saveState, saveStateNow } from './config.js';
 import { fetchRetry } from './google.js';
 
 export class ChzzkOpen extends EventEmitter {
@@ -19,7 +19,15 @@ export class ChzzkOpen extends EventEmitter {
     this.pending = new Map();
     this.error = null;
     this.refreshing = null;
-    this._refreshReplyLost = false;
+    this._refreshReplyLost = !!this.auth?.refreshAmbiguous;
+  }
+
+  _setRefreshAmbiguous(flag) {
+    this._refreshReplyLost = !!flag;
+    if (!this.auth) return;
+    if (flag) this.auth.refreshAmbiguous = true;
+    else delete this.auth.refreshAmbiguous;
+    saveStateNow('chzzk-auth', this.auth);
   }
 
   get cfg() { return this.config.chzzkOpen || {}; }
@@ -68,8 +76,9 @@ export class ChzzkOpen extends EventEmitter {
   }
 
   async _token(body) {
-    // Single-use refresh tokens must not be retried blindly after a lost reply / timeout.
-    const tries = body.grantType === 'refresh_token' ? 1 : 4;
+    // Single-use refresh tokens must not be retried blindly after a lost reply / timeout / 5xx.
+    const isRefresh = body.grantType === 'refresh_token';
+    const tries = isRefresh ? 1 : 4;
     let res;
     try {
       res = await fetchRetry(`${this.apiBase}/auth/v1/token`, {
@@ -78,20 +87,25 @@ export class ChzzkOpen extends EventEmitter {
         body: JSON.stringify({ clientId: this.cfg.clientId, clientSecret: this.cfg.clientSecret, ...body }),
       }, tries);
     } catch (e) {
-      if (body.grantType === 'refresh_token') this._refreshReplyLost = true;
+      if (isRefresh) this._setRefreshAmbiguous(true);
       throw e;
     }
     const j = await res.json().catch(() => ({}));
     const c = j.content || j;
-    if (!res.ok || !c.accessToken) throw Object.assign(new Error(j.message || `HTTP ${res.status}`), { status: res.status });
-    if (body.grantType === 'refresh_token') this._refreshReplyLost = false;
-    this.auth = {
+    if (!res.ok || !c.accessToken) {
+      if (isRefresh && (res.status >= 500 || (res.ok && !c.accessToken))) this._setRefreshAmbiguous(true);
+      throw Object.assign(new Error(j.message || `HTTP ${res.status}`), { status: res.status });
+    }
+    if (isRefresh) this._refreshReplyLost = false;
+    const nextAuth = {
       ...(this.auth || {}),
       accessToken: c.accessToken,
       refreshToken: c.refreshToken || this.auth?.refreshToken,
       expiresAt: Date.now() + (Number(c.expiresIn) || 86400) * 1000,
       refreshUntil: Date.now() + 30 * 86400000,
     };
+    delete nextAuth.refreshAmbiguous;
+    this.auth = nextAuth;
     saveState('chzzk-auth', this.auth);
   }
 
@@ -118,6 +132,7 @@ export class ChzzkOpen extends EventEmitter {
 
   async logout() {
     const t = this.auth?.refreshToken;
+    this._refreshReplyLost = false;
     this.auth = null;
     saveState('chzzk-auth', null);
     this.emit('change');

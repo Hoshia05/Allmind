@@ -13,6 +13,7 @@ import { parseFrame } from './jsonframe.js';
 const SKIP = /넘기기|건너뛰기|스킵/;
 // while paused the real 리모컨 shows "알림 재시작" (owner's log 2026-11-01), older UIs "알림 재개"
 const PAUSE = /알림\s*(정지|재개|재시작|시작|켜기|끄기)/;
+const isPausedLabel = (label) => /재개|재시작|시작|켜기/.test(label || '');
 
 // The playing 영도 in the list has a round green button with a stop square
 // (others have purple play buttons). It has no text, so look for a stop-ish
@@ -313,7 +314,24 @@ export class ChzzkRemote extends EventEmitter {
   }
 
   togglePause() {
-    return this._press(PAUSE, '알림 정지');
+    return this.setPaused();
+  }
+
+  async setPaused(desired) {
+    if (this._pausePending) throw new Error('알림 정지/재개 요청이 이미 처리 중이에요');
+    this._pausePending = true;
+    try {
+      const buttons = this.state?.buttons || [];
+      const curLabel = buttons.find((b) => PAUSE.test(b)) || null;
+      if (typeof desired === 'boolean' && curLabel) {
+        const curPaused = isPausedLabel(curLabel);
+        if (curPaused === desired) return { pressed: null, already: true, paused: curPaused };
+      }
+      const r = await this._press(PAUSE, '알림 정지');
+      return { ...r, paused: typeof desired === 'boolean' ? desired : !isPausedLabel(r.pressed) };
+    } finally {
+      this._pausePending = false;
+    }
   }
 
   // Stops the 영도 that's playing right now (the 리모컨's green ■ button).

@@ -23,7 +23,7 @@ async function api(path, body = {}, { timeoutMs = 12000 } = {}) {
     return data;
   } catch (e) {
     toast(e?.name === 'AbortError' ? '응답이 늦어지고 있어요' : 'Allmind에 연결할 수 없어요', true);
-    return { ok: false, timeout: e?.name === 'AbortError' };
+    return { ok: false, timeout: e?.name === 'AbortError', networkError: e?.name !== 'AbortError' };
   } finally {
     clearTimeout(t);
   }
@@ -87,23 +87,25 @@ function connectEvents() {
   es = cur;
   const touch = () => { sseLastAt = Date.now(); };
   touch();
+  // Only heartbeat (ping) and state snapshots prove the control path is fresh;
+  // non-state traffic (chat/toast/etc.) must not mask a held-back state or dropped ping.
   cur.addEventListener('ping', touch);
   cur.addEventListener('state', (e) => { touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); });
   // the setlist comes separately, only when it changes
-  cur.addEventListener('bgmpos', (e) => { touch(); if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
-  cur.addEventListener('tracks', (e) => { touch(); TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });
-  cur.addEventListener('health', (e) => { touch(); renderHealth(JSON.parse(e.data)); });
-  cur.addEventListener('level', (e) => { touch(); renderLevel(JSON.parse(e.data)); });
-  cur.addEventListener('toast', (e) => { touch(); const d = JSON.parse(e.data); toast(d.text, !!d.bad, d.long); });
-  cur.addEventListener('chat-history', (e) => { touch(); chatReset(JSON.parse(e.data)); });
-  cur.addEventListener('fps', (e) => { touch(); renderFps(JSON.parse(e.data)); });
-  cur.addEventListener('chat', (e) => { touch(); chatAdd(JSON.parse(e.data)); });
-  cur.addEventListener('todo', (e) => { touch(); window.todoState?.(JSON.parse(e.data)); });
-  cur.addEventListener('todo-start', (e) => { touch(); window.todoReminder?.(JSON.parse(e.data)); });
-  cur.addEventListener('chat-update', (e) => { touch(); chatUpdate(JSON.parse(e.data)); });
-  cur.addEventListener('donations-history', (e) => { touch(); donReset(JSON.parse(e.data)); });
-  cur.addEventListener('donations', (e) => { touch(); donAdd(JSON.parse(e.data)); });
-  cur.addEventListener('donation-read', (e) => { touch(); donRead(JSON.parse(e.data)); });
+  cur.addEventListener('bgmpos', (e) => { if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
+  cur.addEventListener('tracks', (e) => { TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });
+  cur.addEventListener('health', (e) => { renderHealth(JSON.parse(e.data)); });
+  cur.addEventListener('level', (e) => { renderLevel(JSON.parse(e.data)); });
+  cur.addEventListener('toast', (e) => { const d = JSON.parse(e.data); toast(d.text, !!d.bad, d.long); });
+  cur.addEventListener('chat-history', (e) => { chatReset(JSON.parse(e.data)); });
+  cur.addEventListener('fps', (e) => { renderFps(JSON.parse(e.data)); });
+  cur.addEventListener('chat', (e) => { chatAdd(JSON.parse(e.data)); });
+  cur.addEventListener('todo', (e) => { window.todoState?.(JSON.parse(e.data)); });
+  cur.addEventListener('todo-start', (e) => { window.todoReminder?.(JSON.parse(e.data)); });
+  cur.addEventListener('chat-update', (e) => { chatUpdate(JSON.parse(e.data)); });
+  cur.addEventListener('donations-history', (e) => { donReset(JSON.parse(e.data)); });
+  cur.addEventListener('donations', (e) => { donAdd(JSON.parse(e.data)); });
+  cur.addEventListener('donation-read', (e) => { donRead(JSON.parse(e.data)); });
   cur.onerror = () => {
     if (cur !== es) return;
     markSseDisconnected();
@@ -719,20 +721,35 @@ $('donPopPause').addEventListener('click', () => $('rcPause').click());
 $('donPopOpen').addEventListener('click', () => { setDonPop(false); openRemoteWindow(); });
 document.addEventListener('click', (ev) => { if (!$('donPop').hidden && !$('donPopWrap').contains(ev.target)) setDonPop(false); });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('donPop').hidden) { setDonPop(false); $('remoteBtn').focus(); } });
-async function remotePress(path) {
+async function remotePress(path, body = {}) {
   buzz();
   const r = S.remote;
   if (!r.connected) return toast(`${r.error || '치지직 리모컨에 연결되지 않음'} — 방송 PC의 Allmind 창에서 설정 방법을 확인하세요`, true);
   if (r.needsLogin) return toast('OBS의 치지직 리모컨 독에서 네이버에 로그인해 주세요', true);
-  const res = await api(path);
-  if (res.ok) toast(`리모컨: "${res.pressed}" 눌렀어요`);
+  const res = await api(path, body);
+  if (res.ok) {
+    if (res.already) toast(`이미 알림이 ${res.paused ? '정지돼' : '켜져'} 있어요`);
+    else toast(`리모컨: "${res.pressed}" 눌렀어요`);
+  }
+  return res;
+}
+let rcPausePending = false;
+async function toggleRemotePause() {
+  if (rcPausePending || !S?.remote) return;
+  rcPausePending = true;
+  const paused = /재개|재시작|시작|켜기/.test(S.remote.pauseLabel || '');
+  try {
+    await remotePress('remote/pause', { paused: !paused });
+  } finally {
+    rcPausePending = false;
+  }
 }
 $('rcSkip').addEventListener('click', () => remotePress('remote/skip'));
 $('rcStop').addEventListener('click', () => {
   if (S.remote.connected && !S.remote.needsLogin && !S.remote.videoPlaying) return toast('지금 재생 중인 영도가 없어요');
   remotePress('remote/stop');
 });
-$('rcPause').addEventListener('click', () => remotePress('remote/pause'));
+$('rcPause').addEventListener('click', toggleRemotePause);
 $('skipBtn').addEventListener('click', async () => {
   const r = await api('donation/skip');
   if (r.ok && !r.skipped) toast('스킵 버튼이 아직 없어요');
@@ -762,7 +779,18 @@ $('fullBtn').addEventListener('click', () => {
 $('fsExit').addEventListener('click', () => setPseudoFs(false));
 
 // ---------------- BGM controls ----------------
-$('playBtn').addEventListener('click', () => { buzz(); api('bgm/toggle'); });
+let bgmTogglePending = false;
+async function toggleBgm() {
+  if (bgmTogglePending || !S?.bgm) return;
+  bgmTogglePending = true;
+  const desired = !S.bgm.media?.playing;
+  try {
+    await api('bgm/toggle', { playing: desired });
+  } finally {
+    bgmTogglePending = false;
+  }
+}
+$('playBtn').addEventListener('click', () => { buzz(); toggleBgm(); });
 $('prevBtn').addEventListener('click', () => { buzz(); api('bgm/prev'); });
 $('nextBtn').addEventListener('click', () => { buzz(); api('bgm/next'); });
 $('vol').addEventListener('input', () => { $('volVal').textContent = `${$('vol').value} dB`; });
@@ -1101,7 +1129,7 @@ document.addEventListener('keydown', (ev) => {
   if (!S?.shortcuts) return; // off unless turned on in the settings window
   // never while typing: any text field (even one without type="text"), select, editable element, or an IME composition
   if (ev.isComposing || ev.target.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=range]), textarea, select, [contenteditable]')) return;
-  if (ev.code === 'Space') { ev.preventDefault(); api('bgm/toggle'); }
+  if (ev.code === 'Space') { ev.preventDefault(); toggleBgm(); }
   if (ev.key === 'n' || ev.key === 'N') api('bgm/next');
   if (ev.key === 's' || ev.key === 'S') $('skipBtn').click();
   if (ev.key === 'f' || ev.key === 'F') $('fullBtn').click();
@@ -2040,17 +2068,20 @@ function flashMark() {
   b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
 }
 let markBusy = false;
+let pendingMarkReqId = null;
 async function markNow() {
   if (!S?.marks?.recording) return toast('녹화 중이 아니에요', true);
   if (markBusy) return;
   markBusy = true;
   buzz();
   flashMark();
+  const reqId = pendingMarkReqId || (pendingMarkReqId = makeReqId());
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 12000);
   try {
-    const r = await fetch('api/mark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reqId: makeReqId() }), signal: ac.signal });
+    const r = await fetch('api/mark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reqId }), signal: ac.signal });
     const j = await r.json();
+    pendingMarkReqId = null;
     if (j.ok) toast(`⭐ ${fmtT(j.t)} 마크 (${j.count})`);
     else toast(j.reason === 'not recording' ? '녹화 중이 아니에요' : `마크 실패: ${j.reason}`, true);
   } catch (e) { toast(e?.name === 'AbortError' ? '응답이 늦어지고 있어요' : 'Allmind에 연결할 수 없어요', true); }
@@ -2689,13 +2720,19 @@ setInterval(() => { if (loopEd && !$('loopWrap').hidden && !document.activeEleme
       ? (l.error ? `마지막: 실패 — ${l.error}` : `마지막: 파트 ${l.from} → ${l.part} (${l.ms}ms)${l.youtube && !l.youtube.ok ? ` · 유튜브: ${l.youtube.error}` : ''}`)
       : '';
   }
+  let pendingSplit = null;
   async function doSplit(mode) {
     $('splitErr').hidden = true;
     const title = $('splitTitle').value.trim();
     if (!title) { toast('다음 파트의 제목을 적어 주세요', true); $('splitTitle').focus(); return; }
+    if (!pendingSplit || pendingSplit.title !== title || pendingSplit.mode !== mode) {
+      pendingSplit = { reqId: makeReqId(), title, mode };
+    }
+    const { reqId } = pendingSplit;
     $('splitNote').textContent = '나누는 중…';
-    const r = await api('record/split', { title, mode, reqId: makeReqId() }, { timeoutMs: 30000 });
+    const r = await api('record/split', { title, mode, reqId }, { timeoutMs: 30000 });
     $('splitNote').textContent = '';
+    if (!r.timeout && !r.networkError) pendingSplit = null;
     if (r.ok) {
       $('splitTitle').value = '';
       toast(`✂ 파트 ${r.split.part} 시작했어요${r.split.youtube && !r.split.youtube.ok ? ` — ${r.split.youtube.error}` : ''}`, !!(r.split.youtube && !r.split.youtube.ok));

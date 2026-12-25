@@ -2,6 +2,8 @@
 // Serves the dashboard (open it from the main PC) and a small launcher /
 // settings window that only works on the stream PC itself.
 import { onObsReconnect } from './obsreconnect.js';
+import { createReqIdDeduper } from './reqid.js';
+import { createSseHub } from './sse.js';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -433,49 +435,7 @@ async function main() {
     ] : [];
     return [...own, ...(config.links || []).filter((l) => !PLACEHOLDER.has(l.url))];
   }
-  const DROPPABLE_SSE = new Set(['level', 'fps', 'health', 'bgmpos', 'ping']);
-  const clientMeta = new WeakMap();
-  const getClientMeta = (res) => {
-    let m = clientMeta.get(res);
-    if (!m) { m = { busy: false, busySince: 0, pendingState: null }; clientMeta.set(res, m); }
-    return m;
-  };
-  const dropStuckClient = (res) => {
-    clients.delete(res);
-    try { res.destroy(); } catch {}
-  };
-  const writeSse = (res, payload, meta) => {
-    const ok = res.write(payload);
-    if (!ok && !meta.busy) {
-      meta.busy = true;
-      meta.busySince = Date.now();
-      res.once('drain', () => {
-        meta.busy = false;
-        meta.busySince = 0;
-        if (meta.pendingState) {
-          const st = meta.pendingState;
-          meta.pendingState = null;
-          if (clients.has(res)) writeSse(res, st, meta);
-        }
-      });
-    }
-  };
-  const sendAll = (event, data) => {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    const now = Date.now();
-    for (const res of [...clients]) {
-      const meta = getClientMeta(res);
-      if (meta.busy && now - meta.busySince > 60000) {
-        dropStuckClient(res);
-        continue;
-      }
-      if (meta.busy) {
-        if (DROPPABLE_SSE.has(event)) continue;
-        if (event === 'state') { meta.pendingState = payload; continue; }
-      }
-      writeSse(res, payload, meta);
-    }
-  };
+  const { sendAll } = createSseHub({ clients });
   let stateTimer = null;
   const stateChanged = () => {
     if (stateTimer) return;
@@ -907,19 +867,7 @@ async function main() {
 
   // ---------- API ----------
   // Dedupe retried mark/split requests from slow lines using a bounded request-id cache.
-  const reqIdCache = new Map(); // reqId -> { at, ok, body }
-  const dedupeReqId = async (reqId, fn) => {
-    const id = reqId ? String(reqId).slice(0, 80) : '';
-    if (!id) return fn();
-    const now = Date.now();
-    for (const [k, v] of reqIdCache) if (now - v.at > 5 * 60000) reqIdCache.delete(k);
-    if (reqIdCache.size > 200) reqIdCache.delete(reqIdCache.keys().next().value);
-    const hit = reqIdCache.get(id);
-    if (hit) return hit.value;
-    const value = await fn();
-    reqIdCache.set(id, { at: now, value });
-    return value;
-  };
+  const dedupeReqId = createReqIdDeduper();
   const routes = {
     // 🔁 무한 루프 (bgmloop.js) — a track id is a path inside the music folder, so only setlist ids are accepted
     'POST /api/bgm/loop/detect': (b) => bgm.loops.detect(loopId(b.id)),
@@ -949,7 +897,7 @@ async function main() {
     'POST /api/program/quality': (b) => program.setQuality(b.quality),
     'POST /api/chzzk/channel': (b) => chzzk.setChannel(b.channel),
     'POST /api/remote/skip': () => remote.skip(),
-    'POST /api/remote/pause': () => remote.togglePause(),
+    'POST /api/remote/pause': (b) => (typeof b?.paused === 'boolean' ? remote.setPaused(b.paused) : remote.togglePause()),
     'POST /api/remote/stop': () => remote.stopVideo(),
     'POST /api/remote/donation-active': (b) => remote.setDonationActive(b.type, b.active),
     'POST /api/remote/donations': async () => ({ donations: await remote.refreshDonations() }),
