@@ -973,7 +973,7 @@ test('trip-release #1: slow api() calls use extended timeouts and do not report 
     assert.match(app, re, `api('${route}') should use timeoutMs: ${ms}`);
   }
   const ffmpegCalls = app.match(/api\('bgm\/loop\/ffmpeg'[^;]+/g) || [];
-  assert.equal(ffmpegCalls.length, 2, 'expected two bgm/loop/ffmpeg calls');
+  assert.equal(ffmpegCalls.length, 1, 'expected one bgm/loop/ffmpeg call');
   for (const call of ffmpegCalls) {
     assert.match(call, /timeoutMs:\s*120000\b/, `expected 120000ms timeout on: ${call}`);
   }
@@ -1060,7 +1060,7 @@ test('trip-release #3: relaunchObs and startObs share a single-flight guard', as
   assert.deepEqual(r1, r3);
 });
 
-test('trip-release #5: OBS disconnect clears stale health chip and restores sound check button', () => {
+test('trip-release #5: OBS disconnect clears the stale health chip', () => {
   // 1. Studio emits health: null on OBS disconnect
   const obs = new EventEmitter();
   obs.connected = true;

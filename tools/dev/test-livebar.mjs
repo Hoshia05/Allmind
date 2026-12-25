@@ -25,15 +25,11 @@ try {
         renderHealth(h);
         out[k] = { h: bar.getBoundingClientRect().height, over: bar.scrollWidth - bar.clientWidth };
       }
-      out.scLive = !document.getElementById('scBtn').hidden;
-      renderHealth({ live: false });
-      out.scOffAir = !document.getElementById('scBtn').hidden;
       return out;
     }, health);
     assert.equal(r.warn.h, r.ok.h, `${width}px: warn changed the live bar height`);
     assert.equal(r.bad.h, r.ok.h, `${width}px: bad changed the live bar height`);
-    assert.deepEqual([r.scLive, r.scOffAir], [false, true], `${width}px: 소리 확인 shows only off air`);
-    for (const k of Object.keys(health)) assert.ok(r[k].over <= 0, `${width}px ${k}: live bar overflows by ${r[k].over}px`);
+    for (const k of Object.keys(r)) assert.ok(r[k].over <= 0, `${width}px ${k}: live bar overflows by ${r[k].over}px`);
     if (width >= 1760) assert.ok(r.ok.h < 60, `${width}px: live bar should be one line`);
     console.log(`ok ${width}px`, JSON.stringify(r));
     await page.close();

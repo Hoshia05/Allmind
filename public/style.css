@@ -1077,13 +1077,6 @@ body.xy-open .layout { display: none !important; }
 .out-split .btn.armed { border-color: var(--warn); color: var(--warn); }
 .out-warn { font-size: 12.5px; line-height: 1.5; color: var(--warn); }
 .out-warn a { color: inherit; cursor: pointer; text-decoration: underline; }
-.sc-sheet { display: flex; flex-direction: column; gap: 10px; }
-.sc-count { font-size: 36px; font-weight: 700; text-align: center; padding: 8px 0; color: var(--accent, #39d2c0); font-variant-numeric: tabular-nums; }
-.sc-msg { font-size: 13.5px; line-height: 1.5; }
-.sc-msg.warn { color: var(--warn); }
-.sc-msg.ok { color: var(--ok, #4ad991); }
-.sc-audio-wrap audio { width: 100%; margin-top: 4px; }
-.sc-file { word-break: break-all; }
 
 /* ---------- OBS panel ---------- */
 .obs-panel { flex: none; display: flex; flex-direction: column; min-height: 0; }
