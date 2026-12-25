@@ -38,7 +38,10 @@ function makeFakeObs({ connected = true, streaming = false, recording = false } 
     if (type === 'GetRecordDirectory') return { recordDirectory: obs.recordPath ? path.dirname(obs.recordPath) : os.tmpdir() };
     if (type === 'StartRecord') {
       obs.recordActive = true;
-      queueMicrotask(() => obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: obs.recordPath }));
+      queueMicrotask(() => {
+        obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+        obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: obs.recordPath });
+      });
       return {};
     }
     if (type === 'StopRecord') {
@@ -480,8 +483,23 @@ test('audio endpoint supports Range requests for Safari/Chrome and returns 404/4
     const r404 = await fetch(base);
     assert.equal(r404.status, 404);
 
-    // Write 26 bytes with Allmind-owned prefix and recreate instance to test discovery
-    fs.writeFileSync(path.join(scDir, 'allmind-sound-check-range-test.m4a'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    // Generate 26 bytes via real sound check so manifest tracks provenance across restart
+    const obsFile = path.join(dir, 'range.mkv');
+    fs.writeFileSync(obsFile, 'v');
+    obs.recordPath = obsFile;
+    sc.dispose();
+    sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+    });
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'done');
+
+    // Recreate instance to verify manifest-backed reload without filename pattern scanning
     sc.dispose();
     sc = new SoundCheck({
       obs,
@@ -739,5 +757,237 @@ test('regression: synchronous STARTED emitted inside StartRecord still completes
     sc.dispose();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression (R-H-r2 #1): stream STOPPING/STOPPED during pre-flight aborts and refuses StartRecord', async () => {
+  for (const state of ['OBS_WEBSOCKET_OUTPUT_STOPPING', 'OBS_WEBSOCKET_OUTPUT_STOPPED']) {
+    const dir = makeTempDir();
+    try {
+      const obs = makeFakeObs();
+      let resolveStatus;
+      obs.onCall = (type) => {
+        if (type === 'GetStreamStatus') {
+          return new Promise((r) => { resolveStatus = r; });
+        }
+        if (type === 'GetRecordStatus') {
+          return Promise.resolve({ outputActive: false, outputPaused: false, outputDuration: 0 });
+        }
+      };
+      const sc = new SoundCheck({
+        obs,
+        studio: { mic: { name: 'Mic', ok: true } },
+        bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+        dataDir: dir,
+        durationMs: 60,
+      });
+
+      const genBefore = sc._eventGen;
+      const startPromise = sc.start();
+      await waitFor(() => typeof resolveStatus === 'function');
+      obs.emit('StreamStateChanged', { outputActive: false, outputState: state });
+      assert.ok(sc._eventGen > genBefore, `expected _eventGen bump on ${state}`);
+      resolveStatus({ outputActive: false, outputDuration: 0 });
+
+      await assert.rejects(() => startPromise, /방송|중단/);
+      assert.equal(sc.status().phase, 'aborted');
+      assert.equal(obs.calls.filter((c) => c.type === 'StartRecord').length, 0);
+      assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+      sc.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('regression (R-H-r2 #2): untracked allmind-sound-check-*.m4a is never discovered, served, or deleted', async () => {
+  const dir = makeTempDir();
+  try {
+    const scDir = path.join(dir, 'sound-check');
+    fs.mkdirSync(scDir, { recursive: true });
+    const untracked = path.join(scDir, 'allmind-sound-check-foreign-1234.m4a');
+    fs.writeFileSync(untracked, 'foreign-audio-data');
+
+    const obs = makeFakeObs();
+    const obsFile = path.join(dir, 'prov.mkv');
+    fs.writeFileSync(obsFile, 'v');
+    obs.recordPath = obsFile;
+
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'owned-1'),
+    });
+
+    assert.equal(sc.audioPath(), null, 'untracked file must not be discovered on startup');
+    assert.equal(sc.status().audioReady, false);
+
+    // Run two real sound checks: second replaces first, untracked file stays untouched
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'done');
+    const firstOwned = sc.audioPath();
+    assert.ok(firstOwned && firstOwned !== untracked);
+    assert.equal(fs.existsSync(untracked), true, 'untracked file must never be deleted on first run');
+
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'done');
+    const secondOwned = sc.audioPath();
+    assert.ok(secondOwned && secondOwned !== firstOwned && secondOwned !== untracked);
+    assert.equal(fs.existsSync(firstOwned), false, 'tracked prior file should be cleaned up');
+    assert.equal(fs.existsSync(untracked), true, 'untracked file must never be deleted on subsequent run');
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression (R-H-r2 #3): late StartRecord resolve/reject from aborted attempt cannot corrupt retry state', async () => {
+  for (const settleLate of ['resolve', 'reject']) {
+    const dir = makeTempDir();
+    try {
+      const obs = makeFakeObs();
+      const attemptResolvers = [];
+      let callCount = 0;
+      obs.onCall = (type) => {
+        if (type === 'StartRecord') {
+          callCount += 1;
+          return new Promise((res, rej) => {
+            attemptResolvers.push({ res, rej, n: callCount });
+          });
+        }
+      };
+
+      const sc = new SoundCheck({
+        obs,
+        studio: { mic: { name: 'Mic', ok: true } },
+        bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+        dataDir: dir,
+        durationMs: 120,
+        extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm4a'),
+      });
+
+      // Attempt 1 enters StartRecord and gets aborted while StartRecord is still in flight
+      const attempt1 = sc.start();
+      await waitFor(() => attemptResolvers.length === 1);
+      obs.emit('StreamStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' });
+      assert.equal(sc.status().phase, 'aborted');
+
+      // Attempt 2 starts and receives its own buffered STARTED event while StartRecord #2 is in flight
+      const attempt2File = path.join(dir, 'attempt2.mkv');
+      fs.writeFileSync(attempt2File, 'v2');
+      const attempt2 = sc.start();
+      await waitFor(() => attemptResolvers.length === 2);
+      obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+      obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: attempt2File });
+
+      // Attempt 1's stale StartRecord settles now
+      if (settleLate === 'resolve') {
+        attemptResolvers[0].res({});
+      } else {
+        attemptResolvers[0].rej(new Error('stale failure'));
+      }
+      await assert.rejects(() => attempt1, /중단/);
+
+      // Attempt 2 MUST remain intact: still starting, owns=false, pending STARTED NOT consumed
+      assert.equal(sc.status().phase, 'starting', `late ${settleLate} must not alter retry phase`);
+      assert.equal(sc.owns, false, `late ${settleLate} must not claim ownership for retry`);
+      assert.equal(sc._pendingStartedEvent?.outputPath, attempt2File, `late ${settleLate} must not consume retry pending STARTED`);
+
+      // Now Attempt 2's StartRecord resolves and takes ownership cleanly
+      obs.recordPath = attempt2File;
+      attemptResolvers[1].res({});
+      await attempt2;
+      assert.equal(sc.owns, true);
+      assert.equal(sc.status().phase, 'recording');
+      assert.equal(sc.obsFilePath, attempt2File);
+
+      // Finish Attempt 2 cleanly via its own duration timer -> StopRecord -> extracting -> done
+      await waitFor(() => sc.status().phase === 'done');
+      assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 1);
+      sc.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('regression (R-H-r2 #4): normal OBS STARTING -> STARTED during StartRecord succeeds; duplicate/invalid STARTING aborts', async () => {
+  // Case A: STARTING and STARTED both arrive while StartRecord is still in flight
+  {
+    const dir = makeTempDir();
+    try {
+      const obs = makeFakeObs();
+      const obsFile = path.join(dir, 'starting-started.mkv');
+      fs.writeFileSync(obsFile, 'v');
+      let resolveStartRecord;
+      obs.onCall = (type) => {
+        if (type === 'StartRecord') {
+          return new Promise((res) => { resolveStartRecord = res; });
+        }
+      };
+      const sc = new SoundCheck({
+        obs,
+        studio: { mic: { name: 'Mic', ok: true } },
+        bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+        dataDir: dir,
+        durationMs: 60,
+        extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm4a'),
+      });
+
+      const startPromise = sc.start();
+      await waitFor(() => typeof resolveStartRecord === 'function');
+      obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+      assert.equal(sc.status().phase, 'starting', 'normal STARTING must not abort');
+      assert.equal(sc.owns, false, 'STARTING must not claim ownership yet');
+      obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: obsFile });
+      assert.equal(sc.status().phase, 'starting', 'STARTED must still wait for StartRecord to resolve');
+      assert.equal(sc.owns, false);
+
+      resolveStartRecord({});
+      await startPromise;
+      await waitFor(() => sc.status().phase === 'done');
+      assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 1);
+      sc.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Case B: Duplicate STARTING while StartRecord is in flight aborts as external change
+  {
+    const dir = makeTempDir();
+    try {
+      const obs = makeFakeObs();
+      let resolveStartRecord;
+      obs.onCall = (type) => {
+        if (type === 'StartRecord') {
+          return new Promise((res) => { resolveStartRecord = res; });
+        }
+      };
+      const sc = new SoundCheck({
+        obs,
+        studio: { mic: { name: 'Mic', ok: true } },
+        bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+        dataDir: dir,
+        durationMs: 60,
+      });
+
+      const startPromise = sc.start();
+      await waitFor(() => typeof resolveStartRecord === 'function');
+      obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+      assert.equal(sc.status().phase, 'starting');
+      obs.emit('RecordStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' });
+      assert.equal(sc.status().phase, 'aborted');
+      resolveStartRecord({});
+      await assert.rejects(() => startPromise, /중단/);
+      assert.equal(sc.owns, false);
+      assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+      sc.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
