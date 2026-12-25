@@ -103,6 +103,16 @@ export class Studio extends EventEmitter {
     return this.mic.muted;
   }
 
+  async setMicMuted(muted) {
+    if (!this.mic.ok) throw new Error(this.mic.error || '마이크 소스를 찾을 수 없어요');
+    const want = !!muted;
+    if (this.mic.muted === want) return this.mic.muted;
+    await this.obs.call('SetInputMute', { inputName: this.mic.name, inputMuted: want });
+    this.mic.muted = want;
+    this.emit('change');
+    return this.mic.muted;
+  }
+
   // mic level for the 10 Hz meter event: peak since the last call, in dB
   micDb() {
     const p = this.micPeak;

@@ -20,16 +20,25 @@ export class ObsPanel extends EventEmitter {
     this.items = new Map();  // key → { scene, source, id, enabled, ok }
     this.audio = new Map();  // name → { name, muted, db, ok }
     this.peaks = new Map();  // name → highest level since the last read (linear)
-    this.stream = { active: false, reconnecting: false, busy: false };
+    this.stream = { active: false, reconnecting: false, busy: false, starting: false };
     this.record = { active: false, paused: false, busy: false };
     this._resetMaps();
 
     obs.on('connected', () => this._load());
-    obs.on('disconnected', () => { this._resetMaps(); this.stream.active = false; this.record.active = false; this._changed(); });
+    obs.on('disconnected', () => { this._resetMaps(); this.stream.active = false; this.stream.starting = false; this.record.active = false; this._changed(); });
     obs.on('StreamStateChanged', ({ outputActive, outputState }) => {
+      const s = outputState || '';
+      const wasStarting = this.stream.starting;
       this.stream.active = !!outputActive;
-      this.stream.reconnecting = /RECONNECTING$/.test(outputState || '');
-      if (/(STARTED|STOPPED|RECONNECTED)$/.test(outputState || '')) this.stream.busy = false;
+      this.stream.reconnecting = /RECONNECTING$/.test(s);
+      if (/STARTING$/.test(s)) this.stream.starting = true;
+      if (/STARTED$/.test(s)) { this.stream.starting = false; this.stream.busy = false; }
+      else if (/RECONNECTED$/.test(s)) this.stream.busy = false;
+      else if (/STOPPED$/.test(s)) {
+        this.stream.starting = false;
+        this.stream.busy = false;
+        if (wasStarting) this.emit('stream-failed');
+      }
       this._changed();
     });
     obs.on('RecordStateChanged', ({ outputActive, outputState }) => {
@@ -149,15 +158,18 @@ export class ObsPanel extends EventEmitter {
     const req = map[what]?.[action];
     if (!req) throw new Error('알 수 없는 동작이에요');
     const o = what === 'stream' ? this.stream : this.record;
+    if (o.busy) throw new Error(what === 'stream' ? '방송 상태를 바꾸는 중이에요' : '녹화 상태를 바꾸는 중이에요');
     if (action === 'start' && o.active) throw new Error(what === 'stream' ? '이미 방송 중이에요' : '이미 녹화 중이에요');
     if (action !== 'start' && !o.active) throw new Error(what === 'stream' ? '방송 중이 아니에요' : '녹화 중이 아니에요');
     o.busy = true;
+    if (what === 'stream' && action === 'start') o.starting = true;
     this._changed();
     try {
       await this.obs.call(req);
       console.log(`[obs] ${what} ${action} (from the dashboard)`);
     } catch (e) {
       o.busy = false;
+      if (what === 'stream' && action === 'start') o.starting = false;
       this._changed();
       throw new Error(`OBS가 거절했어요: ${e.message}`);
     }

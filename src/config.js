@@ -106,13 +106,16 @@ export function freezeState() {
   frozen = true;
   for (const t of Object.values(saveTimers)) clearTimeout(t);
 }
+export function saveStateNow(name, value) {
+  if (frozen) return;
+  clearTimeout(saveTimers[name]);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const file = path.join(DATA_DIR, `${name}.json`);
+  fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2));
+  fs.renameSync(file + '.tmp', file);
+}
 export function saveState(name, value) {
   if (frozen) return;
   clearTimeout(saveTimers[name]);
-  saveTimers[name] = setTimeout(() => {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const file = path.join(DATA_DIR, `${name}.json`);
-    fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2));
-    fs.renameSync(file + '.tmp', file);
-  }, 250);
+  saveTimers[name] = setTimeout(() => saveStateNow(name, value), 250);
 }

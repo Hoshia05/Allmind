@@ -8,7 +8,7 @@
 // so every refresh stores the new one.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { loadState, saveState } from './config.js';
+import { loadState, saveState, saveStateNow } from './config.js';
 import { fetchRetry } from './google.js';
 
 export class ChzzkOpen extends EventEmitter {
@@ -19,6 +19,15 @@ export class ChzzkOpen extends EventEmitter {
     this.pending = new Map();
     this.error = null;
     this.refreshing = null;
+    this._refreshReplyLost = !!this.auth?.refreshAmbiguous;
+  }
+
+  _setRefreshAmbiguous(flag) {
+    this._refreshReplyLost = !!flag;
+    if (!this.auth) return;
+    if (flag) this.auth.refreshAmbiguous = true;
+    else delete this.auth.refreshAmbiguous;
+    saveStateNow('chzzk-auth', this.auth);
   }
 
   get cfg() { return this.config.chzzkOpen || {}; }
@@ -67,22 +76,58 @@ export class ChzzkOpen extends EventEmitter {
   }
 
   async _token(body) {
-    const res = await fetchRetry(`${this.apiBase}/auth/v1/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: this.cfg.clientId, clientSecret: this.cfg.clientSecret, ...body }),
-    });
-    const j = await res.json().catch(() => ({}));
-    const c = j.content || j;
-    if (!res.ok || !c.accessToken) throw Object.assign(new Error(j.message || `HTTP ${res.status}`), { status: res.status });
-    this.auth = {
+    // Single-use refresh tokens must not be retried blindly after a lost reply / timeout / 5xx.
+    const isRefresh = body.grantType === 'refresh_token';
+    const tries = isRefresh ? 1 : 4;
+    let res;
+    try {
+      res = await fetchRetry(`${this.apiBase}/auth/v1/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId: this.cfg.clientId, clientSecret: this.cfg.clientSecret, ...body }),
+      }, tries);
+    } catch (e) {
+      if (isRefresh) this._setRefreshAmbiguous(true);
+      throw e;
+    }
+    let parsed = null;
+    let validJson = false;
+    try {
+      const raw = await res.text();
+      if (raw) {
+        const v = JSON.parse(raw);
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          parsed = v;
+          validJson = true;
+        }
+      }
+    } catch {}
+    const j = validJson ? parsed : {};
+    const c = (j.content && typeof j.content === 'object' && !Array.isArray(j.content)) ? j.content : j;
+    const accessToken = typeof c.accessToken === 'string' && c.accessToken.trim() ? c.accessToken : null;
+    const refreshToken = typeof c.refreshToken === 'string' && c.refreshToken.trim() ? c.refreshToken : null;
+    if (!res.ok) {
+      if (isRefresh && (res.status >= 500 || !validJson)) this._setRefreshAmbiguous(true);
+      throw Object.assign(new Error(j.message || `HTTP ${res.status}`), { status: res.status });
+    }
+    if (!accessToken || (isRefresh && !refreshToken)) {
+      if (isRefresh) this._setRefreshAmbiguous(true);
+      const msg = !accessToken
+        ? (j.message || `HTTP ${res.status}`)
+        : '토큰 갱신 응답에 새 refresh token이 없어요';
+      throw Object.assign(new Error(msg), { status: res.status });
+    }
+    if (isRefresh) this._refreshReplyLost = false;
+    const nextAuth = {
       ...(this.auth || {}),
-      accessToken: c.accessToken,
-      refreshToken: c.refreshToken || this.auth?.refreshToken,
+      accessToken,
+      refreshToken: refreshToken || this.auth?.refreshToken,
       expiresAt: Date.now() + (Number(c.expiresIn) || 86400) * 1000,
       refreshUntil: Date.now() + 30 * 86400000,
     };
-    saveState('chzzk-auth', this.auth);
+    delete nextAuth.refreshAmbiguous;
+    this.auth = nextAuth;
+    saveStateNow('chzzk-auth', this.auth);
   }
 
   async callback({ code, state }) {
@@ -108,6 +153,7 @@ export class ChzzkOpen extends EventEmitter {
 
   async logout() {
     const t = this.auth?.refreshToken;
+    this._refreshReplyLost = false;
     this.auth = null;
     saveState('chzzk-auth', null);
     this.emit('change');
@@ -126,10 +172,15 @@ export class ChzzkOpen extends EventEmitter {
     this.refreshing ||= this._token({ grantType: 'refresh_token', refreshToken: this.auth.refreshToken })
       .catch((e) => {
         if (e.status === 400 || e.status === 401) {
-          this.error = '치지직 로그인이 만료됐어요 — 설정 창에서 다시 로그인해 주세요';
-          this.auth = null;
-          saveState('chzzk-auth', null);
-          this.emit('change');
+          if (this._refreshReplyLost) {
+            this.error = '치지직 토큰 갱신 응답이 유실됐어요 — 기존 토큰이 만료되면 설정 창에서 다시 로그인해 주세요';
+            this.emit('change');
+          } else {
+            this.error = '치지직 로그인이 만료됐어요 — 설정 창에서 다시 로그인해 주세요';
+            this.auth = null;
+            saveState('chzzk-auth', null);
+            this.emit('change');
+          }
         }
         throw e;
       })
