@@ -8,6 +8,15 @@ import { ALL_SCOPES } from './chzzkofficial.js';
 
 // "YYYY-MM-DD HH:mm:ss" in Korean time, the shape Chzzk's openDate has always had (the dashboard's uptime clock parses it)
 const kst = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+const parseKst = (s) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(s || ''));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 9, +m[5], +m[6]) : NaN;
+};
+const sameSession = (a, b, marginMs = 5 * 60000) => {
+  if (a === b) return true;
+  const ta = parseKst(a), tb = parseKst(b);
+  return Number.isFinite(ta) && Number.isFinite(tb) && Math.abs(ta - tb) <= marginMs;
+};
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 const CMD = { PING: 0, PONG: 10000, CONNECT: 100, CONNECTED: 10100, RECENT: 5101, RECENT_RESULT: 15101, CHAT: 93101, SPECIAL: 93102, BLIND: 94008 };
@@ -30,6 +39,7 @@ function safeJson(s) {
 export class Chzzk extends EventEmitter {
   constructor(config) {
     super();
+    this.setMaxListeners(30);
     this.cfg = config.chzzk;
     const saved = loadState('chzzk', {});
     this.channelId = parseChannelId(saved.channelId || this.cfg.channelId);
@@ -149,7 +159,7 @@ export class Chzzk extends EventEmitter {
         }
       } catch (e) { if (!this.statsErrLogged) { this.statsErrLogged = true; console.log(`[chzzk] opt-in live stats failed: ${e.message}`); } }
     }
-    if (live && openDate && openDate !== this.donationSession) {
+    if (live && openDate && !sameSession(openDate, this.donationSession)) {
       if (this.donationSession) {
         this.donations = [];
         this.readKeys.clear();

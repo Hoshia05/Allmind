@@ -110,6 +110,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 
 function readBody(req) {
   return new Promise((resolve) => {
+    req.setEncoding('utf8');
     let raw = '';
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
@@ -215,7 +216,18 @@ async function main() {
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
   // Bind first, so a second double-click just brings up the window.
-  setTimeout(() => refreshTailscale(0), 1500); // MagicDNS name for the Host allow-list; never blocks start-up
+  // MagicDNS name for the Host allow-list; retry with growing delay if Tailscale starts late after reboot.
+  let tsRetryDelay = 1500;
+  const scheduleTailscale = () => {
+    setTimeout(async () => {
+      await refreshTailscale(0);
+      if (!TS.name) {
+        tsRetryDelay = Math.min(120000, tsRetryDelay === 1500 ? 5000 : tsRetryDelay * 2);
+        scheduleTailscale();
+      }
+    }, tsRetryDelay).unref?.();
+  };
+  scheduleTailscale();
   for (let attempt = 0; ; attempt++) {
     try {
       await listen(server);
@@ -421,9 +433,48 @@ async function main() {
     ] : [];
     return [...own, ...(config.links || []).filter((l) => !PLACEHOLDER.has(l.url))];
   }
+  const DROPPABLE_SSE = new Set(['level', 'fps', 'health', 'bgmpos', 'ping']);
+  const clientMeta = new WeakMap();
+  const getClientMeta = (res) => {
+    let m = clientMeta.get(res);
+    if (!m) { m = { busy: false, busySince: 0, pendingState: null }; clientMeta.set(res, m); }
+    return m;
+  };
+  const dropStuckClient = (res) => {
+    clients.delete(res);
+    try { res.destroy(); } catch {}
+  };
+  const writeSse = (res, payload, meta) => {
+    const ok = res.write(payload);
+    if (!ok && !meta.busy) {
+      meta.busy = true;
+      meta.busySince = Date.now();
+      res.once('drain', () => {
+        meta.busy = false;
+        meta.busySince = 0;
+        if (meta.pendingState) {
+          const st = meta.pendingState;
+          meta.pendingState = null;
+          if (clients.has(res)) writeSse(res, st, meta);
+        }
+      });
+    }
+  };
   const sendAll = (event, data) => {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of clients) res.write(payload);
+    const now = Date.now();
+    for (const res of [...clients]) {
+      const meta = getClientMeta(res);
+      if (meta.busy && now - meta.busySince > 60000) {
+        dropStuckClient(res);
+        continue;
+      }
+      if (meta.busy) {
+        if (DROPPABLE_SSE.has(event)) continue;
+        if (event === 'state') { meta.pendingState = payload; continue; }
+      }
+      writeSse(res, payload, meta);
+    }
   };
   let stateTimer = null;
   const stateChanged = () => {
@@ -523,11 +574,14 @@ async function main() {
   for (const x of [google, youtube, drive, chzzkOpen, ytChat]) x.on('change', stateChanged);
   for (const x of [youtube, drive]) x.on('toast', (t) => sendAll('toast', { long: true, ...t }));
   // OBS's own stream output (the Multi-RTMP plugin's outputs aren't visible over obs-websocket)
-  const setStreaming = (active) => {
+  const setStreaming = (active, startedAt = 0) => {
     markers.setStreaming(active);
-    if (active === obsStreaming) return;
+    if (active === obsStreaming) {
+      if (active && startedAt > 0) obsStreamStartedAt = startedAt;
+      return;
+    }
     obsStreaming = active;
-    obsStreamStartedAt = active ? Date.now() : 0;
+    obsStreamStartedAt = active ? (startedAt > 0 ? startedAt : Date.now()) : 0;
     chzzk._poll().catch?.(() => {}); // on-air / uptime follow OBS right away in official mode
     api.emit('stream', { what: 'live', on: active });
     platformBus.emit('stream', active);
@@ -573,8 +627,7 @@ async function main() {
     obsSeenOnce = true;
     // outage vs websocket-only blip; a stream that began while the socket was down also releases the held BGM
     await onObsReconnect({ st, reports, bgm, wasStreaming: obsStreaming, firstConnect }).catch((e) => console.warn('[report]', e.message));
-    setStreaming(!!st.outputActive);
-    if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
+    setStreaming(!!st.outputActive, st.outputActive && Number(st.outputDuration) > 0 ? Date.now() - Number(st.outputDuration) : 0);
   }, () => {}));
   setTimeout(() => youtube.ensureReady('start').catch(() => {}), 20000);
   soundboard.on('change', stateChanged);
@@ -629,6 +682,7 @@ async function main() {
   interact.on('skipped', (sel) => sendAll('toast', { text: '광고 스킵 완료', detail: sel }));
   setInterval(() => clients.size && sendAll('level', { db: bgm.levelDb(), active: bgm.autoActive, mic: studio.micDb(), obs: obsPanel.levels() }), 100);
   obsPanel.on('change', () => stateChanged());
+  obsPanel.on('stream-failed', () => sendAll('toast', { text: '방송을 시작하지 못했어요 — OBS에서 오류를 확인해 주세요', bad: true, long: true }));
   setInterval(() => clients.size && sendAll('ping', Date.now()), 15000);
   // Safety net: anything still "not found" is looked up again every 10 s while a dashboard is open —
   // OBS can finish loading after it said it was ready, or the owner adds/renames a source in OBS.
@@ -742,8 +796,14 @@ async function main() {
   obs.on('connected', () => setTimeout(checkObsDebug, 4000));
   obs.on('disconnected', () => { obsDebug = null; });
 
-  // "OBS 다시 켜기": close OBS the normal way and start it again with the options — never while live
+  // "OBS 다시 켜기": close OBS the normal way and start it again with the options — never while live.
+  // If OBS crashed mid-stream (disconnected and freshly confirmed obs64.exe is gone), allow starting it remotely.
   async function relaunchObs() {
+    if (!obs.connected) {
+      const freshlyRunning = await win.isObsRunning();
+      runningCache = { at: Date.now(), value: freshlyRunning };
+      if (!freshlyRunning) return startObs();
+    }
     if (obsStreaming || markers.status().recording) throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요');
     await updater.assertIdle().catch(() => { throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요'); });
     const info = await obsInfo();
@@ -846,6 +906,20 @@ async function main() {
   }
 
   // ---------- API ----------
+  // Dedupe retried mark/split requests from slow lines using a bounded request-id cache.
+  const reqIdCache = new Map(); // reqId -> { at, ok, body }
+  const dedupeReqId = async (reqId, fn) => {
+    const id = reqId ? String(reqId).slice(0, 80) : '';
+    if (!id) return fn();
+    const now = Date.now();
+    for (const [k, v] of reqIdCache) if (now - v.at > 5 * 60000) reqIdCache.delete(k);
+    if (reqIdCache.size > 200) reqIdCache.delete(reqIdCache.keys().next().value);
+    const hit = reqIdCache.get(id);
+    if (hit) return hit.value;
+    const value = await fn();
+    reqIdCache.set(id, { at: now, value });
+    return value;
+  };
   const routes = {
     // 🔁 무한 루프 (bgmloop.js) — a track id is a path inside the music folder, so only setlist ids are accepted
     'POST /api/bgm/loop/detect': (b) => bgm.loops.detect(loopId(b.id)),
@@ -853,7 +927,7 @@ async function main() {
     'POST /api/bgm/loop/enable': (b) => { const id = loopId(b.id); const v = bgm.loops.setEnabled(id, !!b.on); bgm.loopChanged(id); return { loop: v }; },
     'POST /api/bgm/loop/remove': (b) => { const id = loopId(b.id); const r = bgm.loops.remove(id); bgm.loopChanged(id); return r; },
     'POST /api/bgm/loop/ffmpeg': () => bgm.loops.downloadFfmpeg(),
-    'POST /api/bgm/toggle': () => bgm.toggle(),
+    'POST /api/bgm/toggle': (b) => (typeof b?.playing === 'boolean' ? (b.playing ? bgm.play() : bgm.pause()) : bgm.toggle()),
     'POST /api/bgm/next': () => bgm.next(),
     'POST /api/bgm/prev': () => bgm.prev(),
     'POST /api/bgm/select': (b) => bgm.select(b.id),
@@ -885,7 +959,7 @@ async function main() {
     'POST /api/sb/stop': () => soundboard.stop(),
     'POST /api/sb/volume': (b) => soundboard.setVolume(b.db),
     'POST /api/sb/create-source': async () => ({ scenes: await soundboard.createSource() }),
-    'POST /api/mic/toggle': async () => ({ muted: await studio.toggleMic() }),
+    'POST /api/mic/toggle': async (b) => ({ muted: typeof b?.muted === 'boolean' ? await studio.setMicMuted(b.muted) : await studio.toggleMic() }),
     // OBS controls (docs/plans/archive/obs-controls.md)
     'POST /api/obs/output': (b) => obsPanel.output(String(b.what || ''), String(b.action || '')),
     'POST /api/obs/item': (b) => obsPanel.toggleItem(String(b.scene || ''), String(b.source || ''), b.on),
@@ -893,7 +967,7 @@ async function main() {
     'POST /api/obs/volume': (b) => obsPanel.setVolume(String(b.name || ''), b.db),
     'POST /api/obs/pins': (b) => obsPanel.setPins(b || {}),
     'GET /api/obs/catalog': () => obsPanel.catalog(),
-    'POST /api/record/split': async (b) => ({ split: await splitRecording({ title: b.title, ytTitle: b.ytTitle, fileName: b.fileName, mode: b.mode === 'restart' ? 'restart' : 'split' }) }),
+    'POST /api/record/split': async (b) => ({ split: await dedupeReqId(b.reqId, () => splitRecording({ title: b.title, ytTitle: b.ytTitle, fileName: b.fileName, mode: b.mode === 'restart' ? 'restart' : 'split' })) }),
     'POST /api/chzzk/donation-read': (b) => chzzk.markRead(b.key, b.read !== false),
     'POST /api/chzzk/donations-read-all': () => chzzk.markAllRead(),
     'GET /api/update': () => updater.state(),
@@ -1561,7 +1635,7 @@ async function main() {
     // Deck key, the /mark page). 200 {ok,t,count} or 409 {ok:false,reason}.
     if (key === 'POST /api/mark') {
       const b = await readBody(req);
-      const r = await markers.mark(b.label ?? url.searchParams.get('label'));
+      const r = await dedupeReqId(b.reqId, () => markers.mark(b.label ?? url.searchParams.get('label')));
       return json(res, r.ok ? 200 : 409, r);
     }
     if (key === 'GET /api/marks') return json(res, 200, markers.status());
@@ -1620,6 +1694,7 @@ async function main() {
       if (todo) res.write(`event: todo\ndata: ${JSON.stringify(todo.view())}\n\n`);
       clients.add(res);
       req.on('close', () => clients.delete(res));
+      res.on('error', () => clients.delete(res));
       return;
     }
 

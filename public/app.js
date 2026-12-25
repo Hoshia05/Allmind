@@ -4,20 +4,28 @@ let S = null; // latest state from the helper
 let TRACKS = []; // the setlist (sent only when it changes)
 
 // ---------------- helpers ----------------
-async function api(path, body = {}) {
+function makeReqId() {
+  return (globalThis.crypto?.randomUUID?.()) || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+async function api(path, body = {}, { timeoutMs = 12000 } = {}) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const res = await fetch(`/api/${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: ac.signal,
     });
     if (res.status === 401) return toPin();
     const data = await res.json();
     if (!data.ok) toast(data.error || '요청이 실패했어요', true);
     return data;
-  } catch {
-    toast('Allmind에 연결할 수 없어요', true);
-    return { ok: false };
+  } catch (e) {
+    toast(e?.name === 'AbortError' ? '응답이 늦어지고 있어요' : 'Allmind에 연결할 수 없어요', true);
+    return { ok: false, timeout: e?.name === 'AbortError' };
+  } finally {
+    clearTimeout(t);
   }
 }
 
@@ -65,28 +73,61 @@ async function checkPin() {
 }
 
 // ---------------- live state ----------------
+const SSE_STALE_MS = 35000;
+let es = null;
+let sseLastAt = 0;
+let sseStaleTimer = null;
+let sseHandlersBound = false;
+function markSseDisconnected() {
+  $('chips').innerHTML = '<span class="chip bad">Allmind 연결 끊김 — 다시 연결하는 중</span>';
+}
 function connectEvents() {
-  const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); });
+  if (es) { try { es.close(); } catch {} es = null; }
+  const cur = new EventSource('/api/events');
+  es = cur;
+  const touch = () => { sseLastAt = Date.now(); };
+  touch();
+  cur.addEventListener('ping', touch);
+  cur.addEventListener('state', (e) => { touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); });
   // the setlist comes separately, only when it changes
-  es.addEventListener('bgmpos', (e) => { if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
-  es.addEventListener('tracks', (e) => { TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });
-  es.addEventListener('health', (e) => renderHealth(JSON.parse(e.data)));
-  es.addEventListener('level', (e) => renderLevel(JSON.parse(e.data)));
-  es.addEventListener('toast', (e) => { const d = JSON.parse(e.data); toast(d.text, !!d.bad, d.long); });
-  es.addEventListener('chat-history', (e) => chatReset(JSON.parse(e.data)));
-  es.addEventListener('fps', (e) => renderFps(JSON.parse(e.data)));
-  es.addEventListener('chat', (e) => chatAdd(JSON.parse(e.data)));
-  es.addEventListener('todo', (e) => window.todoState?.(JSON.parse(e.data)));
-  es.addEventListener('todo-start', (e) => window.todoReminder?.(JSON.parse(e.data)));
-  es.addEventListener('chat-update', (e) => chatUpdate(JSON.parse(e.data)));
-  es.addEventListener('donations-history', (e) => donReset(JSON.parse(e.data)));
-  es.addEventListener('donations', (e) => donAdd(JSON.parse(e.data)));
-  es.addEventListener('donation-read', (e) => donRead(JSON.parse(e.data)));
-  es.onerror = () => {
-    $('chips').innerHTML = '<span class="chip bad">Allmind 연결 끊김 — 다시 연결하는 중</span>';
+  cur.addEventListener('bgmpos', (e) => { touch(); if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
+  cur.addEventListener('tracks', (e) => { touch(); TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });
+  cur.addEventListener('health', (e) => { touch(); renderHealth(JSON.parse(e.data)); });
+  cur.addEventListener('level', (e) => { touch(); renderLevel(JSON.parse(e.data)); });
+  cur.addEventListener('toast', (e) => { touch(); const d = JSON.parse(e.data); toast(d.text, !!d.bad, d.long); });
+  cur.addEventListener('chat-history', (e) => { touch(); chatReset(JSON.parse(e.data)); });
+  cur.addEventListener('fps', (e) => { touch(); renderFps(JSON.parse(e.data)); });
+  cur.addEventListener('chat', (e) => { touch(); chatAdd(JSON.parse(e.data)); });
+  cur.addEventListener('todo', (e) => { touch(); window.todoState?.(JSON.parse(e.data)); });
+  cur.addEventListener('todo-start', (e) => { touch(); window.todoReminder?.(JSON.parse(e.data)); });
+  cur.addEventListener('chat-update', (e) => { touch(); chatUpdate(JSON.parse(e.data)); });
+  cur.addEventListener('donations-history', (e) => { touch(); donReset(JSON.parse(e.data)); });
+  cur.addEventListener('donations', (e) => { touch(); donAdd(JSON.parse(e.data)); });
+  cur.addEventListener('donation-read', (e) => { touch(); donRead(JSON.parse(e.data)); });
+  cur.onerror = () => {
+    if (cur !== es) return;
+    markSseDisconnected();
     checkPin();
   };
+  if (!sseStaleTimer) {
+    sseStaleTimer = setInterval(() => {
+      if (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS) {
+        markSseDisconnected();
+        connectEvents();
+      }
+    }, 5000);
+  }
+  if (!sseHandlersBound) {
+    sseHandlersBound = true;
+    const checkWake = () => {
+      if (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS) {
+        markSseDisconnected();
+        connectEvents();
+      }
+    };
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkWake(); });
+    window.addEventListener('online', checkWake);
+  }
 }
 
 // ---------------- rendering ----------------
@@ -160,7 +201,7 @@ function renderBanners() {
     out.push(`<div class="banner info">Allmind ${esc(UPD.latest)} 업데이트가 있어요 (지금 ${esc(UPD.current)}) — 방송 PC의 Allmind 설정 창에서 설치할 수 있어요. <button class="btn" data-act="dismiss-update">나중에</button></div>`);
   }
   if (!obs.connected) {
-    B(`obs:${obs.error || ''}`, 'bad', `OBS에 연결할 수 없음 — ${esc(obs.error || obs.url)}. OBS에서 도구 → WebSocket 서버 설정을 켜고, 비밀번호를 방송 PC의 Allmind 설정에 넣어 주세요.`);
+    B(`obs:${obs.error || ''}`, 'bad', `OBS에 연결할 수 없음 — ${esc(obs.error || obs.url)}. OBS가 꺼졌다면 아래 버튼으로 다시 켤 수 있어요. <button class="btn" data-act="obs-relaunch">OBS 켜기</button>`);
   } else {
     if (bgm.sourceError) B(`bgm:${bgm.sourceError}`, '', `${esc(bgm.sourceError)}${bgm.sourceMissing ? ' <button class="btn" data-act="create-bgm">현재 장면에 만들기</button>' : ''}`);
     if (donation.error) B(`donation:${donation.error}`, '', esc(donation.error));
@@ -1033,11 +1074,13 @@ $('banners').addEventListener('click', async (ev) => {
     if (r.ok) toast(`유튜브 키를 바꿨어요${r.keyName ? `: ${r.keyName}` : ''}`);
   }
   if (btn.dataset.act === 'obs-relaunch') {
-    if (!confirm('OBS를 닫았다가 Allmind 옵션으로 다시 켤까요? (10~20초 걸려요)')) return;
-    btn.disabled = true; btn.textContent = 'OBS 다시 켜는 중…';
+    const down = !S?.obs?.connected;
+    const msg = down ? 'OBS가 꺼져 있으면 Allmind 옵션으로 켤까요? (10~20초 걸려요)' : 'OBS를 닫았다가 Allmind 옵션으로 다시 켤까요? (10~20초 걸려요)';
+    if (!confirm(msg)) return;
+    btn.disabled = true; btn.textContent = down ? 'OBS 켜는 중…' : 'OBS 다시 켜는 중…';
     const r = await api('obs/relaunch');
-    btn.disabled = false; btn.textContent = 'OBS 다시 켜기';
-    if (r.ok) toast(r.already ? '이미 Allmind 옵션으로 켜져 있어요' : 'OBS를 다시 켰어요 — 연결되면 클릭 전달·리모컨이 돼요');
+    btn.disabled = false; btn.textContent = down ? 'OBS 켜기' : 'OBS 다시 켜기';
+    if (r.ok) toast(r.already ? '이미 Allmind 옵션으로 켜져 있어요' : down ? 'OBS를 켰어요 — 잠시 후 자동으로 연결돼요' : 'OBS를 다시 켰어요 — 연결되면 클릭 전달·리모컨이 돼요');
     return;
   }
   if (btn.dataset.act === 'create-bgm') {
@@ -1914,10 +1957,14 @@ $('scenes').addEventListener('click', async (ev) => {
   const r = await api('scene', { name: b.dataset.scene });
   if (!r.ok) { scenePending = ''; b.classList.remove('pending'); }
 });
+let micBusy = false;
 $('micBtn').addEventListener('click', async () => {
   if (!S?.studio?.mic.ok) return toast(S?.studio?.mic.error || '마이크 소스를 찾을 수 없어요', true);
+  if (micBusy) return;
+  micBusy = true;
   buzz();
-  const r = await api('mic/toggle');
+  const r = await api('mic/toggle', { muted: !S.studio.mic.muted });
+  micBusy = false;
   if (r.ok) toast(r.muted ? '마이크를 껐어요' : '마이크를 켰어요');
 });
 
@@ -1992,16 +2039,22 @@ function flashMark() {
   const b = $('markBtn');
   b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
 }
+let markBusy = false;
 async function markNow() {
   if (!S?.marks?.recording) return toast('녹화 중이 아니에요', true);
+  if (markBusy) return;
+  markBusy = true;
   buzz();
   flashMark();
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 12000);
   try {
-    const r = await fetch('api/mark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const r = await fetch('api/mark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reqId: makeReqId() }), signal: ac.signal });
     const j = await r.json();
     if (j.ok) toast(`⭐ ${fmtT(j.t)} 마크 (${j.count})`);
     else toast(j.reason === 'not recording' ? '녹화 중이 아니에요' : `마크 실패: ${j.reason}`, true);
-  } catch { toast('Allmind에 연결할 수 없어요', true); }
+  } catch (e) { toast(e?.name === 'AbortError' ? '응답이 늦어지고 있어요' : 'Allmind에 연결할 수 없어요', true); }
+  finally { clearTimeout(t); markBusy = false; }
 }
 $('markBtn').addEventListener('click', markNow);
 $('markMore').addEventListener('click', (ev) => { ev.stopPropagation(); $('markMenu').hidden = !$('markMenu').hidden; });
@@ -2610,7 +2663,7 @@ setInterval(() => { if (loopEd && !$('loopWrap').hidden && !document.activeEleme
     buzz();
     b.disabled = true;
     const r = await api('obs/output', { what, action });
-    if (r.ok) toast({ 'stream:start': '방송을 시작했어요', 'stream:stop': '방송을 껐어요', 'record:start': '녹화를 시작했어요', 'record:stop': '녹화를 껐어요', 'record:pause': '녹화를 멈췄어요', 'record:resume': '녹화를 이어서 해요' }[k]);
+    if (r.ok) toast({ 'stream:start': '방송을 시작하는 중…', 'stream:stop': '방송을 껐어요', 'record:start': '녹화를 시작했어요', 'record:stop': '녹화를 껐어요', 'record:pause': '녹화를 멈췄어요', 'record:resume': '녹화를 이어서 해요' }[k]);
     renderOut();
   });
   // --- ✂ 파트 나누기 card (the input lives outside outBody, which is re-rendered every second) ---
@@ -2641,7 +2694,7 @@ setInterval(() => { if (loopEd && !$('loopWrap').hidden && !document.activeEleme
     const title = $('splitTitle').value.trim();
     if (!title) { toast('다음 파트의 제목을 적어 주세요', true); $('splitTitle').focus(); return; }
     $('splitNote').textContent = '나누는 중…';
-    const r = await api('record/split', { title, mode });
+    const r = await api('record/split', { title, mode, reqId: makeReqId() }, { timeoutMs: 30000 });
     $('splitNote').textContent = '';
     if (r.ok) {
       $('splitTitle').value = '';

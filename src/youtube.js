@@ -47,6 +47,7 @@ export class YouTubeGuard extends EventEmitter {
     this.timer = null;
     this.busy = null;
     this.nextPart = null; // prepared by 파트 나누기, not switched to yet
+    this._lastRecoverAt = 0;
     google.on('login', () => {
       // logged in to a different channel: the saved key/broadcast belong to the old one
       const ch = google.auth?.channelId;
@@ -147,7 +148,8 @@ export class YouTubeGuard extends EventEmitter {
     try {
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
       const life = b?.status?.lifeCycleStatus;
-      if (b && (READY.has(life) || life === 'live' || life === 'liveStarting')) {
+      const usableStandby = b && (life === 'live' || life === 'liveStarting' || (READY.has(life) && (this.streaming || b.contentDetails?.enableAutoStart !== false)));
+      if (usableStandby) {
         // a waiting one of ours also goes UP to the chosen privacy (the setting was changed since it was made)
         if (this._tooPublic(b) || (READY.has(life) && this._ours(b) && b.status?.privacyStatus !== this.privacy())) b = await this._makePrivate(b);
         if (READY.has(life) && b.contentDetails?.boundStreamId !== this.st.streamId) await this._bind(b.id);
@@ -356,6 +358,25 @@ export class YouTubeGuard extends EventEmitter {
     }
     const life = cur.status.lifeCycleStatus;
     this.elsewhere = null;
+    if (life === 'live') this._lastRecoverAt = 0;
+    // A 파트 나누기 part created with autoStart=false that failed to switch to live during cut(): retry the transition on air
+    if (life !== 'live' && life !== 'complete' && life !== 'revoked' && cur.contentDetails?.enableAutoStart === false && READY.has(life)) {
+      try {
+        await this.g.api('POST', '/youtube/v3/liveBroadcasts/transition', { query: { broadcastStatus: 'live', id: cur.id, part: 'status' } });
+        const refreshed = await this._get(cur.id);
+        if (refreshed) cur = refreshed;
+        if (cur.status.lifeCycleStatus === 'live') {
+          this.liveSince = Date.now();
+          this._lastRecoverAt = 0;
+          this._set({ b: this._summary(cur), alert: null, error: null });
+          return;
+        }
+      } catch (e) {
+        if (cur.status.lifeCycleStatus === 'ready' && /invalidTransition/i.test(`${e.message} ${e.reason || ''}`)) {
+          await this.g.api('POST', '/youtube/v3/liveBroadcasts/transition', { query: { broadcastStatus: 'testing', id: cur.id, part: 'status' } }).catch(() => {});
+        }
+      }
+    }
     if (life !== 'live' && Date.now() - this.liveSince > NOT_LIVE_AFTER_MS) {
       let fed = null;
       try {
@@ -389,6 +410,20 @@ export class YouTubeGuard extends EventEmitter {
           text: `유튜브 아카이브는 나가고 있지만 OBS가 Allmind 키가 아닌 다른 스트림 키${other.keyName ? ` ('${other.keyName}')` : ''}로 보내고 있어요 — 공개 범위(${PRIV_KO[this.privacy()]})는 지켜 드려요. 옆의 버튼으로 그 키를 Allmind가 쓰게 하거나, OBS Multi-RTMP의 키를 설정 창의 Allmind 키로 바꿔 주세요`,
           url: `https://studio.youtube.com/video/${other.b.id}/livestreaming`,
           adopt: !!other.streamId,
+        };
+      } else if ((life === 'complete' || life === 'revoked') && Date.now() - this._lastRecoverAt > CHECK_MS * 3) {
+        this._lastRecoverAt = Date.now();
+        console.log(`[youtube] watched broadcast ${cur.id} is ${life} while streaming — creating a replacement`);
+        const replacement = await this.ensureReady(`ended (${life})`).catch(() => null);
+        if (replacement) {
+          this.liveSince = Date.now();
+          this._set({ b: this._summary(replacement), alert: null, error: null });
+          return;
+        }
+        alert = {
+          level: 'bad',
+          text: '유튜브 아카이브 방송이 이미 끝났고 새 방송을 만들지 못했어요 — YouTube 스튜디오에서 확인해 주세요',
+          url: this._summary(cur).url,
         };
       } else {
         alert = {
