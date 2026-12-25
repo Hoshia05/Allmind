@@ -953,7 +953,7 @@ async function main() {
       if (!chzzkOpen.configured()) throw new Error('치지직 연동을 설정하면 카테고리를 검색할 수 있어요');
       return { items: await chzzkOpen.searchCategory(String(b.q || '').trim()) };
     },
-    'POST /api/prep/apply': async (b) => {
+    'POST /api/prep/apply': (b) => dedupeReqId(b.reqId, async () => {
       const title = String(b.title || '').trim().slice(0, 100);
       if (!title) throw new Error('제목을 적어 주세요');
       const category = b.category && b.category.categoryId ? { categoryType: b.category.categoryType, categoryId: b.category.categoryId, categoryValue: b.category.categoryValue } : null;
@@ -988,7 +988,7 @@ async function main() {
       saveState('prep', prep);
       setTimeout(() => chzzk._poll().catch?.(() => {}), 1500); // show the new title soon
       return { results };
-    },
+    }),
 
     'POST /api/drive/rename': (b) => drive.rename(b.id, b.name),
     'POST /api/drive/retry': (b) => drive.retry(b.id),

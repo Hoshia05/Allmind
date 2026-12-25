@@ -1028,13 +1028,29 @@ $('prepBtn').addEventListener('click', openPrep);
 $('prepClose').addEventListener('click', closePrep);
 $('prepWrap').addEventListener('click', (ev) => { if (ev.target === $('prepWrap')) closePrep(); });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('prepWrap').hidden) closePrep(); });
+let pendingPrep = null;
 $('prepApply').addEventListener('click', async () => {
   const btn = $('prepApply');
+  const payload = {
+    title: $('prepTitle').value,
+    category: prepState.category,
+    tags: $('prepTags').value,
+    ytTitle: prepState.autoYt ? '' : $('prepYt').value,
+    fileName: prepState.autoFile ? '' : $('prepFile').value,
+    sync: $('prepSync').checked,
+    split: $('prepSplit').checked,
+  };
+  const key = JSON.stringify(payload);
+  if (!pendingPrep || pendingPrep.key !== key) {
+    pendingPrep = { reqId: makeReqId(), key };
+  }
+  const { reqId } = pendingPrep;
   btn.disabled = true;
   $('prepNote').textContent = '적용 중…';
-  const r = await api('prep/apply', { title: $('prepTitle').value, category: prepState.category, tags: $('prepTags').value, ytTitle: prepState.autoYt ? '' : $('prepYt').value, fileName: prepState.autoFile ? '' : $('prepFile').value, sync: $('prepSync').checked, split: $('prepSplit').checked }, { timeoutMs: 60000 });
+  const r = await api('prep/apply', { ...payload, reqId }, { timeoutMs: 60000 });
   btn.disabled = false;
   $('prepNote').textContent = '';
+  if (!r.timeout && !r.networkError) pendingPrep = null;
   if (!r.ok) return;
   const line = (name, x, okText) => `<li class="${x.ok ? 'ok' : x.skipped ? 'skip' : 'bad'}">${x.ok ? '✓' : x.skipped ? '–' : '✕'} <b>${name}</b> ${esc(x.ok ? okText : x.error || '')}</li>`;
   $('prepResults').innerHTML =

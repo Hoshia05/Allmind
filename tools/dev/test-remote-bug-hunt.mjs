@@ -982,3 +982,31 @@ test('trip-release #1: slow api() calls use extended timeouts and do not report 
   assert.ok(detectBlock, 'findLoopPoints not found');
   assert.match(detectBlock[0], /r\.timeout/, 'findLoopPoints should handle r.timeout without failure wording');
 });
+
+test('trip-release #2: prep/apply deduplicates retried form submissions via reqId', async () => {
+  const app = readSrc('public/app.js');
+  const srv = readSrc('src/server.js');
+  // Client sends reqId, reuses it on timeout/networkError for same form, clears on finished answer
+  const prepBlock = app.match(/\$\('prepApply'\)\.addEventListener\('click',[\s\S]*?\n\}\);/);
+  assert.ok(prepBlock, 'prepApply click handler not found');
+  assert.match(prepBlock[0], /makeReqId\(\)/, 'prepApply should generate reqId with makeReqId()');
+  assert.match(prepBlock[0], /api\('prep\/apply',[\s\S]*?\breqId\b/, 'prepApply should send reqId in body');
+  assert.match(prepBlock[0], /!r\.timeout\s*&&\s*!r\.networkError/, 'prepApply should clear pending reqId only on finished response');
+  // Server wraps the whole prep/apply handler in dedupeReqId(b.reqId, ...)
+  const routeBlock = srv.match(/'POST \/api\/prep\/apply':\s*\(b\)\s*=>\s*dedupeReqId\(b\.reqId,\s*async\s*\(\)\s*=>\s*\{/);
+  assert.ok(routeBlock, 'POST /api/prep/apply should wrap the whole action in dedupeReqId(b.reqId, ...)');
+  // Behavioral check: same reqId runs once; missing reqId (old tab) runs every time
+  const dedupe = createReqIdDeduper();
+  let calls = 0;
+  const action = async () => ({ ok: true, n: ++calls });
+  const [a, b] = await Promise.all([dedupe('prep-1', action), dedupe('prep-1', action)]);
+  assert.deepEqual(a, b);
+  assert.equal(calls, 1, 'concurrent duplicate reqId must execute once');
+  const c = await dedupe('prep-1', action);
+  assert.deepEqual(c, a);
+  assert.equal(calls, 1, 'retried reqId after completion must return cached result');
+  const d = await dedupe(undefined, action);
+  const e = await dedupe(undefined, action);
+  assert.equal(d.n, 2);
+  assert.equal(e.n, 3, 'requests without reqId (old tab) must keep running normally');
+});
