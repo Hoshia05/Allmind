@@ -93,7 +93,7 @@ function connectEvents() {
   // Only heartbeat (ping) and state snapshots prove the control path is fresh;
   // non-state traffic (chat/toast/etc.) must not mask a held-back state or dropped ping.
   cur.addEventListener('ping', touch);
-  cur.addEventListener('state', (e) => { sseDisconnected = false; touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; render(); window.renderSoundCheck?.(); });
+  cur.addEventListener('state', (e) => { sseDisconnected = false; touch(); S = JSON.parse(e.data); S.bgm.tracks = TRACKS; if (S.obs && !S.obs.connected) renderHealth(null); render(); window.renderSoundCheck?.(); });
   // the setlist comes separately, only when it changes
   cur.addEventListener('bgmpos', (e) => { if (!S) return; Object.assign(S.bgm.media, JSON.parse(e.data)); renderProgress(); });
   cur.addEventListener('tracks', (e) => { TRACKS = JSON.parse(e.data); if (S) { S.bgm.tracks = TRACKS; lastTracksKey = ''; renderBgm(); } });

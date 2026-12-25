@@ -30,6 +30,7 @@ export class Studio extends EventEmitter {
       this.health = null;
       this.prev = null;
       this.emit('change');
+      this.emit('health', null);
     });
     obs.on('SceneListChanged', () => this._loadScenes());
     obs.on('SceneNameChanged', () => this._loadScenes());

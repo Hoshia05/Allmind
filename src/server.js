@@ -1675,7 +1675,7 @@ async function main() {
       const initial = [
         ['state', snapshot()],
         ['tracks', tracksJson, true], // (snapshot() just brought it up to date)
-        ...(studio.health ? [['health', studio.health]] : []),
+        ['health', studio.health],
         ['chat-history', chzzk.chat],
         ['donations-history', chzzk.donationList()],
         ...(todo ? [['todo', todo.view()]] : []),

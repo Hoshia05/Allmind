@@ -1059,3 +1059,25 @@ test('trip-release #3: relaunchObs and startObs share a single-flight guard', as
   assert.deepEqual(r1, r2);
   assert.deepEqual(r1, r3);
 });
+
+test('trip-release #5: OBS disconnect clears stale health chip and restores sound check button', () => {
+  // 1. Studio emits health: null on OBS disconnect
+  const obs = new EventEmitter();
+  obs.connected = true;
+  const studio = new Studio(obs);
+  const healthEvents = [];
+  studio.on('health', (h) => healthEvents.push(h));
+  studio.health = { live: true, level: 'ok', kbps: 6000 };
+  obs.emit('disconnected');
+  assert.equal(studio.health, null, 'studio.health must be cleared on disconnect');
+  assert.deepEqual(healthEvents, [null], 'Studio must emit health: null on OBS disconnect');
+
+  // 2. Server sends health even when null on SSE connect (reconnecting page)
+  const srv = readSrc('src/server.js');
+  assert.match(srv, /\['health',\s*studio\.health\]/, 'GET /api/events must always send health (including null)');
+  assert.doesNotMatch(srv, /\.\.\.\(studio\.health\s*\?\s*\[\['health'/, 'GET /api/events must not omit null health');
+
+  // 3. Client clears health on state event when obs.connected is false (in case droppable health was dropped)
+  const app = readSrc('public/app.js');
+  assert.match(app, /addEventListener\('state'[\s\S]{0,260}!S\.obs\.connected[\s\S]{0,60}renderHealth\(null\)/, 'state listener should clear health when OBS is disconnected');
+});
