@@ -8,6 +8,7 @@
 //   - While active and not aborted, suppresses markers / chat / Drive / /api/v1 recording events.
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,7 +16,9 @@ export const DURATION_MS = 15_000;
 export const NO_SIGNAL_DB = -60;
 export const CLIP_DB = -1;
 const START_TIMEOUT_MS = 10_000;
-const AUDIO_NAME = 'latest.m4a';
+const AUDIO_PREFIX = 'allmind-sound-check-';
+const AUDIO_FILE_RE = /^allmind-sound-check-[a-zA-Z0-9-]+\.m4a$/;
+const NO_SIGNAL_MSG = '소리가 거의 들어오지 않았어요 — 마이크가 꺼져 있는지 또는 입력 장치가 올바른지 확인해 주세요';
 
 function defaultExtractAudio(ff, src, dst) {
   return new Promise((resolve, reject) => {
@@ -58,6 +61,10 @@ export class SoundCheck extends EventEmitter {
     this.phase = 'idle'; // idle | starting | recording | stopping | extracting | done | aborted | error
     this.owns = false;
     this.weSentStop = false;
+    this._preflight = false;
+    this._startingRecord = false;
+    this._pendingStartedEvent = null;
+    this._eventGen = 0;
     this.startedAt = 0;
     this.endsAt = 0;
     this.peakMul = 0;
@@ -66,7 +73,10 @@ export class SoundCheck extends EventEmitter {
     this.message = '';
     this.obsFilePath = null;
     this.obsFileName = null;
-    this.audioUpdatedAt = fs.existsSync(this._audioFile()) ? Math.floor(fs.statSync(this._audioFile()).mtimeMs) : null;
+    this._currentAudioFile = this._findExistingAudio();
+    this.audioUpdatedAt = this._currentAudioFile && fs.existsSync(this._currentAudioFile)
+      ? Math.floor(fs.statSync(this._currentAudioFile).mtimeMs)
+      : null;
     this.ffmpegMissing = false;
 
     this._startTimer = null;
@@ -95,22 +105,45 @@ export class SoundCheck extends EventEmitter {
     this.obs.off('InputVolumeMeters', this._onMeters);
   }
 
-  _audioFile() {
-    return path.join(this.dir, AUDIO_NAME);
+  _findExistingAudio() {
+    try {
+      let best = null;
+      let bestMtime = -1;
+      for (const name of fs.readdirSync(this.dir)) {
+        if (!AUDIO_FILE_RE.test(name)) continue;
+        const full = path.join(this.dir, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.mtimeMs > bestMtime) {
+            bestMtime = st.mtimeMs;
+            best = full;
+          }
+        } catch {}
+      }
+      return best;
+    } catch {
+      return null;
+    }
+  }
+
+  _newAudioFile() {
+    const id = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+    return path.join(this.dir, `${AUDIO_PREFIX}${id}.m4a`);
   }
 
   audioPath() {
-    const p = this._audioFile();
-    return fs.existsSync(p) ? p : null;
+    const p = this._currentAudioFile;
+    return p && fs.existsSync(p) ? p : null;
   }
 
   isBusy() {
     return this.phase === 'starting' || this.phase === 'recording' || this.phase === 'stopping' || this.phase === 'extracting';
   }
 
-  // True only while this instance started the recording and has not aborted or finished.
+  // True while this instance is starting or owns the recording and has not aborted or finished.
+  // Callers must never stop a recording unless `this.owns` is true (set only after StartRecord resolves).
   suppressesObsRecord() {
-    return this.owns && (this.phase === 'starting' || this.phase === 'recording' || this.phase === 'stopping');
+    return (this.owns || this._startingRecord) && (this.phase === 'starting' || this.phase === 'recording' || this.phase === 'stopping');
   }
 
   _availability() {
@@ -158,13 +191,13 @@ export class SoundCheck extends EventEmitter {
     if (this.peakMul <= 0) {
       this.peakDb = null;
       this.levelStatus = 'no-signal';
-      return '소리가 거의 들어오지 않았어요 — 마이크가 꺼져 있거나 입력 장치를 확인해 주세요';
+      return NO_SIGNAL_MSG;
     }
     const db = round1(20 * Math.log10(this.peakMul));
     this.peakDb = Math.max(-100, db);
     if (this.peakDb <= NO_SIGNAL_DB) {
       this.levelStatus = 'no-signal';
-      return '소리가 거의 들어오지 않았어요 — 마이크가 꺼져 있거나 입력 장치를 확인해 주세요';
+      return NO_SIGNAL_MSG;
     }
     if (this.peakDb >= CLIP_DB) {
       this.levelStatus = 'clipping';
@@ -179,9 +212,13 @@ export class SoundCheck extends EventEmitter {
     const avail = this._availability();
     if (!avail.canStart) throw new Error(avail.reason);
 
+    const startGen = this._eventGen;
     this.phase = 'starting';
     this.owns = false;
     this.weSentStop = false;
+    this._preflight = true;
+    this._startingRecord = false;
+    this._pendingStartedEvent = null;
     this.peakMul = 0;
     this.peakDb = null;
     this.levelStatus = null;
@@ -199,31 +236,50 @@ export class SoundCheck extends EventEmitter {
         this.obs.call('GetRecordStatus'),
       ]);
     } catch {
+      this._preflight = false;
+      if (this.phase === 'starting') {
+        this.phase = 'error';
+        this.message = 'OBS 상태를 확인하지 못했어요';
+        this._emit();
+      }
+      throw new Error(this.message || 'OBS 상태를 확인하지 못했어요');
+    }
+
+    this._preflight = false;
+    if (this.phase !== 'starting' || this._eventGen !== startGen) {
+      if (this.phase === 'starting') {
+        this.phase = 'aborted';
+        this.message = '확인 도중 방송 또는 녹화 상태가 바뀌어 중단했어요';
+        this._emit();
+      }
+      throw new Error(this.message || '소리 확인이 중단되었어요');
+    }
+    if (typeof streamSt?.outputActive !== 'boolean' || typeof recSt?.outputActive !== 'boolean') {
       this.phase = 'error';
       this.message = 'OBS 상태를 확인하지 못했어요';
       this._emit();
       throw new Error(this.message);
     }
-
-    if (this.phase !== 'starting') {
-      throw new Error(this.message || '소리 확인이 중단되었어요');
-    }
-    if (streamSt?.outputActive) {
+    if (streamSt.outputActive) {
       this.phase = 'idle';
       this.message = '';
       this._emit();
       throw new Error('방송 중에는 소리 확인을 할 수 없어요');
     }
-    if (recSt?.outputActive) {
+    if (recSt.outputActive) {
       this.phase = 'idle';
       this.message = '';
       this._emit();
       throw new Error('녹화 중에는 소리 확인을 할 수 없어요');
     }
 
-    this.owns = true;
+    // Ownership is NOT assumed until StartRecord succeeds without error.
+    this._startingRecord = true;
+    this._pendingStartedEvent = null;
     this._startTimer = setTimeout(() => {
       if (this.phase !== 'starting') return;
+      this._startingRecord = false;
+      this._pendingStartedEvent = null;
       this.owns = false;
       this.phase = 'error';
       this.message = 'OBS가 녹화를 시작하지 않았어요';
@@ -235,11 +291,31 @@ export class SoundCheck extends EventEmitter {
       await this.obs.call('StartRecord');
     } catch (e) {
       this._clearTimers();
+      const hadStarted = !!this._pendingStartedEvent;
+      this._startingRecord = false;
+      this._pendingStartedEvent = null;
       this.owns = false;
       this.phase = 'error';
       this.message = `녹화를 시작하지 못했어요 (${e.message})`;
       this._emit();
+      if (hadStarted) {
+        try { this.onPromote?.(); } catch {}
+      }
       throw new Error(this.message);
+    }
+
+    this._startingRecord = false;
+    if (this.phase !== 'starting') {
+      this._pendingStartedEvent = null;
+      this.owns = false;
+      throw new Error(this.message || '소리 확인이 중단되었어요');
+    }
+
+    this.owns = true;
+    const pending = this._pendingStartedEvent;
+    this._pendingStartedEvent = null;
+    if (pending) {
+      this._beginCountdown(pending.outputPath);
     }
     return this.status();
   }
@@ -266,7 +342,7 @@ export class SoundCheck extends EventEmitter {
   }
 
   async _stopRecording() {
-    if (!this.suppressesObsRecord() || this.phase !== 'recording') return;
+    if (!this.owns || this.phase !== 'recording') return;
     this._clearTimers();
     this.weSentStop = true;
     this.phase = 'stopping';
@@ -287,6 +363,9 @@ export class SoundCheck extends EventEmitter {
   _abort(message, { promote = false } = {}) {
     if (!this.owns && !this.isBusy()) return;
     this._clearTimers();
+    this._preflight = false;
+    this._startingRecord = false;
+    this._pendingStartedEvent = null;
     this.owns = false;
     this.weSentStop = false;
     this.phase = 'aborted';
@@ -298,21 +377,50 @@ export class SoundCheck extends EventEmitter {
   }
 
   _handleStreamState({ outputState } = {}) {
-    if (!this.suppressesObsRecord()) return;
     const s = String(outputState || '');
     if (/STARTING$|STARTED$|RECONNECTING$|RECONNECTED$/.test(s)) {
+      this._eventGen += 1;
+      if (this._preflight) {
+        this._abort('방송이 시작되어 소리 확인을 중단했어요', { promote: false });
+        return;
+      }
+      if (this._startingRecord) {
+        const hadStarted = !!this._pendingStartedEvent;
+        this._abort('방송이 시작되어 소리 확인을 중단했어요', { promote: hadStarted });
+        return;
+      }
+      if (!this.owns) return;
       this._abort('방송이 시작되어 소리 확인을 중단했어요 — 지금 녹화는 일반 녹화로 이어집니다', { promote: true });
     }
   }
 
   _handleRecordFile() {
-    if (!this.suppressesObsRecord()) return;
+    if (!this.owns) return;
     this._abort('녹화 파일이 나뉘어 소리 확인을 중단했어요 — 지금 녹화는 일반 녹화로 이어집니다', { promote: true });
   }
 
   _handleRecordState({ outputState, outputPath } = {}) {
     const s = String(outputState || '').replace('OBS_WEBSOCKET_OUTPUT_', '');
-    if (!this.suppressesObsRecord()) return;
+    this._eventGen += 1;
+
+    if (this._preflight) {
+      this._abort('다른 곳에서 녹화 상태가 바뀌어 소리 확인을 중단했어요', { promote: false });
+      return;
+    }
+
+    // While StartRecord is still in flight, do NOT claim ownership yet.
+    // Buffer STARTED until StartRecord resolves; abort on any other state change.
+    if (this._startingRecord) {
+      if (s === 'STARTED') {
+        this._pendingStartedEvent = { outputPath };
+      } else {
+        const hadStarted = !!this._pendingStartedEvent;
+        this._abort('다른 곳에서 녹화 상태가 바뀌어 소리 확인을 중단했어요', { promote: hadStarted });
+      }
+      return;
+    }
+
+    if (!this.owns) return;
 
     if (s === 'STARTED' && this.phase === 'starting') {
       this._beginCountdown(outputPath);
@@ -343,6 +451,9 @@ export class SoundCheck extends EventEmitter {
   _handleDisconnected() {
     if (this.phase === 'starting' || this.phase === 'recording' || this.phase === 'stopping') {
       this._clearTimers();
+      this._preflight = false;
+      this._startingRecord = false;
+      this._pendingStartedEvent = null;
       this.owns = false;
       this.weSentStop = false;
       this.phase = 'error';
@@ -382,17 +493,17 @@ export class SoundCheck extends EventEmitter {
     }
 
     fs.mkdirSync(this.dir, { recursive: true });
-    const finalFile = this._audioFile();
+    const finalFile = this._newAudioFile();
     const partFile = finalFile + '.part';
     try {
       await this.extractAudio(ff, src, partFile);
       fs.renameSync(partFile, finalFile);
-      // Keep only the newest extracted audio file in our data folder. Never touch OBS's video file.
-      for (const name of fs.readdirSync(this.dir)) {
-        if (name === AUDIO_NAME) continue;
-        if (name.endsWith('.m4a') || name.endsWith('.part')) {
-          try { fs.rmSync(path.join(this.dir, name), { force: true }); } catch {}
-        }
+      // Only remove the previous audio file created and tracked by this sound check.
+      // Never glob-delete arbitrary .m4a/.part files or touch OBS's video file.
+      const prevFile = this._currentAudioFile;
+      this._currentAudioFile = finalFile;
+      if (prevFile && prevFile !== finalFile) {
+        try { fs.rmSync(prevFile, { force: true }); } catch {}
       }
       this.audioUpdatedAt = Math.floor(fs.statSync(finalFile).mtimeMs);
       this.ffmpegMissing = false;

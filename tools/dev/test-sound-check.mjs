@@ -142,13 +142,15 @@ test('double tap from two devices is refused synchronously', async () => {
   }
 });
 
-test('happy path: extracts audio, keeps only newest m4a, never touches OBS file, reports peak', async () => {
+test('happy path: extracts audio with unique owned name, cleans only its own prior file, never touches OBS or unrelated files, reports peak', async () => {
   const dir = makeTempDir();
   try {
     const scDir = path.join(dir, 'sound-check');
     fs.mkdirSync(scDir, { recursive: true });
-    const oldFile = path.join(scDir, 'old-check.m4a');
-    fs.writeFileSync(oldFile, 'old');
+    const unrelatedM4a = path.join(scDir, 'obs-recording.m4a');
+    const unrelatedPart = path.join(scDir, 'other.part');
+    fs.writeFileSync(unrelatedM4a, 'keep-me-m4a');
+    fs.writeFileSync(unrelatedPart, 'keep-me-part');
 
     const obs = makeFakeObs();
     const obsFile = path.join(dir, 'obs-2026-12-26.mkv');
@@ -175,15 +177,27 @@ test('happy path: extracts audio, keeps only newest m4a, never touches OBS file,
     await waitFor(() => sc.status().phase === 'done');
 
     const st = sc.status();
+    const firstAudio = sc.audioPath();
     assert.equal(st.audioReady, true);
     assert.equal(st.obsFileName, 'obs-2026-12-26.mkv');
     assert.equal(st.levelStatus, 'ok');
     assert.ok(st.peakDb > -12 && st.peakDb < -9, `expected peakDb ~ -10.5, got ${st.peakDb}`);
     assert.equal(fs.existsSync(obsFile), true, 'OBS file must never be deleted');
     assert.equal(fs.readFileSync(obsFile, 'utf8'), 'obs-bytes');
-    assert.equal(fs.existsSync(oldFile), false, 'old extracted m4a should be cleaned up');
-    assert.equal(fs.existsSync(path.join(scDir, 'latest.m4a')), true);
+    assert.equal(fs.existsSync(unrelatedM4a), true, 'unrelated .m4a must never be deleted');
+    assert.equal(fs.existsSync(unrelatedPart), true, 'unrelated .part must never be deleted');
+    assert.ok(firstAudio && path.basename(firstAudio).startsWith('allmind-sound-check-') && firstAudio.endsWith('.m4a'));
     assert.equal(extractArgs.src, obsFile);
+
+    // Second run replaces and removes only the first Allmind-owned audio file
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'done');
+    const secondAudio = sc.audioPath();
+    assert.ok(secondAudio && secondAudio !== firstAudio);
+    assert.equal(fs.existsSync(firstAudio), false, 'previous Allmind-owned audio file should be cleaned up');
+    assert.equal(fs.existsSync(secondAudio), true);
+    assert.equal(fs.existsSync(unrelatedM4a), true, 'unrelated .m4a must remain untouched');
+    assert.equal(fs.existsSync(unrelatedPart), true, 'unrelated .part must remain untouched');
     sc.dispose();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -210,7 +224,7 @@ test('no signal and clipping warnings', async () => {
     await sc1.start();
     await waitFor(() => sc1.status().phase === 'done');
     assert.equal(sc1.status().levelStatus, 'no-signal');
-    assert.match(sc1.status().message, /소리|신호/);
+    assert.equal(sc1.status().message, '소리가 거의 들어오지 않았어요 — 마이크가 꺼져 있는지 또는 입력 장치가 올바른지 확인해 주세요');
     sc1.dispose();
 
     // Clipping
@@ -450,7 +464,7 @@ test('audio endpoint supports Range requests for Safari/Chrome and returns 404/4
   const scDir = path.join(dir, 'sound-check');
   fs.mkdirSync(scDir, { recursive: true });
   const obs = makeFakeObs();
-  const sc = new SoundCheck({
+  let sc = new SoundCheck({
     obs,
     studio: { mic: { name: 'Mic', ok: true } },
     bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
@@ -466,8 +480,15 @@ test('audio endpoint supports Range requests for Safari/Chrome and returns 404/4
     const r404 = await fetch(base);
     assert.equal(r404.status, 404);
 
-    // Write 26 bytes
-    fs.writeFileSync(path.join(scDir, 'latest.m4a'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    // Write 26 bytes with Allmind-owned prefix and recreate instance to test discovery
+    fs.writeFileSync(path.join(scDir, 'allmind-sound-check-range-test.m4a'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    sc.dispose();
+    sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+    });
 
     // Full 200
     const r200 = await fetch(base);
@@ -502,4 +523,221 @@ test('server.js wires sound check behind auth/PIN and excludes /api/v1 recording
   const pinFreeMatch = srv.match(/const PIN_FREE_API = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(pinFreeMatch);
   assert.equal(pinFreeMatch[1].includes('sound-check'), false);
+});
+
+test('regression: stream-start event during pre-flight status queries refuses StartRecord', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    let resolveStatus;
+    obs.onCall = (type) => {
+      if (type === 'GetStreamStatus') {
+        return new Promise((r) => { resolveStatus = r; });
+      }
+      if (type === 'GetRecordStatus') {
+        return Promise.resolve({ outputActive: false, outputPaused: false, outputDuration: 0 });
+      }
+    };
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+    });
+
+    const startPromise = sc.start();
+    await waitFor(() => typeof resolveStatus === 'function');
+    // Stream starts while GetStreamStatus is still in flight (stale inactive response arrives afterwards)
+    obs.emit('StreamStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' });
+    resolveStatus({ outputActive: false, outputDuration: 0 });
+
+    await assert.rejects(() => startPromise, /방송|중단/);
+    assert.equal(sc.status().phase, 'aborted');
+    assert.equal(obs.calls.filter((c) => c.type === 'StartRecord').length, 0);
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression: record-state event during pre-flight status queries refuses StartRecord', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    let resolveStatus;
+    obs.onCall = (type) => {
+      if (type === 'GetRecordStatus') {
+        return new Promise((r) => { resolveStatus = r; });
+      }
+      if (type === 'GetStreamStatus') {
+        return Promise.resolve({ outputActive: false, outputDuration: 0 });
+      }
+    };
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+    });
+
+    const startPromise = sc.start();
+    await waitFor(() => typeof resolveStatus === 'function');
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' });
+    resolveStatus({ outputActive: false, outputPaused: false, outputDuration: 0 });
+
+    await assert.rejects(() => startPromise, /녹화|중단/);
+    assert.equal(sc.status().phase, 'aborted');
+    assert.equal(obs.calls.filter((c) => c.type === 'StartRecord').length, 0);
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression: missing or malformed status responses fail closed and refuse StartRecord', async () => {
+  const dir = makeTempDir();
+  try {
+    const badCases = [
+      [{}, { outputActive: false }],
+      [{ outputActive: false }, {}],
+      [null, { outputActive: false }],
+      [{ outputActive: 'false' }, { outputActive: false }],
+      [{ outputActive: false }, { outputActive: 0 }],
+    ];
+    for (const [streamResp, recResp] of badCases) {
+      const obs = makeFakeObs();
+      obs.onCall = (type) => {
+        if (type === 'GetStreamStatus') return streamResp;
+        if (type === 'GetRecordStatus') return recResp;
+      };
+      const sc = new SoundCheck({
+        obs,
+        studio: { mic: { name: 'Mic', ok: true } },
+        bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+        dataDir: dir,
+        durationMs: 60,
+      });
+      await assert.rejects(() => sc.start(), /OBS 상태/);
+      assert.equal(sc.status().phase, 'error');
+      assert.equal(obs.calls.filter((c) => c.type === 'StartRecord').length, 0);
+      sc.dispose();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression: external STARTED before StartRecord rejects never claims ownership or calls StopRecord', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    let rejectStartRecord;
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        return new Promise((_res, rej) => { rejectStartRecord = rej; });
+      }
+    };
+    let promoted = 0;
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      onPromote: () => { promoted++; },
+    });
+
+    const startPromise = sc.start();
+    await waitFor(() => typeof rejectStartRecord === 'function');
+
+    // Another actor starts recording while our StartRecord is still in flight
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: path.join(dir, 'other.mkv') });
+    assert.equal(sc.owns, false, 'must not claim ownership before StartRecord resolves');
+    assert.equal(sc.status().phase, 'starting', 'must not start countdown before StartRecord resolves');
+
+    rejectStartRecord(new Error('Output already active'));
+    await assert.rejects(() => startPromise, /녹화를 시작하지 못했어요/);
+    assert.equal(sc.owns, false);
+    assert.equal(sc.suppressesObsRecord(), false);
+    assert.equal(sc.status().phase, 'error');
+    assert.equal(promoted, 1, 'suppressed external STARTED must be promoted when StartRecord rejects');
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0, 'must never stop another actor recording');
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression: StreamStateChanged while StartRecord is in flight aborts and never stops recording', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    let resolveStartRecord;
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        return new Promise((res) => { resolveStartRecord = res; });
+      }
+    };
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+    });
+
+    const startPromise = sc.start();
+    await waitFor(() => typeof resolveStartRecord === 'function');
+    obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: path.join(dir, 'race.mkv') });
+    obs.emit('StreamStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' });
+    resolveStartRecord({});
+
+    await assert.rejects(() => startPromise, /방송|중단/);
+    assert.equal(sc.suppressesObsRecord(), false);
+    assert.equal(sc.status().phase, 'aborted');
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 0);
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regression: synchronous STARTED emitted inside StartRecord still completes once StartRecord resolves', async () => {
+  const dir = makeTempDir();
+  try {
+    const obs = makeFakeObs();
+    const obsFile = path.join(dir, 'sync.mkv');
+    fs.writeFileSync(obsFile, 'v');
+    obs.recordPath = obsFile;
+    obs.onCall = (type) => {
+      if (type === 'StartRecord') {
+        obs.recordActive = true;
+        obs.emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: obsFile });
+        return {};
+      }
+    };
+    const sc = new SoundCheck({
+      obs,
+      studio: { mic: { name: 'Mic', ok: true } },
+      bgmLoops: { ffmpeg: async () => 'ff', status: () => ({ ffmpeg: { state: 'ok' } }) },
+      dataDir: dir,
+      durationMs: 60,
+      extractAudio: async (_ff, _src, dst) => fs.writeFileSync(dst, 'm4a'),
+    });
+
+    await sc.start();
+    await waitFor(() => sc.status().phase === 'done');
+    assert.equal(obs.calls.filter((c) => c.type === 'StopRecord').length, 1);
+    sc.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
