@@ -299,8 +299,8 @@ test('regression (in-flight race): delayed OBS queries before SetCurrentProgramS
   }
 });
 
-test('regression (in-flight race): stale SetCurrentProgramScene completion cannot emit or resurrect engaged', async () => {
-  // cut superseded by manual pick while SetCurrentProgramScene is in flight
+test('regression (in-flight race): stale SetCurrentProgramScene completion cannot leave wrong scene or resurrect engaged', async () => {
+  // (a) cut superseded by manual pick while SetCurrentProgramScene is in flight -> final scene is the manual pick
   {
     const r = rig();
     r.obs.hold = 'SetCurrentProgramScene';
@@ -308,10 +308,62 @@ test('regression (in-flight race): stale SetCurrentProgramScene completion canno
     assert.equal(r.obs.cuts, 1);
     r.obs.pick('Game');
     r.obs.release();
-    await tick(); await tick();
+    await tick(); await tick(); await tick();
+    assert.equal(r.obs.scene, 'Game', 'manual pick must win as final scene over delayed fallback');
+    assert.equal(r.obs.cuts, 2, 'manual pick must be re-issued after delayed fallback settles');
     assert.deepEqual(r.switched, [], 'stale cut must not emit switched');
     assert.equal(r.safety.engaged, null);
     assert.equal(r.safety.held, true);
+  }
+
+  // (b) voice returned during delayed fallback -> original scene is restored once fallback settles
+  {
+    const r = rig();
+    r.obs.hold = 'SetCurrentProgramScene';
+    await r.feed(15500);
+    assert.equal(r.obs.cuts, 1);
+    await r.feed(3200, 'loud');
+    r.obs.release();
+    await tick(); await tick(); await tick();
+    assert.equal(r.obs.scene, 'Main', 'original scene must be restored when voice returns during delayed fallback');
+    assert.equal(r.obs.cuts, 2, 'restore SetCurrentProgramScene issued after delayed fallback settles');
+    assert.equal(r.safety.engaged, null);
+    assert.equal(r.safety.returning, null);
+    assert.deepEqual(r.switched, [], 'superseded cut must not emit switched');
+  }
+
+  // (b2) voice returned then manual pick during delayed fallback -> manual pick wins as final scene
+  {
+    const r = rig();
+    r.obs.hold = 'SetCurrentProgramScene';
+    await r.feed(15500);
+    assert.equal(r.obs.cuts, 1);
+    await r.feed(3200, 'loud');
+    r.obs.pick('Game');
+    r.obs.release();
+    await tick(); await tick(); await tick();
+    assert.equal(r.obs.scene, 'Game', 'manual pick must win over voice return during delayed fallback');
+    assert.equal(r.obs.cuts, 2);
+    assert.equal(r.safety.engaged, null);
+    assert.equal(r.safety.held, true);
+    assert.deepEqual(r.switched, []);
+  }
+
+  // (c) reset/disconnect during delayed fallback -> no follow-up command sent, state stays cleared
+  for (const what of ['reset', 'disconnected']) {
+    const r = rig();
+    r.obs.hold = 'SetCurrentProgramScene';
+    await r.feed(15500);
+    assert.equal(r.obs.cuts, 1);
+    if (what === 'reset') r.safety.reset();
+    if (what === 'disconnected') r.obs.emit('disconnected');
+    r.obs.release();
+    await tick(); await tick(); await tick();
+    assert.equal(r.obs.scene, 'BRB', `${what}: no compensating switch sent after reset/disconnect`);
+    assert.equal(r.obs.cuts, 1, `${what}: must not issue another SetCurrentProgramScene`);
+    assert.equal(r.safety.engaged, null);
+    assert.equal(r.safety.returning, null);
+    assert.deepEqual(r.switched, [], `${what}: stale cut must not emit switched`);
   }
 
   // back superseded by disconnect while SetCurrentProgramScene is in flight (reject path must not resurrect engaged)
@@ -326,6 +378,7 @@ test('regression (in-flight race): stale SetCurrentProgramScene completion canno
     r.obs.emit('disconnected');
     r.obs.release();
     await tick(); await tick();
+    assert.equal(r.obs.scene, 'BRB', 'failed/disconnected return leaves scene on BRB');
     assert.equal(r.safety.engaged, null, 'disconnected return must not resurrect engaged');
     assert.equal(r.safety.returning, null);
     assert.deepEqual(r.switched, [], 'failed/stale return must not emit switched');

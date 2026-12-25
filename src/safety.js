@@ -36,13 +36,17 @@ export class SafetyScene extends EventEmitter {
     this.gen = 0; // bumps whenever something happens that makes an action already under way wrong
     this.busy = false;
     this.lastMeter = null;
+    this.inFlight = null;
+    this.restoringTo = null;
     this.reset();
 
     obs.on('InputVolumeMeters', (d) => this._meters(d));
     obs.on('CurrentProgramSceneChanged', ({ sceneName }) => {
       if (this.engaged && sceneName === this.engaged.to) return; // our own fallback switch
       if (this.returning && sceneName === this.returning.to) return; // our own return switch
-      this._picked();
+      if (this.restoringTo && sceneName === this.restoringTo) { this.restoringTo = null; return; } // our own compensating switch
+      if (this.inFlight && sceneName === this.inFlight.to) return; // our own superseded switch landing late
+      this._picked(sceneName);
     });
     obs.on('SceneTransitionStarted', () => this._touch());
     obs.on('StreamStateChanged', () => this._touch());
@@ -57,6 +61,8 @@ export class SafetyScene extends EventEmitter {
       const e = this.engaged;
       if (e?.from === oldSceneName) e.from = sceneName;
       if (e?.to === oldSceneName) e.to = sceneName;
+      if (this.inFlight?.from === oldSceneName) this.inFlight.from = sceneName;
+      if (this.inFlight?.pickedScene === oldSceneName) this.inFlight.pickedScene = sceneName;
     });
   }
 
@@ -65,6 +71,8 @@ export class SafetyScene extends EventEmitter {
     this.gen++;
     this.engaged = null; // { from, to } while Allmind's switch stands
     this.returning = null; // { from, to } while switching back from fallback
+    this.inFlight = null; // { kind: 'cut' | 'back', gen, from, to, pickedScene, voiceReturned }
+    this.restoringTo = null;
     this.held = false; // somebody picked a scene over ours: no second cut until the voice has been back
     this.quietSince = null;
     this.loudSince = null;
@@ -73,12 +81,16 @@ export class SafetyScene extends EventEmitter {
   }
 
   // a scene was chosen in Allmind (OBS sends nothing when it is the one already showing)
-  picked() {
-    if (this.settings().enabled) this._picked();
+  picked(sceneName) {
+    if (this.settings().enabled) this._picked(sceneName);
   }
 
-  _picked() {
+  _picked(sceneName) {
     this._touch();
+    if (this.inFlight && sceneName !== undefined) {
+      this.inFlight.pickedScene = sceneName;
+      this.inFlight.voiceReturned = false;
+    }
     if (this.returning) {
       this.returning = null;
       this.held = true;
@@ -127,6 +139,9 @@ export class SafetyScene extends EventEmitter {
       if (t - this.loudSince < BACK_MS) return;
       this.held = false;
       if (this.engaged && !this.busy) this._run(() => this._back());
+      else if (this.inFlight?.kind === 'cut' && this.inFlight.pickedScene === null) {
+        this.inFlight.voiceReturned = true;
+      }
       return;
     }
     if (this.loudSince !== null && t - this.lastLoud > HOLE_MS) this.loudSince = null;
@@ -141,6 +156,19 @@ export class SafetyScene extends EventEmitter {
   async _run(fn) {
     this.busy = true;
     try { await fn(); } catch (e) { this.log(`[safety] ${e.message}`); } finally { this.busy = false; }
+  }
+
+  async _restoreScene(target) {
+    if (!target) return;
+    this.restoringTo = target;
+    try {
+      await this.obs.call('SetCurrentProgramScene', { sceneName: target });
+      this.log(`[safety] restored "${target}" after superseded switch`);
+    } catch (e) {
+      this.log(`[safety] failed to restore "${target}": ${e.message}`);
+    } finally {
+      if (this.restoringTo === target) this.restoringTo = null;
+    }
   }
 
   async _cut({ input, scene }) {
@@ -170,17 +198,31 @@ export class SafetyScene extends EventEmitter {
     if (!scenes.includes(scene)) return giveUp(`there is no scene "${scene}"`);
     if (from === scene) return giveUp(`"${scene}" is already showing`);
     const mine = (this.engaged = { from, to: scene });
+    const flight = (this.inFlight = { kind: 'cut', gen: this.gen, from, to: scene, pickedScene: null, voiceReturned: false });
     this.quietSince = null;
     try {
       await this.obs.call('SetCurrentProgramScene', { sceneName: scene });
     } catch (e) {
+      if (this.inFlight === flight) this.inFlight = null;
       if (this.engaged === mine) {
         this.engaged = null;
         return giveUp(e.message);
       }
       return;
     }
-    if (this.engaged !== mine) return; // superseded while in flight
+    const sameFlight = this.inFlight === flight;
+    if (sameFlight) this.inFlight = null;
+    if (this.engaged !== mine) {
+      if (sameFlight && flight.pickedScene && flight.pickedScene !== scene) {
+        await this._restoreScene(flight.pickedScene);
+      }
+      return; // superseded while in flight
+    }
+    if (sameFlight && flight.voiceReturned && !this.held && this.settings().enabled) {
+      this.engaged = null;
+      await this._restoreScene(flight.from);
+      return;
+    }
     this.log(`[safety] no voice on "${input}" for ${waited} s and no dashboard on another device — "${from}" → "${scene}"`);
     this.emit('switched', { kind: 'fallback', from, to: scene, waited });
   }
@@ -212,9 +254,11 @@ export class SafetyScene extends EventEmitter {
     this.engaged = null;
     if (!scenes.includes(engaged.from)) return this.log(`[safety] the voice is back, but there is no scene "${engaged.from}" any more`);
     const ret = (this.returning = { from: engaged.to, to: engaged.from });
+    const flight = (this.inFlight = { kind: 'back', gen: this.gen, from: engaged.to, to: engaged.from, pickedScene: null, voiceReturned: false });
     try {
       await this.obs.call('SetCurrentProgramScene', { sceneName: engaged.from });
     } catch (e) {
+      if (this.inFlight === flight) this.inFlight = null;
       if (this.returning === ret) {
         this.returning = null;
         if (!this.engaged && !this.held) this.engaged = engaged;
@@ -223,7 +267,14 @@ export class SafetyScene extends EventEmitter {
       }
       return;
     }
-    if (this.returning !== ret) return; // superseded while in flight
+    const sameFlight = this.inFlight === flight;
+    if (sameFlight) this.inFlight = null;
+    if (this.returning !== ret) {
+      if (sameFlight && flight.pickedScene && flight.pickedScene !== engaged.from) {
+        await this._restoreScene(flight.pickedScene);
+      }
+      return; // superseded while in flight
+    }
     this.returning = null;
     this.log(`[safety] the voice is back — "${engaged.to}" → "${engaged.from}"`);
     this.emit('switched', { kind: 'back', from: engaged.to, to: engaged.from });
