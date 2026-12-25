@@ -36,6 +36,7 @@
     <div class="health" id="health" hidden title=""><span class="health-dot"></span><span id="healthText"></span></div>
     <div class="stat title"><span class="stat-label" id="category"></span><span class="stat-val" id="liveTitle"></span></div>
     <button class="btn ghost small-btn top-badge" id="checkBtn" title="방송 전 점검 — OBS·녹화·유튜브·로그인 등을 한 번에 확인">점검<b id="checkBadge" hidden></b></button>
+    <button class="btn ghost small-btn" id="scBtn" title="방송 전 15초 소리 확인 — 시청자에게 들리는 소리를 이 기기에서 들어 보기">소리 확인</button>
     <button class="btn ghost small-btn top-badge" id="reportBtn" title="지난 방송들의 리포트">방송 기록<b id="reportDot" class="dot" hidden></b></button>
     <button class="btn ghost small-btn" id="prepBtn" title="방송 제목·카테고리·태그를 치지직, 유튜브 아카이브, 녹화 파일 이름에 한 번에 적용">방송 준비</button>
     <span class="don-pop-wrap" id="donPopWrap">
@@ -87,6 +88,7 @@
       <div class="home-row home-links">
         <button class="btn ghost top-badge" id="homePrepBtn">방송 준비</button>
         <button class="btn ghost top-badge" id="homeCheckBtn">점검<b id="homeCheckBadge" hidden></b></button>
+        <button class="btn ghost" id="homeScBtn">소리 확인</button>
       </div>
     </section>
 
@@ -324,6 +326,7 @@
         <button class="btn more-btn" id="moreRemoteBtn">치지직 리모컨</button>
         <button class="btn more-btn" id="morePrepBtn">방송 준비</button>
         <button class="btn more-btn top-badge" id="moreCheckBtn">방송 전 점검<b id="moreCheckBadge" hidden></b></button>
+        <button class="btn more-btn" id="moreScBtn">소리 확인</button>
         <button class="btn more-btn" id="moreDevBtn">⚙ 이 기기 설정</button>
       </div>
       <div class="more-todo-slot" id="moreTodoSlot"></div>
@@ -371,6 +374,26 @@
   </div>
 
   <!-- 방송 준비: one title for Chzzk, the YouTube archive and the Drive file name -->
+  <!-- 소리 확인 (15s off-air audio check) -->
+  <div class="sheet-wrap" id="scWrap" hidden>
+    <div class="sheet sc-sheet" role="dialog" aria-label="소리 확인">
+      <div class="sheet-head"><b>소리 확인</b><span class="muted small">방송 전</span><button class="btn ghost icon" id="scClose" title="닫기">✕</button></div>
+      <div class="muted small">방송 전 15초 동안 녹화해서, 시청자에게 들리는 소리를 이 기기에서 바로 들어 봐요. 드라이브 업로드와 마크에는 들어가지 않아요.</div>
+      <div class="out-warn" id="scConnWarn" hidden>Allmind와 연결이 끊겼어요 — 다시 연결하는 중이에요.</div>
+      <div class="sc-count" id="scCount" hidden></div>
+      <div class="sc-msg" id="scMsg"></div>
+      <div class="sc-peak muted small" id="scPeak" hidden></div>
+      <div class="sc-reason out-warn" id="scReason" hidden></div>
+      <div class="row-btns">
+        <button class="btn accent" id="scStart">15초 소리 확인 시작</button>
+        <button class="btn" id="scFfmpeg" hidden>ffmpeg 받기</button>
+      </div>
+      <div class="sc-audio-wrap" id="scAudioWrap" hidden>
+        <audio id="scAudio" controls preload="none" playsinline></audio>
+      </div>
+      <div class="muted small sc-file" id="scFile" hidden></div>
+    </div>
+  </div>
   <!-- 방송 전 점검 -->
   <div class="sheet-wrap" id="checkWrap" hidden>
     <div class="sheet" role="dialog" aria-label="방송 전 점검">

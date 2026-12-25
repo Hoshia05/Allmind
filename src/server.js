@@ -23,6 +23,7 @@ import { ChzzkRemote } from './remote.js';
 import { Studio } from './studio.js';
 import { ObsPanel } from './obspanel.js';
 import { Markers } from './markers.js';
+import { SoundCheck } from './soundcheck.js';
 import { writeLogBundle, redact, obsConfigDir } from './logbundle.js';
 import { Soundboard } from './soundboard.js';
 import { Google } from './google.js';
@@ -277,7 +278,8 @@ async function main() {
   const prepFile = () => (prep.fileName && prepIsFresh() ? prep.fileName : '');
   // While live, Chzzk's own title is the truth (it may be edited there); before that, the panel's.
   const streamTitle = () => (chzzk.live?.isLive ? chzzk.live.title : '') || prepFresh() || chzzk.live?.title || chzzk.live?.category || '';
-  const markers = new Markers(obs, { fallbackDir: path.join(DATA_DIR, 'markers'), saveChat: config.markers?.saveChat !== false, getTitle: streamTitle });
+  let soundCheck = null;
+  const markers = new Markers(obs, { fallbackDir: path.join(DATA_DIR, 'markers'), saveChat: config.markers?.saveChat !== false, getTitle: streamTitle, suppress: () => !!soundCheck?.suppressesObsRecord() });
   // 할 일: the streamer's idea list (창고 / 오늘 / 한 것); changes go to every dashboard (sendAll is hoisted)
   const todo = new TodoList(markers);
   todo.on('change', (v) => sendAll('todo', v));
@@ -396,6 +398,7 @@ async function main() {
     bgm: bgmState(),
     studio: studio.status(),
     obsPanel: obsPanel.status(),
+    soundCheck: soundCheck ? soundCheck.status() : null,
     marks: markers.status(),
     split: { busy: split.busy, part: markers.part() || split.part, last: split.last },
     soundboard: soundboard.status(),
@@ -561,6 +564,7 @@ async function main() {
     stateChanged();
   };
   obs.on('StreamStateChanged', (e) => {
+    soundCheck._handleStreamState(e);
     const s = String(e.outputState || '');
     if (/STOPPING$/.test(s)) reports?.stopping();
     // the network dropped: OBS keeps retrying on its own — say so everywhere, and note it in the report
@@ -615,7 +619,23 @@ async function main() {
   chzzk.on('live-chat', v1Chat); // live Chzzk lines only (no RECENT replay, no addExternal / 테스트 추첨 lines)
   ytChat.on('chat', v1Chat);
   let v1Recording = null;
+  soundCheck = new SoundCheck({
+    obs,
+    studio,
+    bgmLoops: bgm.loops,
+    dataDir: DATA_DIR,
+    isStreaming: () => obsStreaming || !!obsPanel.stream?.active,
+    isRecording: () => !!obsPanel.record?.active || !!markers.status().recording,
+    onPromote: () => {
+      markers.adoptActive();
+      if (v1Recording !== true) { v1Recording = true; api.emit('stream', { what: 'recording', on: true }); }
+      stateChanged();
+    },
+  });
+  soundCheck.on('change', () => stateChanged());
+  bgm.loops.on('change', () => stateChanged());
   obs.on('RecordStateChanged', (e) => {
+    if (soundCheck.suppressesObsRecord()) return;
     const s = String(e.outputState || '');
     const on = /_STARTED$|_RESUMED$|_PAUSED$/.test(s) ? true : /_STOPPING$|_STOPPED$/.test(s) ? false : v1Recording;
     if (on !== v1Recording && on !== null) { v1Recording = on; api.emit('stream', { what: 'recording', on }); }
@@ -915,6 +935,8 @@ async function main() {
     'POST /api/obs/volume': (b) => obsPanel.setVolume(String(b.name || ''), b.db),
     'POST /api/obs/pins': (b) => obsPanel.setPins(b || {}),
     'GET /api/obs/catalog': () => obsPanel.catalog(),
+    'POST /api/sound-check/start': () => soundCheck.start(),
+    'GET /api/sound-check/status': () => soundCheck.status(),
     'POST /api/record/split': async (b) => ({ split: await dedupeReqId(b.reqId, () => splitRecording({ title: b.title, ytTitle: b.ytTitle, fileName: b.fileName, mode: b.mode === 'restart' ? 'restart' : 'split' })) }),
     'POST /api/chzzk/donation-read': (b) => chzzk.markRead(b.key, b.read !== false),
     'POST /api/chzzk/donations-read-all': () => chzzk.markAllRead(),
@@ -1345,6 +1367,7 @@ async function main() {
   const INLINE_ROUTES = new Set(['GET /api/access', 'POST /api/access/pair', 'GET /pin', 'GET /mark', 'GET /api/events', 'GET /api/frame',
     'GET /api/stream', 'GET /api/ping', 'POST /api/mark', 'GET /api/marks', 'GET /api/google/callback', 'GET /api/chzzk-open/callback',
     'GET /api/bgm/loop', 'GET /api/bgm/loop/peaks', 'GET /api/bgm/loop/preview', 'GET /api/chzzk/user', 'GET /api/chzzk/card',
+    'GET /api/sound-check/audio', 'HEAD /api/sound-check/audio',
   ]);
   moduleReg = createRegistry({
     config,
@@ -1589,6 +1612,7 @@ async function main() {
     if (key === 'GET /api/marks') return json(res, 200, markers.status());
     if (key === 'GET /api/google/callback') return oauthCallback(req, res, url, 'google');
     if (key === 'GET /api/chzzk-open/callback') return oauthCallback(req, res, url, 'chzzk');
+    if (key === 'GET /api/sound-check/audio' || key === 'HEAD /api/sound-check/audio') return soundCheck.handleAudioRequest(req, res);
     if (key === 'GET /api/bgm/loop') {
       try { const id = loopId(url.searchParams.get('id')); await bgm.loops.ffmpeg(); return json(res, 200, { ok: true, loop: bgm.loops.view(id), ffmpeg: bgm.loops.status().ffmpeg, windows: process.platform === 'win32' }); }
       catch (e) { return json(res, 200, { ok: false, error: e.message }); }

@@ -35,11 +35,12 @@ const now = () => performance.now(); // monotonic: wall-clock changes don't matt
 
 export class Markers extends EventEmitter {
   // getTitle(): the stream title right now ('' if unknown), to name the Drive upload
-  constructor(obs, { fallbackDir, saveChat = true, getTitle = () => '' } = {}) {
+  constructor(obs, { fallbackDir, saveChat = true, getTitle = () => '', suppress = () => false } = {}) {
     super();
     this.obs = obs;
     this.streaming = false;
     this.getTitle = getTitle;
+    this.suppress = suppress;
     this.saveChat = saveChat !== false; // 채팅 로그 저장 (SkyEye용)
     this.chatUp = false; // is the Chzzk chat connected right now
     this.timer = null;
@@ -68,6 +69,7 @@ export class Markers extends EventEmitter {
   // ---------- recording lifecycle ----------
 
   async _onState({ outputState, outputPath }) {
+    if (this.suppress?.()) return;
     const s = String(outputState || '').replace('OBS_WEBSOCKET_OUTPUT_', '');
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (s === 'STARTED') {
@@ -97,6 +99,7 @@ export class Markers extends EventEmitter {
   // The finished part gets its own markers file next to its own video (and goes to the Drive queue); the next part starts
   // with its own clock at 0. Resolves the 'split' event (also used by waitSplit()).
   async _split({ newOutputPath }) {
+    if (this.suppress?.()) return;
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (!r || !newOutputPath) return;
     const part = r.part || 1;
@@ -139,7 +142,13 @@ export class Markers extends EventEmitter {
   part() { const r = this.cur && !this.cur.done ? this.cur : null; return r ? r.part || 1 : 0; }
 
   // On (re)connect, catch up with what OBS is doing.
+  adoptActive() {
+    if (!this.obs.connected || this.suppress?.()) return Promise.resolve();
+    return this._sync().catch((err) => this._log('adopt', err));
+  }
+
   async _sync() {
+    if (this.suppress?.()) return;
     const st = await this.obs.call('GetRecordStatus');
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (st.outputActive) {
@@ -415,6 +424,7 @@ export class Markers extends EventEmitter {
   // ---------- marks ----------
 
   async mark(label = '') {
+    if (this.suppress?.()) return { ok: false, reason: 'sound check' };
     label = String(label || '').trim().slice(0, 200);
     if (!this.obs.connected) return { ok: false, reason: 'OBS not connected' };
     let st;
