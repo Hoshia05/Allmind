@@ -360,7 +360,7 @@ export class Markers extends EventEmitter {
     this._noteTitle(r);
     this._closeGap(r, true);
     r.outputPath = outputPath || r.outputPath || this._guessVideo(r);
-    const chatCount = r.chat.filter((c) => c.type !== 'gap').length;
+    const chatCount = (this.saveChat ? r.chat : r.savedChat || []).filter((c) => c.type !== 'gap').length;
     if (!r.marks.length && !chatCount) {
       if (r.savedAt && !r.savedHasContent && !r.savedChat?.length) { fs.rm(r.savedAt, { force: true }, () => {}); r.savedAt = null; }
       this._finished(r);

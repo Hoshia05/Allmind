@@ -669,7 +669,7 @@ for (const saveChat of [false, true]) {
   });
 }
 
-test('F5b: restart with saveChat flipped true -> false preserves existing temp file with saved chat', async (t) => {
+test('F5b: restart with saveChat flipped true -> false writes final markers file and emits markersFile', async (t) => {
   const { obs, video } = makeMarkersRig(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T10:00:00Z') });
 
@@ -687,16 +687,23 @@ test('F5b: restart with saveChat flipped true -> false preserves existing temp f
   t.mock.timers.setTime(Date.now() + 60000);
   obs.duration = 60000;
   const b = new Markers(obs, { saveChat: false });
+  const finished = [];
+  b.on('finished', (rec) => finished.push(rec));
   obs.connected = true;
   await b._sync();
   await b._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: first });
   // Allow any asynchronous fs.rm to settle before checking
   await new Promise((r) => setTimeout(r, 50));
 
-  assert.ok(fs.existsSync(tmpFile), 'pre-existing temp file containing saved chat must not be deleted');
-  const saved = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  const finalFile = first.replace(/\.mp4$/, '.markers.json');
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].markersFile, finalFile, 'finished.markersFile must point to the final .markers.json');
+  assert.ok(fs.existsSync(finalFile), 'final .markers.json file containing saved chat must exist');
+  const saved = JSON.parse(fs.readFileSync(finalFile, 'utf8'));
+  assert.equal(saved.version, 2, 'final markers file with recovered chat must keep version 2');
   assert.equal(saved.chat?.length, 1, 'saved chat entry must remain intact');
   assert.equal(saved.chat[0].text, 'important chat line');
+  assert.ok(!fs.existsSync(tmpFile), 'temp file should be cleaned up once final .markers.json is written');
 });
 
 test('F5c: restart with saveChat flipped true -> false preserves saved chat after adding a mark and finishing', async (t) => {
@@ -767,6 +774,8 @@ test('F5d: restart with saveChat flipped true -> false preserves saved chat acro
   t.mock.timers.setTime(Date.now() + 60000);
   obs.duration = hour + 60000;
   const b = new Markers(obs, { saveChat: false });
+  const finished = [];
+  b.on('finished', (rec) => finished.push(rec));
   obs.connected = true;
   await b._sync();
   assert.equal(b.part(), 2, 'recovered recording must preserve part === 2');
@@ -781,8 +790,14 @@ test('F5d: restart with saveChat flipped true -> false preserves saved chat acro
 
   await b._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: first });
   await new Promise((r) => setTimeout(r, 50));
-  assert.ok(fs.existsSync(tmpFile), 'temp file with saved chat must remain after stopping without new marks');
-  const afterStop = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  const finalFile = second.replace(/\.mp4$/, '.markers.json');
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].video, second, 'STOPPED must keep Part 2 video path');
+  assert.equal(finished[0].markersFile, finalFile, 'finished.markersFile must point to Part 2 final .markers.json');
+  assert.ok(fs.existsSync(finalFile), 'Part 2 final .markers.json file with saved chat must exist');
+  const afterStop = JSON.parse(fs.readFileSync(finalFile, 'utf8'));
+  assert.equal(afterStop.version, 2, 'final markers file with recovered chat must keep version 2');
   assert.equal(afterStop.chat?.length, 1);
   assert.equal(afterStop.chat[0].text, 'part2 saved chat');
+  assert.ok(!fs.existsSync(tmpFile), 'temp file should be cleaned up once final .markers.json is written');
 });
