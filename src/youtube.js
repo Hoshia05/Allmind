@@ -85,7 +85,7 @@ export class YouTubeGuard extends EventEmitter {
     // a new key or a new sign-in meanwhile: this answer is about something else
     if (this.st.streamId !== id || this.g.auth?.tokens?.youtube !== signIn) return;
     if (Array.isArray(items) && !items.length) {
-      throw new Error('저장된 스트림 키를 지금 로그인한 채널에서 확인하지 못했어요 — 사용을 보류했고, 설정 창 → 연동에서 "스트림 키 만들기"로 새로 바꿀 수 있어요');
+      throw new Error('저장된 스트림 키를 지금 로그인한 채널에서 확인하지 못했어요 — 사용을 보류했고, 설정 창 → 연동에서 "키 다시 만들기"로 새로 바꿀 수 있어요');
     }
     if (!Array.isArray(items) || !items.some((x) => x?.id === id)) {
       throw new Error(`스트림 키가 지금 로그인한 채널 것인지 확인하지 못했어요 (${failed?.message || 'YouTube 응답이 이상해요'})`);
@@ -191,39 +191,63 @@ export class YouTubeGuard extends EventEmitter {
     return this.busy;
   }
 
+  _stale(streamId, signIn) {
+    return !this.enabled() || this.st.streamId !== streamId || this.g.auth?.tokens?.youtube !== signIn;
+  }
+
   async _ensureReady(why) {
     try {
       if (this.st.unverified && this.g.has('youtube')) await this._verifyKey().finally(() => this._retryHeld());
       if (!this.enabled()) return null;
+      const streamId = this.st.streamId;
+      const signIn = this.g.auth?.tokens?.youtube;
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
+      if (this._stale(streamId, signIn)) return null;
       const life = b?.status?.lifeCycleStatus;
       const usableStandby = b && (life === 'live' || life === 'liveStarting' || (READY.has(life) && (this.streaming || b.contentDetails?.enableAutoStart !== false)));
       if (usableStandby) {
         // a waiting one of ours also goes UP to the chosen privacy (the setting was changed since it was made)
-        if (this._tooPublic(b) || (READY.has(life) && this._ours(b) && b.status?.privacyStatus !== this.privacy())) b = await this._makePrivate(b);
-        if (READY.has(life) && b.contentDetails?.boundStreamId !== this.st.streamId) await this._bind(b.id);
+        if (this._tooPublic(b) || (READY.has(life) && this._ours(b) && b.status?.privacyStatus !== this.privacy())) {
+          b = await this._makePrivate(b);
+          if (this._stale(streamId, signIn)) return null;
+        }
+        if (READY.has(life) && b.contentDetails?.boundStreamId !== streamId) await this._bind(b.id, streamId, signIn);
+        if (this._stale(streamId, signIn)) return null;
         // also on stream start: the date in the title and description becomes the day it's really streamed
-        if (READY.has(life) && (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b))) b = await this._retitle(b, this.title());
+        if (READY.has(life) && (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b))) {
+          b = await this._retitle(b, this.title());
+          if (this._stale(streamId, signIn)) return null;
+        }
       } else {
         // lost track of it (or it's used up): reuse one of our waiting broadcasts before making another
         // never a left-over 파트 나누기 part: it doesn't start by itself, so the next stream's archive wouldn't either
         const spare = await this._upcomingOurs().then((all) => {
           const l = all.filter((x) => x.contentDetails?.enableAutoStart !== false);
-          return l.find((x) => x.contentDetails?.boundStreamId === this.st.streamId) || l.find((x) => !x.contentDetails?.boundStreamId);
+          return l.find((x) => x.contentDetails?.boundStreamId === streamId) || l.find((x) => !x.contentDetails?.boundStreamId);
         }).catch(() => null);
+        if (this._stale(streamId, signIn)) return null;
         if (spare) {
           b = spare;
           this.st.broadcastId = b.id;
           this._remember(b.id);
-          if (b.status?.privacyStatus !== this.privacy()) b = await this._makePrivate(b);
-          if (b.contentDetails?.boundStreamId !== this.st.streamId) await this._bind(b.id);
-          if (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b)) b = await this._retitle(b, this.title());
+          if (b.status?.privacyStatus !== this.privacy()) {
+            b = await this._makePrivate(b);
+            if (this._stale(streamId, signIn)) return null;
+          }
+          if (b.contentDetails?.boundStreamId !== streamId) await this._bind(b.id, streamId, signIn);
+          if (this._stale(streamId, signIn)) return null;
+          if (b.snippet?.title !== this.title() || b.snippet?.description !== this._desc(b)) {
+            b = await this._retitle(b, this.title());
+            if (this._stale(streamId, signIn)) return null;
+          }
           console.log(`[youtube] reusing waiting broadcast (${why}): ${b.id}`);
         } else {
-          b = await this._create();
+          b = await this._create({ streamId, signIn });
+          if (!b || this._stale(streamId, signIn)) return null;
           console.log(`[youtube] new ${this.privacy()} broadcast ready (${why}): ${b.id}`);
         }
       }
+      if (this._stale(streamId, signIn)) return null;
       this._set({ b: this._summary(b), error: null });
       // not while a stream is starting: one of them might be the broadcast YouTube is about to start
       if (!this.streaming) this._tidy(b.id).catch((e) => console.log(`[youtube] tidy: ${e.message}`));
@@ -263,7 +287,7 @@ export class YouTubeGuard extends EventEmitter {
 
   // title / autoStart: a broadcast made for a 파트 나누기 gets the next part's title and does NOT start by itself (the key is
   // already receiving video while the previous part is live — Allmind switches them explicitly, see cut())
-  async _create({ title = this.title(), autoStart = true, track = true } = {}) {
+  async _create({ title = this.title(), autoStart = true, track = true, streamId = this.st.streamId, signIn = this.g.auth?.tokens?.youtube } = {}) {
     const b = await this.g.api('POST', '/youtube/v3/liveBroadcasts', {
       query: { part: 'snippet,status,contentDetails' },
       body: {
@@ -272,15 +296,19 @@ export class YouTubeGuard extends EventEmitter {
         contentDetails: { enableAutoStart: autoStart, enableAutoStop: true, enableDvr: true, monitorStream: { enableMonitorStream: false } },
       },
     });
+    if (this._stale(streamId, signIn)) return null;
     if (track) this.st.broadcastId = b.id;
     this._remember(b.id);
     if (!track) this.nextPart = b.id;
-    await this._bind(b.id);
+    await this._bind(b.id, streamId, signIn);
+    if (this._stale(streamId, signIn)) return null;
     return (await this._get(b.id)) || b;
   }
 
-  async _bind(id) {
-    await this.g.api('POST', '/youtube/v3/liveBroadcasts/bind', { query: { id, part: 'id,contentDetails', streamId: this.st.streamId } });
+  async _bind(id, streamId = this.st.streamId, signIn = this.g.auth?.tokens?.youtube) {
+    if (this._stale(streamId, signIn)) return false;
+    await this.g.api('POST', '/youtube/v3/liveBroadcasts/bind', { query: { id, part: 'id,contentDetails', streamId } });
+    return true;
   }
 
   // (named for what it did before 유튜브 공개 범위 existed: down to the chosen privacy, private by default)
@@ -347,6 +375,7 @@ export class YouTubeGuard extends EventEmitter {
     let b;
     try {
       b = await this._create({ title: t, autoStart: false, track: false });
+      if (!b) return null;
     } catch (e) {
       // no handle for the caller to discard(): drop what was made here (never an earlier split's part)
       if (this.nextPart !== earlier) await this.discard({ to: this.nextPart });

@@ -319,7 +319,58 @@ test('F23: an empty liveStreams.list preserves the saved key unused so the user 
     await login();
     assertHeld(yt);
     assert.equal(yt.enabled(), false, 'an unconfirmed key must stay unused');
-    assert.match(yt.error, /스트림 키 만들기/);
+    assert.match(yt.error, /키 다시 만들기/);
+  });
+});
+
+test('F23: a sign-in returning empty liveStreams.list while ensureReady is in flight never binds the held key', async () => {
+  await signIn({ lookup: lookupDown, owned: false, config: { youtube: {} } }, async ({ google, yt, login }) => {
+    google.auth.tokens.youtube = { refresh_token: 'r-old' };
+    let releaseBroadcast;
+    const broadcastPaused = new Promise((r) => { releaseBroadcast = r; });
+    const bound = [];
+    const baseApi = google.api;
+    google.api = async (method, url, opts) => {
+      if (url === '/youtube/v3/liveBroadcasts/bind') { bound.push(opts?.query?.streamId); return {}; }
+      if (url === '/youtube/v3/liveBroadcasts' && method === 'POST') {
+        await broadcastPaused;
+        return { id: 'bc-inflight', snippet: {}, status: {}, contentDetails: {} };
+      }
+      return baseApi(method, url, opts);
+    };
+    const inFlight = yt.ensureReady('before-login');
+    await sleep(10);
+    await login(); // marks key unverified and queues channel check after inFlight
+    releaseBroadcast();
+    await inFlight;
+    assert.ok(await until(() => yt.error && /키 다시 만들기/.test(yt.error), 2000), `expected hold error, got: ${yt.error}`);
+    assertHeld(yt);
+    assert.equal(yt.enabled(), false, 'the unverified key must stay unused');
+    assert.deepEqual(bound, [], 'in-flight ensureReady must not bind a key that became unverified');
+  });
+});
+
+test('F23: replacing an unverified key via createKey clears unverified and makes the new key usable', async () => {
+  await signIn({ lookup: lookupDown, owned: false, config: { youtube: {} } }, async ({ google, yt, login }) => {
+    await login();
+    assertHeld(yt);
+    assert.equal(yt.enabled(), false);
+    const bound = [];
+    const baseApi = google.api;
+    google.api = async (method, url, opts) => {
+      if (url === '/youtube/v3/liveStreams' && method === 'POST') {
+        return { id: 'key-new', cdn: { ingestionInfo: { ingestionAddress: 'rtmp://example/live', streamName: 'new-secret' } } };
+      }
+      if (url === '/youtube/v3/liveBroadcasts/bind') { bound.push(opts?.query?.streamId); return {}; }
+      return baseApi(method, url, opts);
+    };
+    const res = await yt.createKey();
+    assert.deepEqual(res, { address: 'rtmp://example/live', key: 'new-secret' });
+    assert.equal(yt.st.streamId, 'key-new');
+    assert.ok(!yt.st.unverified, 'createKey must clear unverified');
+    assert.equal(yt.enabled(), true, 'new key must be usable immediately');
+    assert.equal(yt.error, null, 'stale unverified error must clear');
+    assert.deepEqual(bound, ['key-new'], 'new broadcast should bind to the replacement key');
   });
 });
 
@@ -454,7 +505,7 @@ test('F23: an answer to an earlier sign-in cannot approve the key for a later on
     assert.ok(await until(() => waiting.length === 2, 2000), 'the later sign-in asks for itself');
     assertHeld(yt);
     waiting[1]({ items: [] });
-    assert.ok(await until(() => yt.error && /스트림 키 만들기/.test(yt.error), 2000));
+    assert.ok(await until(() => yt.error && /키 다시 만들기/.test(yt.error), 2000));
     assertHeld(yt);
   });
 });
