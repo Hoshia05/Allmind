@@ -680,6 +680,203 @@ test('F10 (keyboard): input -> Tab to Save -> Enter/Space keeps Save action and 
   }
 });
 
+test('F10 (regression a): state update arriving AFTER Tab from edited input to Save is deferred', async () => {
+  const { doc, FakeEl } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevEs = globalThis.EventSource;
+  const prevFetch = globalThis.fetch;
+  const sources = [];
+  const posts = [];
+  const makeState = (phase) => ({
+    overlays: 1,
+    canUndo: false,
+    penaltyQueue: [],
+    donationStats: {},
+    settings: defaultSettings(),
+    overlay: { phase, turnIndex: 0, players: [{ id: 'p1', name: '호시아', color: '#ff0000', passes: 0 }] },
+  });
+  globalThis.document = doc;
+  globalThis.EventSource = makeFakeEventSourceClass(sources);
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      posts.push({ url, body });
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) };
+  };
+  try {
+    const el = new FakeEl('div');
+    doc.body.append(el);
+    const unmount = mountJurumarblePanel(el);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const voteInput = el.querySelector('#jmVoteSec');
+    const saveBtn = el.querySelector('#jmSaveBasic');
+    assert.ok(voteInput && saveBtn);
+
+    // Edit input while NO update is pending yet
+    voteInput.focus();
+    voteInput.value = '61';
+
+    // Tab moves focus from edited input to Save (pendingRender is still false!)
+    saveBtn.focus();
+    voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: saveBtn });
+
+    // NOW an SSE state update arrives AFTER Tab moved focus to Save
+    sources[0].emitEvent('state', makeState('tile_result'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(el.querySelector('#jmSaveBasic'), saveBtn, 'Save button must not be replaced by update arriving after Tab');
+    assert.equal(el.querySelector('#jmVoteSec').value, '61', 'Edited input must survive update arriving after Tab');
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'Update arriving after Tab-to-Save must be deferred');
+
+    // Activating Save sends the edited value and then flushes pending update
+    saveBtn.click();
+    assert.equal(posts.length, 1, 'Save click must fire');
+    assert.equal(posts[0].body.settings.voteSec, 61, 'Save must send edited voteSec');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'Pending update must flush after Save');
+
+    unmount();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.EventSource = prevEs;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('F10 (regression b): activating non-Save button with unrelated unsaved field keeps unsaved edit', async () => {
+  const { doc, FakeEl } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevEs = globalThis.EventSource;
+  const prevFetch = globalThis.fetch;
+  const sources = [];
+  const posts = [];
+  const makeState = (phase) => ({
+    overlays: 1,
+    canUndo: false,
+    penaltyQueue: [],
+    donationStats: {},
+    settings: defaultSettings(),
+    overlay: { phase, turnIndex: 0, players: [{ id: 'p1', name: '호시아', color: '#ff0000', passes: 0 }] },
+  });
+  globalThis.document = doc;
+  globalThis.EventSource = makeFakeEventSourceClass(sources);
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      posts.push({ url, body });
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) };
+  };
+  try {
+    const el = new FakeEl('div');
+    doc.body.append(el);
+    const unmount = mountJurumarblePanel(el);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Edit vote duration (unrelated to Add Player)
+    const voteInput = el.querySelector('#jmVoteSec');
+    const addBtn = el.querySelector('#jmAddPlayer');
+    assert.ok(voteInput && addBtn);
+    voteInput.focus();
+    voteInput.value = '48';
+
+    // Update arrives while editing -> pendingRender = true
+    sources[0].emitEvent('state', makeState('tile_result'));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
+
+    // Tab to Add Player and activate it (keyboard path)
+    addBtn.focus();
+    voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: addBtn });
+    addBtn.click();
+    assert.equal(posts.length, 1, 'Add Player click must fire');
+    assert.equal(posts[0].url, '/api/jurumarble/settings');
+
+    // Waiting a tick must NOT flush pendingRender and discard voteSec edit
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('#jmVoteSec').value, '48', 'Unrelated voteSec edit must survive Add Player activation');
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'pendingRender must not flush on non-Save button when dirty');
+
+    // Mouse click on Add Player must also preserve voteSec edit
+    addBtn.dispatchEvent({ type: 'pointerdown', bubbles: true, target: addBtn });
+    addBtn.dispatchEvent({ type: 'pointerup', bubbles: true, target: addBtn });
+    addBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('#jmVoteSec').value, '48', 'Unrelated voteSec edit must survive mouse Add Player click');
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'pendingRender must remain deferred after mouse non-Save click while dirty');
+
+    // Now Save persists the duration edit and flushes
+    const saveBtn = el.querySelector('#jmSaveBasic');
+    saveBtn.focus();
+    saveBtn.click();
+    assert.equal(posts.at(-1).body.settings.voteSec, 48, 'Save must still see preserved voteSec edit');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'pendingRender must flush after Save');
+
+    unmount();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.EventSource = prevEs;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('F10 (regression c): disabled button never leaves deferral stuck', async () => {
+  const { doc, FakeEl } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevEs = globalThis.EventSource;
+  const prevFetch = globalThis.fetch;
+  const sources = [];
+  const makeState = (phase) => ({
+    overlays: 1,
+    canUndo: false,
+    penaltyQueue: [],
+    donationStats: {},
+    settings: defaultSettings(),
+    overlay: { phase, turnIndex: 0, players: [{ id: 'p1', name: '호시아', color: '#ff0000', passes: 0 }] },
+  });
+  globalThis.document = doc;
+  globalThis.EventSource = makeFakeEventSourceClass(sources);
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) });
+  try {
+    const el = new FakeEl('div');
+    doc.body.append(el);
+    const unmount = mountJurumarblePanel(el);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Subcase 1: focus moves from clean input to a disabled button, then update arrives
+    const voteInput = el.querySelector('#jmVoteSec');
+    const confirmBtn = el.querySelector('[data-act="confirm"]');
+    assert.equal(confirmBtn.disabled, true);
+    voteInput.focus();
+    confirmBtn.focus();
+    voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: confirmBtn });
+    sources[0].emitEvent('state', makeState('tile_result'));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'Disabled button must not defer clean incoming update');
+
+    // Subcase 2: enabled button becomes disabled while deferral is active
+    const voteInput2 = el.querySelector('#jmVoteSec');
+    const saveBtn = el.querySelector('#jmSaveBasic');
+    voteInput2.focus();
+    saveBtn.focus();
+    voteInput2.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput2, relatedTarget: saveBtn });
+    saveBtn.disabled = true;
+    sources[0].emitEvent('state', makeState('vote_pick'));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'Deferral must clear once focused button becomes disabled');
+
+    unmount();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.EventSource = prevEs;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 // ---------- F12: poker.panel.js submitted clears on session change / reset ----------
 test('F12: poker.panel.js clears submitted dedup map on session change without idle frame', async () => {
   const { doc, FakeEl } = createFakeDom();

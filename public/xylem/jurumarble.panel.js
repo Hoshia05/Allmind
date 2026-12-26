@@ -64,14 +64,41 @@ export function mount(el) {
   let pointerDown = false;
   let deferForButton = false;
   let flushTimer = null;
+  let renderedValues = new Map();
 
+  const SAVE_BUTTON_IDS = new Set(['jmSaveBasic', 'jmSaveDon', 'jmImportJson']);
   const isEditable = (node) => !!(
     node && root.contains(node) && (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable)
   );
   const isButton = (node) => !!(
     node && root.contains(node) && node.tagName === 'BUTTON' && !node.disabled
   );
+  const isSaveButton = (node) => !!(node && root.contains(node) && SAVE_BUTTON_IDS.has(node.id));
   const isEditing = () => isEditable(document.activeElement);
+
+  function snapshotForm() {
+    renderedValues = new Map();
+    for (const node of root.querySelectorAll('input, textarea, select')) {
+      renderedValues.set(node, { value: node.value, checked: !!node.checked });
+    }
+  }
+
+  function isDirty() {
+    for (const [node, orig] of renderedValues) {
+      if (!root.contains(node)) continue;
+      if (node.value !== orig.value || !!node.checked !== orig.checked) return true;
+    }
+    return false;
+  }
+
+  function canFlushNow() {
+    if (pointerDown || isEditing() || isDirty()) return false;
+    if (deferForButton) {
+      if (!isButton(document.activeElement)) deferForButton = false;
+      else return false;
+    }
+    return true;
+  }
 
   function clearFlushTimer() {
     if (flushTimer !== null) {
@@ -80,18 +107,21 @@ export function mount(el) {
     }
   }
 
-  function queueFlush() {
+  function queueFlush(allowDirty = false) {
     clearFlushTimer();
     flushTimer = setTimeout(() => {
       flushTimer = null;
-      if (!pendingRender || pointerDown || isEditing() || deferForButton) return;
+      if (!pendingRender) return;
+      if (!allowDirty && !canFlushNow()) return;
+      if (allowDirty && (pointerDown || isEditing())) return;
       pendingRender = false;
+      deferForButton = false;
       render();
     }, 0);
   }
 
   function scheduleRender(force = false) {
-    if (!force && (pointerDown || isEditing() || deferForButton)) {
+    if (!force && !canFlushNow()) {
       pendingRender = true;
       return;
     }
@@ -102,10 +132,6 @@ export function mount(el) {
   }
 
   const onFocusOut = (ev) => {
-    if (!pendingRender) {
-      deferForButton = false;
-      return;
-    }
     if (isEditable(ev.relatedTarget)) {
       deferForButton = false;
       return;
@@ -117,12 +143,26 @@ export function mount(el) {
       return;
     }
     deferForButton = false;
-    queueFlush();
+    if (pendingRender && !isDirty()) queueFlush();
   };
   const onClick = (ev) => {
-    if (!deferForButton) return;
     const btn = ev.target?.closest ? ev.target.closest('button') : ev.target;
-    if (!isButton(btn)) return;
+    if (!btn || !root.contains(btn) || btn.tagName !== 'BUTTON') return;
+    if (btn.disabled) {
+      deferForButton = false;
+      if (pendingRender && !pointerDown && !isEditing() && !isDirty()) queueFlush();
+      return;
+    }
+    if (isSaveButton(btn)) {
+      deferForButton = false;
+      if (pendingRender && !pointerDown && !isEditing()) queueFlush(true);
+      return;
+    }
+    if (isDirty()) {
+      clearFlushTimer();
+      return;
+    }
+    if (!deferForButton) return;
     deferForButton = false;
     if (pendingRender && !pointerDown && !isEditing()) queueFlush();
   };
@@ -133,7 +173,7 @@ export function mount(el) {
   };
   const onPointerUp = () => {
     pointerDown = false;
-    if (pendingRender && !isEditing()) queueFlush();
+    if (pendingRender && !isEditing() && !isDirty()) queueFlush();
   };
   root.addEventListener('focusout', onFocusOut);
   root.addEventListener('click', onClick);
@@ -146,10 +186,10 @@ export function mount(el) {
     win.addEventListener('pointercancel', onPointerUp);
   }
 
-  async function act(path, body) {
+  async function act(path, body, { force = true } = {}) {
     try {
       const data = await apiPost(path, body);
-      if (data.jurumarble) { view = data.jurumarble; scheduleRender(true); }
+      if (data.jurumarble) { view = data.jurumarble; scheduleRender(force); }
     } catch (e) {
       alert(e.message);
     }
@@ -329,13 +369,13 @@ export function mount(el) {
       const pls = readPlayers();
       if (pls.length >= 6) return;
       pls.push({ id: `p${pls.length + 1}`, name: `게스트 ${pls.length}`, color: '#b388ff' });
-      act('/api/jurumarble/settings', { settings: { ...st, players: pls } });
+      act('/api/jurumarble/settings', { settings: { ...st, players: pls } }, { force: false });
     };
     root.querySelector('#jmRemPlayer').onclick = () => {
       const pls = readPlayers();
       if (pls.length <= 2) return;
       pls.pop();
-      act('/api/jurumarble/settings', { settings: { ...st, players: pls } });
+      act('/api/jurumarble/settings', { settings: { ...st, players: pls } }, { force: false });
     };
     root.querySelector('#jmSaveDon').onclick = () => {
       const readEff = (key) => ({
@@ -373,6 +413,7 @@ export function mount(el) {
         alert(`JSON 오류: ${e.message}`);
       }
     };
+    snapshotForm();
   }
 
   fetch('/api/jurumarble/panel').then((r) => r.json()).then((d) => {
