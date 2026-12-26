@@ -10,7 +10,9 @@
 // Additive changes pass (new snapshot keys, new checks); removed keys or a check that behaves differently fail.
 // Works on Linux and Windows (Git Bash's `sh` on PATH). Mock-only by nature: says nothing about real OBS/Chzzk.
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +20,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BASELINE = path.join(ROOT, 'tools/dev/smoke-baseline.json');
 const args = new Set(process.argv.slice(2));
-const PORT = 8080;
-const MOCK = 9333;
+const PORT = Number(process.env.ALLMIND_DEV_PORT) || 8080;
+const MOCK = Number(process.env.MOCK_CHZZK_PORT) || 9333;
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -520,7 +522,21 @@ async function waitUp() {
     try { if ((await get('/api/ping')).status === 200) return; } catch {}
     await sleep(250);
   }
-  throw new Error('server on :8080 did not answer — is the mock running? (sh tools/dev/up.sh)');
+  throw new Error(`server on :${PORT} did not answer — is the mock running? (sh tools/dev/up.sh)`);
+}
+
+async function verifyMock() {
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await get('/nng_main/v1/chats/access-token', { port: MOCK });
+      if (r.status === 200 && r.json?.code === 200 && r.json?.content?.accessToken === 'mock-token') return;
+      throw new Error(`mock port ${MOCK} answered unexpectedly (status ${r.status}) — refusing to send POSTs to an unrelated service`);
+    } catch (e) {
+      if (/answered unexpectedly/.test(e.message)) throw e;
+    }
+    await sleep(150);
+  }
+  throw new Error(`mock server on :${MOCK} did not answer as the smoke mock`);
 }
 
 function compare(name, want, got, path0 = '') {
@@ -536,17 +552,69 @@ function compare(name, want, got, path0 = '') {
   return diffs;
 }
 
+function checkPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
+  });
+}
+
+function isPidAlive(pidFile) {
+  try {
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    if (process.platform === 'win32') {
+      // Git Bash writes an MSYS PID to server.pid; verify it inside Git Bash's PID namespace.
+      return spawnSync('sh', ['-c', 'kill -0 "$1" 2>/dev/null', '_', String(pid)]).status === 0;
+    }
+    process.kill(pid, 0);
+    return true;
+  } catch { return false; }
+}
+
 const absentBefore = ensureDirsBefore();
 let started = false;
+let isolatedDir = null;
+const shEnv = { ...process.env };
 if (!args.has('--running')) {
-  const r = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit' });
-  if (r.status !== 0) { console.error('up.sh failed'); process.exit(2); }
+  if (!(await checkPortFree(PORT))) {
+    console.error(`error: port ${PORT} is already in use — stop the existing server or pass --running`);
+    process.exit(2);
+  }
+  if (!(await checkPortFree(MOCK))) {
+    console.error(`error: mock port ${MOCK} is already in use — stop the existing mock or set MOCK_CHZZK_PORT`);
+    process.exit(2);
+  }
+  isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-smoke-'));
+  // Reuse existing fixture media if present (fast, no ffmpeg needed), always keeping data/ and config.json fresh.
+  const sharedDev = path.join(ROOT, '.dev');
+  for (const sub of ['frames', 'music', 'sounds']) {
+    const src = path.join(sharedDev, sub);
+    if (fs.existsSync(src)) fs.cpSync(src, path.join(isolatedDir, sub), { recursive: true });
+  }
+  shEnv.ALLMIND_DEV_DIR = isolatedDir.replace(/\\/g, '/');
+  shEnv.ALLMIND_DEV_PORT = String(PORT);
+  shEnv.MOCK_CHZZK_PORT = String(MOCK);
+  const r = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
+  if (r.status !== 0) {
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+    console.error('up.sh failed');
+    process.exit(2);
+  }
+  if (!isPidAlive(path.join(isolatedDir, 'server.pid'))) {
+    spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+    console.error(`error: isolated server did not stay running on port ${PORT}`);
+    process.exit(2);
+  }
   started = true;
 }
 let failed = 0;
 const got = {};
 try {
   await waitUp();
+  await verifyMock();
   await sleep(1500); // let OBS/chat/VTS connect on the mock
   for (const c of checks) {
     const key = `${c.group}/${c.name}`;
@@ -560,7 +628,8 @@ try {
     }
   }
 } finally {
-  if (started) spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit' });
+  if (started) spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
+  if (isolatedDir) fs.rmSync(isolatedDir, { recursive: true, force: true });
 }
 
 const leaked = absentBefore.filter((d) => fs.existsSync(d));
