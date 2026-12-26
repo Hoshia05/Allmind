@@ -196,11 +196,16 @@ export class YouTubeGuard extends EventEmitter {
       for (let i = 0; i < 2; i++) {
         this._rerunWhy = null;
         this._staleExit = false;
-        const r = await this._ensureReady(cur);
-        if (!this._staleExit || !this._rerunWhy || !this.enabled()) return r;
+        let r = null;
+        let failed = null;
+        try { r = await this._ensureReady(cur); } catch (e) { failed = e; }
+        // a pass overtaken by a new key or sign-in, whether it returned or threw, runs once more if someone asked
+        if (i === 1 || !this._staleExit || !this._rerunWhy || !this.enabled()) {
+          if (failed) throw failed;
+          return r;
+        }
         cur = this._rerunWhy;
       }
-      return null;
     })().finally(() => { this.busy = null; this._rerunWhy = null; this._staleExit = false; });
     return this.busy;
   }
@@ -211,11 +216,13 @@ export class YouTubeGuard extends EventEmitter {
 
   async _ensureReady(why) {
     const bail = () => { this._staleExit = true; return null; };
+    let streamId;
+    let signIn;
     try {
       if (this.st.unverified && this.g.has('youtube')) await this._verifyKey().finally(() => this._retryHeld());
       if (!this.enabled()) return null;
-      const streamId = this.st.streamId;
-      const signIn = this.g.auth?.tokens?.youtube;
+      streamId = this.st.streamId;
+      signIn = this.g.auth?.tokens?.youtube;
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
       if (this._stale(streamId, signIn)) return bail();
       const life = b?.status?.lifeCycleStatus;
@@ -269,7 +276,10 @@ export class YouTubeGuard extends EventEmitter {
       return b;
     } catch (e) {
       // this may mean the saved key isn't on the logged-in channel (deleted, or another account): only the lookup decides
-      if (!this.st.unverified && /stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) {
+      // an error about a key or sign-in replaced meanwhile says nothing about the current one
+      const replaced = streamId !== undefined && (this.st.streamId !== streamId || this.g.auth?.tokens?.youtube !== signIn);
+      if (replaced) this._staleExit = true;
+      if (!replaced && !this.st.unverified && /stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) {
         this.st.unverified = true;
         this._save();
         await this._verifyKey().catch((v) => { e = v; }).finally(() => this._retryHeld());

@@ -29,9 +29,11 @@ export class GoogleError extends Error {
 }
 
 // fetch with retries on network errors / 429 / 5xx (backoff 1 s, 3 s, 9 s)
+// opts.beforeSend is asked before every attempt: false = don't send it (any more), resolves null
 export async function fetchRetry(url, opts = {}, tries = 4) {
   let last;
   for (let i = 0; i < tries; i++) {
+    if (opts.beforeSend && opts.beforeSend() === false) return null;
     try {
       const res = await fetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(opts.timeout || 30000) });
       if ((res.status === 429 || res.status >= 500) && i < tries - 1) {
@@ -205,12 +207,13 @@ export class Google extends EventEmitter {
     if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await this.token(group);
-      if (beforeSend && beforeSend() === false) return null;
       const res = await fetchRetry(url, {
+        beforeSend,
         method,
         headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && !Buffer.isBuffer(body) ? { 'Content-Type': 'application/json' } : {}), ...headers },
         body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
       });
+      if (!res) return null;
       if (res.status === 401 && attempt === 0) { if (this.auth?.tokens?.[group]) this.auth.tokens[group].access_token = null; continue; }
       if (raw) return res;
       const text = await res.text();
