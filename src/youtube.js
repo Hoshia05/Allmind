@@ -287,7 +287,7 @@ export class YouTubeGuard extends EventEmitter {
       }
       // asked only now: the replacement may have come while the lookup above was waiting
       if (replaced()) this._staleExit = true;
-      this._set({ error: e.message });
+      else this._set({ error: e.message });
       console.log(`[youtube] ensureReady failed: ${e.message}`);
       throw e;
     }

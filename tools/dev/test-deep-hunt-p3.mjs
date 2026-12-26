@@ -584,13 +584,20 @@ for (const answer of ['an empty list', 'an error']) {
     let asked = 0;
     await signIn({ lookup: 'chA', owned: () => { asked++; return lookup.promise; }, config: { youtube: {} } }, async ({ google, yt }) => {
       google.auth.tokens.youtube = { refresh_token: 'r-old' };
-      const seen = replacing(google, { bind: (n) => { if (n === 1) throw notFound(); } });
+      const rerun = gate();
+      const seen = replacing(google, { create: (n) => (n === 2 ? rerun.promise : undefined), bind: (n) => { if (n === 1) throw notFound(); } });
+      const published = [];
+      yt.on('change', () => published.push(yt.status().error));
       const inFlight = yt.ensureReady('initial').catch((e) => e);
       assert.ok(await until(() => asked === 1), 'the handler is asking about the old key');
       const replaced = yt.createKey();
       await sleep(10);
       if (answer === 'an error') lookup.reject(new Error('network down'));
       else lookup.resolve({ items: [] });
+      assert.ok(await until(() => seen.creates === 2), 'the replacement pass is pending');
+      assert.equal(yt.error, null, 'the overtaken pass must not publish its error');
+      assert.deepEqual(published.filter(Boolean), []);
+      rerun.resolve();
       await Promise.all([inFlight, replaced]);
       assert.deepEqual(seen.bound, ['key-of-A', 'key-2'], 'the replacement key must be prepared');
       assert.equal(yt.st.streamId, 'key-2');
