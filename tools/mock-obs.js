@@ -148,9 +148,6 @@ function recHandle(type, d) {
   switch (type) {
     case 'GetRecordStatus': return { outputActive: rec.active, outputPaused: rec.paused, outputTimecode: '', outputDuration: Math.round(recMs()), outputBytes: 0 };
     case 'GetRecordDirectory': return { recordDirectory: REC_DIR };
-    case 'GetOutputSettings': // like OBS: the record output's path stays the first file through splits
-      if (d.outputName !== 'adv_file_output' || !rec.firstPath) throw new Error('No output was found by the name.');
-      return { outputSettings: { path: rec.firstPath } };
     case 'StartRecord': {
       if (rec.active) throw new Error('Record is already active.');
       const n = new Date();
@@ -213,7 +210,7 @@ if (process.env.MOCK_SKIP_EVERY_MS) setInterval(() => {
 
 function handle(type, d) {
   switch (type) {
-    case 'GetRecordStatus': case 'GetRecordDirectory': case 'GetOutputSettings': case 'StartRecord': case 'StopRecord': case 'SplitRecordFile': case 'PauseRecord': case 'ResumeRecord': case 'CreateRecordChapter':
+    case 'GetRecordStatus': case 'GetRecordDirectory': case 'StartRecord': case 'StopRecord': case 'SplitRecordFile': case 'PauseRecord': case 'ResumeRecord': case 'CreateRecordChapter':
       return recHandle(type, d);
     case 'GetVersion': return { obsVersion: '31.0.0-mock' };
     // test helper: node tools/dev/obs.mjs MockEmit '{"eventType":"StreamStateChanged","eventData":{…}}' sends any event

@@ -34,7 +34,7 @@ test('in-progress markers recovery preserves live overlap after an Allmind resta
   fs.writeFileSync(video, 'video fixture');
 
   const obs1 = new EventEmitter();
-  obs1.connected = false; // STARTED alone opens the record: no connect-time sync racing it
+  obs1.connected = true;
   obs1.call = async (req) => {
     if (req === 'GetRecordStatus') return { outputActive: true, outputDuration: 400000, outputPaused: false };
     if (req === 'GetRecordDirectory') return { recordDirectory: dir };
@@ -52,7 +52,6 @@ test('in-progress markers recovery preserves live overlap after an Allmind resta
   obs2.connected = false;
   obs2.call = async (req) => {
     if (req === 'GetRecordStatus') return { outputActive: true, outputDuration: 420000, outputPaused: false };
-    if (req === 'GetOutputSettings') return { outputSettings: { path: video } };
     if (req === 'GetRecordDirectory') return { recordDirectory: dir };
     return {};
   };
