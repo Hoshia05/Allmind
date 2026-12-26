@@ -17,8 +17,8 @@
 // anything new came in, never per message.
 //
 // Light by design: everything is driven by OBS's RecordStateChanged events;
-// the only OBS requests are one GetRecordStatus per press (plus one on connect)
-// and, while recording, one GetRecordStatus per minute to catch clock drift.
+// the only OBS requests are one GetRecordStatus per press (plus one on connect,
+// with GetOutputSettings to tell which recording is running) and, while recording, one GetRecordStatus per minute to catch clock drift.
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +31,8 @@ const DRIFT_EVERY_MS = 60 * 1000;
 const DRIFT_LIMIT_MS = 1000;
 const GAP_MIN_MS = 10 * 1000; // shorter chat drops aren't worth a note
 const CHAT_MAX = 500;
-const STALE_CUT_MS = 60 * 1000;
+// OBS's record outputs: simple or advanced mode, muxer or custom FFmpeg (only the current mode's one exists)
+const RECORD_OUTPUTS = ['adv_file_output', 'simple_file_output', 'adv_ffmpeg_output', 'simple_ffmpeg_output'];
 const now = () => performance.now(); // monotonic: wall-clock changes don't matter
 
 // Compare file paths consistently: case- and slash-insensitive on Windows, exact on POSIX.
@@ -72,7 +73,7 @@ export class Markers extends EventEmitter {
   setStreaming(active) {
     this.streaming = active;
     const r = this.cur;
-    if (active && r && !r.done && !r.paused && r.lostAt == null && !r.wasLive) { r.wasLive = true; r.sessionWasLive = true; r.dirty = true; }
+    if (active && r && !r.done && !r.paused && r.lostAt == null && !r.wasLive) { r.wasLive = true; r.dirty = true; }
   }
 
   // ---------- recording lifecycle ----------
@@ -90,7 +91,7 @@ export class Markers extends EventEmitter {
     } else if (s === 'RESUMED' && r && r.paused) {
       r.paused = false;
       r.runSince = now();
-      if (this.streaming && !r.wasLive) { r.wasLive = true; r.sessionWasLive = true; r.dirty = true; }
+      if (this.streaming && !r.wasLive) { r.wasLive = true; r.dirty = true; }
       this.emit('change');
     } else if (s === 'STOPPING' && r && !r.paused) {
       // freeze the length here: STOPPED can come seconds later, after OBS
@@ -100,12 +101,7 @@ export class Markers extends EventEmitter {
       r.stopping = true;
     } else if (s === 'STOPPED' && r) {
       // OBS reports the output's configured path here: after a split that is still the FIRST file,
-      // so a later part keeps the path it has when OBS reports that same first file. If OBS reports
-      // a different file than the output's saved first file, this is a newer recording (e.g. a split
-      // part or stale temp file left over from an earlier recording) — trust OBS's reported path and
-      // detach any recovered stale state before saving or cleaning up.
-      const sameOutput = !r.firstOutputPath || !outputPath || samePath(outputPath, r.firstOutputPath);
-      if (!sameOutput && r.recovered) this._detachRecovered(r, outputPath);
+      // so a later part keeps the path it has.
       this._finish(r, r.part > 1 ? r.outputPath : outputPath || r.outputPath);
     }
   }
@@ -116,8 +112,6 @@ export class Markers extends EventEmitter {
   async _split({ newOutputPath }) {
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (!r || !newOutputPath) return;
-    // (a stale recovery must be dropped now: finishing the part would write beside the old video, before STOPPED can tell)
-    if (this._staleAtCut(r, newOutputPath)) this._detachRecovered(r, null);
     const part = r.part || 1;
     this._finish(r, r.outputPath); // (the path of the video that just ended: what STARTED / the last split told us)
     await this._begin({ outputPath: newOutputPath, durationMs: 0 });
@@ -188,8 +182,6 @@ export class Markers extends EventEmitter {
       runSince: now(),
       paused: !!paused,
       wasLive: this.streaming && !paused,
-      sessionWasLive: !!(this.streaming && !paused),
-      recovered: null,
       outputPath: outputPath || null,
       firstOutputPath: outputPath || null,
       dir: outputPath ? path.dirname(outputPath) : null,
@@ -213,12 +205,30 @@ export class Markers extends EventEmitter {
     r.title = this._titleNow();
     this._startTimer();
     this.emit('change');
-    if (!r.dir) {
-      try { r.dir = (await this.obs.call('GetRecordDirectory')).recordDirectory || null; } catch {}
+    // asked together: until both answer, this record has no in-progress file name yet
+    const [dir, first] = await Promise.all([
+      r.dir || this.obs.call('GetRecordDirectory').then((d) => d.recordDirectory || null).catch(() => null),
+      recover ? this._currentFirstFile() : null,
+    ]);
+    r.dir = dir;
+    if (recover) { // Allmind restarted mid-recording: pick up its file
+      r.firstOutputPath = first;
+      this._recover(r);
     }
-    if (recover) this._recover(r); // Allmind restarted mid-recording: pick up its file
     if (!r.tmpFile) r.tmpFile = this._tmpName(r);
     this.emit('change');
+  }
+
+  // The running output's configured path: the recording's first file, whatever splits came after (the same value
+  // STARTED and STOPPED report). null when OBS can't tell.
+  async _currentFirstFile() {
+    const files = await Promise.all(RECORD_OUTPUTS.map(async (outputName) => {
+      try {
+        const { outputSettings: o } = await this.obs.call('GetOutputSettings', { outputName });
+        return (typeof o?.url === 'string' && o.url) || (typeof o?.path === 'string' && o.path) || null;
+      } catch { return null; }
+    }));
+    return files.find(Boolean) || null;
   }
 
   // A name no file has yet: the part before may have started in the same second, and its file is removed asynchronously.
@@ -295,13 +305,13 @@ export class Markers extends EventEmitter {
     }
   }
 
-  // Find the in-progress markers file of this recording (started no later than 30 s
-  // after our estimate; the estimate is off by any paused time, hence the slack).
+  // Find the in-progress markers file of this recording: the one that names the same first file as OBS does now.
+  // Times can't tell (pauses don't count in OBS's clock, a new recording can start seconds after the last one). A file
+  // that names none, or any file when OBS can't tell, is left as it is: nothing lost, nothing put on a wrong video.
   // Of one recording output's files the highest part is the one being recorded (file times can't tell:
   // the PC clock moves). Between different outputs, the file saved last.
   _recover(r) {
-    if (!r.dir) return;
-    const estimate = r.startedAt.getTime(); // when the whole recording output began, as far as OBS's clock tells
+    if (!r.dir || !r.firstOutputPath) return;
     const found = new Map(); // recording output → its latest part's file
     try {
       for (const f of fs.readdirSync(r.dir)) {
@@ -312,25 +322,20 @@ export class Markers extends EventEmitter {
           const j = JSON.parse(raw);
           const t = Date.parse(j.recording?.started_at);
           if (j.format !== 'vodscout-markers' || this._wasFinished(j)) continue;
+          if (!samePath(j.allmind?.first_video, r.firstOutputPath)) continue;
           const saved = fs.statSync(file).mtimeMs;
           const output = j.allmind?.output ?? f;
           const part = Number(j.allmind?.part) || 1;
-          // A part started by a split began obs_offset into the output: OBS's clock keeps counting across splits
-          // (seen on the 2026-12-25 stream). A part that began later than where that clock stands now is an earlier recording's.
-          const offset = Number(j.allmind?.obs_offset) || 0;
-          if (offset > r.activeMs + 1000) continue;
-          const at = estimate + offset;
-          if (Math.abs(t - at) < 30 * 60000 && t <= at + 30000 && !(found.get(output)?.part >= part)) found.set(output, { f, raw, j, t, saved, part });
+          // (a file name used again: OBS's clock, which counts across splits, can't stand before the saved cut)
+          if ((Number(j.allmind?.obs_offset) || 0) > r.activeMs + 1000) continue;
+          if (!(found.get(output)?.part >= part)) found.set(output, { f, j, t, saved, part });
         } catch {}
       }
     } catch { return; }
     const best = [...found.values()].sort((x, y) => y.saved - x.saved)[0];
     if (!best) return;
-    const origStartedAt = r.startedAt;
-    const origOutput = r.output;
-    const tmpPath = path.join(r.dir, best.f);
     r.tmpFile = best.f;
-    r.savedAt = tmpPath; // keep writing to it, and remove it once renamed at the end
+    r.savedAt = path.join(r.dir, best.f); // keep writing to it, and remove it once renamed at the end
     r.startedAt = new Date(best.t);
     r.output = best.j.allmind?.output ?? best.t;
     r.marks = Array.isArray(best.j.markers) ? best.j.markers : [];
@@ -340,7 +345,6 @@ export class Markers extends EventEmitter {
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
     if (typeof a?.video === 'string' && fs.existsSync(a.video)) r.outputPath = a.video;
-    if (typeof a?.first_video === 'string') r.firstOutputPath = a.first_video;
     if (a?.held_title) r.heldTitle = String(a.held_title); // the name this part was given (kept across a restart)
     if (a?.was_live) r.wasLive = true;
     if (r.part > 1) {
@@ -358,57 +362,7 @@ export class Markers extends EventEmitter {
     if (this.saveChat && Array.isArray(best.j.chat) && savedT > 0 && r.activeMs / 1000 - savedT > GAP_MIN_MS / 1000) {
       r.chat.push({ t: savedT, type: 'gap', text: 'chat not recorded (Allmind was closed)' });
     }
-    r.recovered = {
-      tmpPath,
-      raw: best.raw,
-      overwrote: false,
-      marksCount: r.marks.length,
-      chatCount: r.chat.length,
-      obsOffset: r.obsOffset || 0,
-      origStartedAt,
-      origOutput,
-    };
     this._log('recovered', `${r.marks.length} marks, ${r.chat.length} chat items from ${best.f}`);
-  }
-
-  // At a cut OBS has just closed the part that was running, so a recovered video last written well before the new
-  // file belongs to an earlier recording.
-  _staleAtCut(r, newOutputPath) {
-    if (!r.recovered || !r.outputPath) return false;
-    try { return fs.statSync(newOutputPath).mtimeMs - fs.statSync(r.outputPath).mtimeMs > STALE_CUT_MS; } catch { return false; }
-  }
-
-  // Called when the recovered file turns out to be an earlier recording's (STOPPED reports another file than its
-  // first_video, or a cut shows its video was closed long ago; outputPath is null when the real one isn't known):
-  // drop stale recovered marks/chat/timing and preserve the stale temp file untouched.
-  _detachRecovered(r, outputPath) {
-    const rec = r.recovered;
-    r.recovered = null;
-    if (!rec) return;
-    if (rec.overwrote) {
-      try {
-        const tmp = rec.tmpPath + '.restore.tmp';
-        fs.writeFileSync(tmp, rec.raw);
-        fs.renameSync(tmp, rec.tmpPath);
-      } catch (e) { this._log('restore', `${rec.tmpPath}: ${e.message}`); }
-    }
-    const shiftSec = rec.obsOffset ? rec.obsOffset / 1000 : 0;
-    r.marks = r.marks.slice(rec.marksCount).map((m) => (shiftSec ? { ...m, t: Math.round((m.t + shiftSec) * 1000) / 1000 } : m));
-    r.chat = r.chat.slice(rec.chatCount).map((c) => (shiftSec ? { ...c, t: Math.round((c.t + shiftSec) * 10) / 10 } : c));
-    r.activeMs = this._elapsed(r) + (rec.obsOffset || 0);
-    if (!r.paused) r.runSince = now();
-    r.startedAt = rec.origStartedAt;
-    r.output = rec.origOutput;
-    r.obsOffset = 0;
-    r.part = 1;
-    r.chapters = null;
-    r.heldTitle = null;
-    r.wasLive = !!r.sessionWasLive;
-    r.outputPath = outputPath;
-    r.firstOutputPath = outputPath;
-    r.savedAt = null;
-    r.tmpFile = this._tmpName(r);
-    this._log('detached', `stale recovery from ${path.basename(rec.tmpPath)}${outputPath ? ` did not match ${path.basename(outputPath)}` : ''}`);
   }
 
   // An in-progress file whose video already has this recording's finished markers file is a leftover.
@@ -595,7 +549,6 @@ export class Markers extends EventEmitter {
     if (!r.marks.length && !r.chat.some((c) => c.type !== 'gap')) return; // nothing worth a file yet
     const target = r.done ? r.file : r.savedAt || (r.dir ? path.join(r.dir, r.tmpFile) : null);
     if (target && this._write(r, target)) {
-      if (r.recovered && target === r.recovered.tmpPath) r.recovered.overwrote = true;
       r.savedAt = target;
       return;
     }
@@ -645,7 +598,7 @@ export class Markers extends EventEmitter {
     r.activeMs = this._obsT(r, st);
     r.runSince = now();
     r.paused = !!st.outputPaused;
-    if (this.streaming && !r.paused && !r.wasLive) { r.wasLive = true; r.sessionWasLive = true; r.dirty = true; }
+    if (this.streaming && !r.paused && !r.wasLive) { r.wasLive = true; r.dirty = true; }
     r.lastObsMs = st.outputDuration;
   }
 

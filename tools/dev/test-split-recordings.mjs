@@ -20,7 +20,12 @@ function rig(t) {
   const obs = new EventEmitter();
   obs.connected = false;
   obs.duration = 0;
-  obs.call = async (req) => {
+  obs.path = null; // the record output's "path" setting: the first file of the recording, never a split part
+  obs.call = async (req, data) => {
+    if (req === 'GetOutputSettings') {
+      if (data?.outputName !== 'adv_file_output' || !obs.path) throw new Error('No output was found by the name.');
+      return { outputSettings: { path: obs.path } };
+    }
     if (req === 'GetRecordStatus') return { outputActive: true, outputDuration: obs.duration, outputPaused: false };
     if (req === 'GetRecordDirectory') return { recordDirectory: dir };
     return {};
@@ -41,7 +46,10 @@ const boot = (obs) => {
   return { markers, finished };
 };
 const say = (markers, text) => markers.addChat({ kind: 'chat', nick: '시청자', text });
-const state = (markers, s, outputPath = null) => markers._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_' + s, outputPath });
+const state = (markers, s, outputPath = null) => {
+  if (s === 'STARTED') markers.obs.path = outputPath;
+  return markers._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_' + s, outputPath });
+};
 async function split(obs, markers, newOutputPath) {
   const done = once(markers, 'split');
   obs.emit('RecordFileChanged', { newOutputPath });
@@ -286,6 +294,7 @@ test('a stale in-progress file of an earlier recording never replaces the new re
   t.mock.timers.setTime(Date.now() + 5 * 60000);
   obs.duration = 60000; // the new recording is a minute old
   const fresh = video('new');
+  obs.path = fresh;
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
@@ -313,6 +322,7 @@ test('a split part left from an earlier recording is not resumed by a later one'
   t.mock.timers.setTime(Date.now() + 5 * 60000);
   obs.duration = 60000; // the new recording is a minute old
   const fresh = video('new');
+  obs.path = fresh;
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
@@ -350,6 +360,7 @@ test('Finding #9 residual: STOPPED trusts OBS outputPath when it differs from re
   t.mock.timers.setTime(Date.now() + 10 * min);
   obs.duration = 10 * min;
   const fresh = video('new-recording');
+  obs.path = fresh;
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
@@ -386,6 +397,7 @@ test('stale recovered split part with different STOPPED path does not attach sta
   t.mock.timers.setTime(Date.now() + 10 * min);
   obs.duration = 10 * min;
   const fresh = video('stale-new-recording');
+  obs.path = fresh;
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
@@ -478,12 +490,12 @@ test('Fix Round 2 (C): stale recovery followed by a split keeps the split part p
   obs.duration = 10 * min;
   const freshFirst = video('stale-c-new-first');
   const freshSecond = video('stale-c-new-second');
+  obs.path = freshFirst;
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
   b.markers._guessVideo = () => freshFirst; // by creation time, which a test cannot set
   say(b.markers, 'fresh part one');
-  lastWritten(oldSecond, freshSecond, 10 * min);
   await split(obs, b.markers, freshSecond);
   say(b.markers, 'fresh split part');
   await state(b.markers, 'STOPPING');
@@ -496,12 +508,6 @@ test('Fix Round 2 (C): stale recovery followed by a split keeps the split part p
   assert.deepEqual(chatOf(freshFirst), ['fresh part one']);
   assert.ok(!fs.existsSync(oldSecond.replace(/\.mp4$/, '.markers.json')), 'the old video gets no markers file');
 });
-
-// The video was last written "ago" ms before the other one (file times are real, not the mocked Date).
-function lastWritten(video, other, ago) {
-  const at = new Date(fs.statSync(other).mtimeMs - ago);
-  fs.utimesSync(video, at, at);
-}
 
 // Same, but the stale file is a Part 1: an earlier recording that never split.
 for (const [name, known] of [['first file found', true], ['first file unknown', false]]) {
@@ -523,13 +529,13 @@ for (const [name, known] of [['first file found', true], ['first file unknown', 
     obs.duration = min;
     const first = video('stale-p1-new-first');
     const second = video('stale-p1-new-second');
+    obs.path = first;
     const b = boot(obs);
     obs.connected = true;
     await b.markers._sync();
     b.markers._guessVideo = () => (known ? first : null);
     say(b.markers, 'fresh one');
     b.markers._save(b.markers.cur); // the 15 s timer wrote into the stale file
-    lastWritten(old, second, 5 * min);
     await split(obs, b.markers, second);
     say(b.markers, 'fresh two');
     await state(b.markers, 'STOPPED', first);
@@ -565,3 +571,111 @@ test('a genuine recovery followed by a split still finishes part 1 against its o
   assert.deepEqual(b.finished.map((f) => f.video), [first, second]);
   assert.deepEqual(chatOf(first), ['one']);
 });
+
+// Which recording a saved file belongs to is told by the output's first file, never by times.
+for (const [name, pauseMs] of [['a two minute pause', 2 * 60000], ['a pause longer than half an hour', 45 * 60000]]) {
+  test(`genuine recovery after ${name}, then a split, keeps part 1's markers and chat`, async (t) => {
+    const { obs, video } = rig(t);
+    const min = 60000;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+    const a = boot(obs);
+    const first = video('paused-first');
+    await state(a.markers, 'STARTED', first);
+    say(a.markers, 'one');
+    a.markers.cur.marks.push({ t: 1, label: 'kept', created_at: new Date().toISOString() });
+    a.markers._save(a.markers.cur);
+    a.markers._stopTimer();
+    obs.removeAllListeners(); // the first Allmind is closed
+
+    t.mock.timers.setTime(Date.now() + pauseMs + min);
+    obs.duration = min; // OBS's clock stood still while paused
+    const b = boot(obs);
+    obs.connected = true;
+    await b.markers._sync();
+    const second = video('paused-second');
+    const old = new Date(fs.statSync(second).mtimeMs - pauseMs); // the file's time is long before the cut
+    fs.utimesSync(first, old, old);
+    await split(obs, b.markers, second);
+    say(b.markers, 'two');
+    await state(b.markers, 'STOPPED', first);
+
+    assert.deepEqual(b.finished.map((f) => f.video), [first, second]);
+    assert.deepEqual(chatOf(first), ['one']);
+    const saved = JSON.parse(fs.readFileSync(first.replace(/\.mp4$/, '.markers.json'), 'utf8'));
+    assert.deepEqual(saved.markers.map((m) => m.label), ['kept']);
+  });
+}
+
+// The earlier recording ended moments ago and the new one is cut at once: times cannot tell them apart.
+for (const [name, statFails] of [['within a minute', false], ['with the old video unreadable', true]]) {
+  test(`new recording split ${name} never finishes the earlier recording's data against the old video`, async (t) => {
+    const { obs, video } = rig(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+    const a = boot(obs);
+    const old = video('quick-old');
+    await state(a.markers, 'STARTED', old);
+    say(a.markers, 'old one');
+    a.markers._save(a.markers.cur);
+    const staleTmp = a.markers.cur.savedAt;
+    const snapshot = fs.readFileSync(staleTmp, 'utf8');
+    a.markers._stopTimer();
+    obs.removeAllListeners();
+
+    t.mock.timers.setTime(Date.now() + 30000);
+    obs.duration = 10000;
+    const first = video('quick-new-first');
+    obs.path = first;
+    const b = boot(obs);
+    obs.connected = true;
+    await b.markers._sync();
+    b.markers._guessVideo = () => first;
+    say(b.markers, 'fresh one');
+    const second = video('quick-new-second');
+    if (statFails) {
+      const stat = fs.statSync;
+      t.mock.method(fs, 'statSync', (f, ...rest) => { if (f === old) throw new Error('EPERM'); return stat(f, ...rest); });
+    }
+    await split(obs, b.markers, second);
+    say(b.markers, 'fresh two');
+    await state(b.markers, 'STOPPED', first);
+
+    assert.deepEqual(b.finished.map((f) => f.video), [first, second]);
+    assert.deepEqual(chatOf(first), ['fresh one']);
+    assert.deepEqual(chatOf(second), ['fresh two']);
+    assert.ok(!fs.existsSync(old.replace(/\.mp4$/, '.markers.json')), 'the old video gets no markers file');
+    assert.equal(fs.readFileSync(staleTmp, 'utf8'), snapshot, 'the earlier file stays as it was');
+  });
+}
+
+// OBS does not tell the current file, or the saved file does not name its own: leave the saved file alone.
+for (const [name, forget] of [
+  ['OBS cannot tell the current file', (obs) => { obs.path = null; }],
+  ['the saved file names no first video', (obs, tmp) => {
+    const j = JSON.parse(fs.readFileSync(tmp, 'utf8'));
+    delete j.allmind.first_video;
+    fs.writeFileSync(tmp, JSON.stringify(j));
+  }],
+]) {
+  test(`undecided recovery keeps the saved markers and chat untouched: ${name}`, async (t) => {
+    const { obs, video } = rig(t);
+    const a = boot(obs);
+    const first = video('undecided-first');
+    await state(a.markers, 'STARTED', first);
+    say(a.markers, 'one');
+    a.markers._save(a.markers.cur);
+    const tmp = a.markers.cur.savedAt;
+    a.markers._stopTimer();
+    obs.removeAllListeners();
+
+    forget(obs, tmp);
+    const snapshot = fs.readFileSync(tmp, 'utf8');
+    const b = boot(obs);
+    obs.connected = true;
+    await b.markers._sync();
+    say(b.markers, 'after restart');
+    await state(b.markers, 'STOPPED', first);
+
+    assert.equal(fs.readFileSync(tmp, 'utf8'), snapshot);
+    assert.deepEqual(chatOf(first), ['after restart']);
+  });
+}
