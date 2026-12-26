@@ -527,6 +527,79 @@ for (const [name, error] of [
   });
 }
 
+// stubs the calls a key replacement needs: each createKey makes key-2, key-3 …; `create` / `bind` can stall or fail a call
+function replacing(google, { create, bind } = {}) {
+  const seen = { keys: 1, creates: 0, bound: [] };
+  const baseApi = google.api;
+  google.api = async (method, url, opts) => {
+    if (url === '/youtube/v3/liveStreams' && method === 'POST') return { id: `key-${++seen.keys}`, cdn: {} };
+    if (url === '/youtube/v3/liveBroadcasts' && method === 'POST') {
+      const n = ++seen.creates;
+      await create?.(n);
+      return { id: `bc-${n}`, snippet: {}, status: {}, contentDetails: {} };
+    }
+    if (url === '/youtube/v3/liveBroadcasts/bind') {
+      seen.bound.push(opts?.query?.streamId);
+      await bind?.(seen.bound.length);
+      return {};
+    }
+    return baseApi(method, url, opts);
+  };
+  return seen;
+}
+const gate = () => {
+  const g = {};
+  g.promise = new Promise((resolve, reject) => Object.assign(g, { resolve, reject }));
+  return g;
+};
+
+for (const outcome of ['resolving', 'rejecting']) {
+  test(`F23: a key replaced during a ${outcome} rerun pass still gets the newest key prepared`, async () => {
+    await signIn({ lookup: 'chA', owned: true, config: { youtube: {} } }, async ({ google, yt }) => {
+      google.auth.tokens.youtube = { refresh_token: 'r-old' };
+      const gates = [gate(), gate()];
+      const seen = replacing(google, { create: (n) => gates[n - 1]?.promise });
+      const calls = [yt.ensureReady('initial').catch((e) => e)];
+      assert.ok(await until(() => seen.creates === 1), 'first pass');
+      calls.push(yt.createKey());
+      await sleep(10);
+      gates[0].resolve();
+      assert.ok(await until(() => seen.creates === 2), 'rerun for key-2');
+      calls.push(yt.createKey());
+      await sleep(10);
+      if (outcome === 'resolving') gates[1].resolve();
+      else gates[1].reject(new Error('backend error'));
+      await Promise.all(calls);
+      assert.deepEqual(seen.bound, ['key-3'], 'the newest key must be prepared');
+      assert.equal(seen.creates, 3);
+      assert.equal(yt.st.streamId, 'key-3');
+      assert.equal(yt.error, null);
+    });
+  });
+}
+
+for (const answer of ['an empty list', 'an error']) {
+  test(`F23: a key replaced while the error handler waits for the lookup (${answer}) is still prepared`, async () => {
+    const lookup = gate();
+    let asked = 0;
+    await signIn({ lookup: 'chA', owned: () => { asked++; return lookup.promise; }, config: { youtube: {} } }, async ({ google, yt }) => {
+      google.auth.tokens.youtube = { refresh_token: 'r-old' };
+      const seen = replacing(google, { bind: (n) => { if (n === 1) throw notFound(); } });
+      const inFlight = yt.ensureReady('initial').catch((e) => e);
+      assert.ok(await until(() => asked === 1), 'the handler is asking about the old key');
+      const replaced = yt.createKey();
+      await sleep(10);
+      if (answer === 'an error') lookup.reject(new Error('network down'));
+      else lookup.resolve({ items: [] });
+      await Promise.all([inFlight, replaced]);
+      assert.deepEqual(seen.bound, ['key-of-A', 'key-2'], 'the replacement key must be prepared');
+      assert.equal(yt.st.streamId, 'key-2');
+      assert.ok(!yt.st.unverified);
+      assert.equal(yt.error, null);
+    });
+  });
+}
+
 test('F23: a failed channel lookup on another channel does not keep the old stream key', async () => {
   await signIn({ lookup: lookupDown, owned: false }, async ({ google, yt, login }) => {
     await login();

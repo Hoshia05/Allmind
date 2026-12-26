@@ -193,14 +193,15 @@ export class YouTubeGuard extends EventEmitter {
     }
     this.busy = (async () => {
       let cur = why;
-      for (let i = 0; i < 2; i++) {
+      for (;;) {
         this._rerunWhy = null;
         this._staleExit = false;
         let r = null;
         let failed = null;
         try { r = await this._ensureReady(cur); } catch (e) { failed = e; }
-        // a pass overtaken by a new key or sign-in, whether it returned or threw, runs once more if someone asked
-        if (i === 1 || !this._staleExit || !this._rerunWhy || !this.enabled()) {
+        // a pass overtaken by a new key or sign-in, whether it returned or threw, runs again if someone asked.
+        // No pass limit: while enabled, only such a replacement makes a pass stale, so each rerun answers a real one.
+        if (!this._staleExit || !this._rerunWhy || !this.enabled()) {
           if (failed) throw failed;
           return r;
         }
@@ -277,14 +278,15 @@ export class YouTubeGuard extends EventEmitter {
     } catch (e) {
       // this may mean the saved key isn't on the logged-in channel (deleted, or another account): only the lookup decides
       // an error about a key or sign-in replaced meanwhile says nothing about the current one
-      const replaced = streamId !== undefined && (this.st.streamId !== streamId || this.g.auth?.tokens?.youtube !== signIn);
-      if (replaced) this._staleExit = true;
-      if (!replaced && !this.st.unverified && /stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) {
+      const replaced = () => streamId !== undefined && (this.st.streamId !== streamId || this.g.auth?.tokens?.youtube !== signIn);
+      if (!replaced() && !this.st.unverified && /stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) {
         this.st.unverified = true;
         this._save();
         await this._verifyKey().catch((v) => { e = v; }).finally(() => this._retryHeld());
         if (!this.st.streamId) throw e;
       }
+      // asked only now: the replacement may have come while the lookup above was waiting
+      if (replaced()) this._staleExit = true;
       this._set({ error: e.message });
       console.log(`[youtube] ensureReady failed: ${e.message}`);
       throw e;
