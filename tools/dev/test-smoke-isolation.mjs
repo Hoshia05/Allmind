@@ -5,7 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -122,5 +122,77 @@ test('up.sh fails cleanly when MOCK_CHZZK_PORT is already occupied', async (t) =
 
   assert.notEqual(r.status, 0, 'up.sh must exit non-zero when MOCK_CHZZK_PORT is already in use');
   assert.match(r.stderr + r.stdout, /already in use|port/i, 'up.sh should report mock port collision clearly');
+});
+
+test('up.sh checks occupied ports before calling down.sh (leaves existing server.pid running)', async (t) => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const port = srv.address().port;
+
+  const dummy = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { stdio: 'ignore' });
+  t.after(() => { try { dummy.kill(); } catch {} });
+
+  const devDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-up-order-'));
+  t.after(() => fs.rmSync(devDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(devDir, 'config.json'), JSON.stringify({ server: { port } }));
+  fs.writeFileSync(path.join(devDir, 'server.pid'), String(dummy.pid));
+
+  const r = spawnSync('sh', ['tools/dev/up.sh'], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV_DIR: devDir.replace(/\\/g, '/'), ALLMIND_DEV_PORT: String(port) },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  assert.notEqual(r.status, 0, 'up.sh must exit non-zero when ALLMIND_DEV_PORT is already in use');
+  assert.match(r.stderr + r.stdout, /already in use|port/i, 'up.sh should report port collision clearly');
+  assert.equal(dummy.exitCode, null, 'up.sh must not kill existing pid via down.sh before port checks');
+  assert.equal(fs.existsSync(path.join(devDir, 'server.pid')), true, 'up.sh must not remove server.pid before port checks');
+});
+
+test('up.sh fails non-zero and cleans up when mock-obs.js exits on startup', async (t) => {
+  const occupiedCdp = http.createServer();
+  await new Promise((resolve) => occupiedCdp.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => occupiedCdp.close(resolve)));
+  const cdpPort = occupiedCdp.address().port;
+
+  const freePort = async () => {
+    const s = http.createServer();
+    await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
+    const p = s.address().port;
+    await new Promise((resolve) => s.close(resolve));
+    return p;
+  };
+  const webPort = await freePort();
+  const mockPort = await freePort();
+  const obsPort = await freePort();
+
+  const devDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-up-mock-exit-'));
+  t.after(() => fs.rmSync(devDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(devDir, 'config.json'), JSON.stringify({ server: { port: webPort } }));
+
+  const r = spawnSync('sh', ['tools/dev/up.sh'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      ALLMIND_DEV_DIR: devDir.replace(/\\/g, '/'),
+      ALLMIND_DEV_PORT: String(webPort),
+      MOCK_CHZZK_PORT: String(mockPort),
+      MOCK_OBS_PORT: String(obsPort),
+      MOCK_CDP_PORT: String(cdpPort),
+    },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+
+  assert.notEqual(r.status, 0, 'up.sh must exit non-zero when mock-obs.js exits before ready');
+  assert.match(r.stderr + r.stdout, /mock/i, 'up.sh should report mock failure clearly');
+  assert.equal(fs.existsSync(path.join(devDir, 'mock.pid')), false, 'up.sh must clean up mock.pid on failure');
+  assert.equal(fs.existsSync(path.join(devDir, 'vts.pid')), false, 'up.sh must clean up vts.pid on failure');
+  assert.equal(fs.existsSync(path.join(devDir, 'server.pid')), false, 'up.sh must not leave server.pid behind on mock failure');
 });
 

@@ -444,7 +444,6 @@ export class DriveUploader extends EventEmitter {
         }
       }
     }
-    throw Object.assign(new Error('업로드 실패'), { transient: true });
   }
 
   async _resumeOffset(i) {
