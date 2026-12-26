@@ -98,7 +98,10 @@ export class DriveUploader extends EventEmitter {
     if (!this.enabled() || !video) return;
     let size = 0;
     try { size = fs.statSync(video).size; } catch { console.log(`[drive] video not found: ${video}`); return; }
-    if (this.items.some((i) => i.local === video && i.kind === 'video')) return;
+    if (this.items.some((i) => i.local === video && i.kind === 'video')) {
+      console.log(`[drive] not queued again, already in the list: ${video}`);
+      return;
+    }
     const date = startedAt ? new Date(startedAt) : new Date();
     const ext = path.extname(video).toLowerCase();
     const t = safeName(title) || '녹화';

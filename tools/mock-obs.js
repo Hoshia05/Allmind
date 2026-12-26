@@ -138,7 +138,7 @@ const REC_DIR = process.env.MOCK_REC_DIR || '/tmp/mock-rec';
 const sceneAdds = {};
 const reqCounts = {};
 if (process.env.MOCK_REQS) setInterval(() => { console.log('REQS/20s', JSON.stringify(reqCounts)); for (const k in reqCounts) delete reqCounts[k]; }, 20000);
-const rec = { active: false, paused: false, acc: 0, since: 0, path: '', chapters: [], splits: 0 };
+const rec = { active: false, paused: false, acc: 0, since: 0, path: '', firstPath: '', chapters: [], splits: 0 };
 // OBS's stream output: live unless MOCK_OFFLINE; StartStream / StopStream switch it (and the mock YouTube)
 const stream = { active: !process.env.MOCK_OFFLINE };
 const recMs = () => rec.acc + (rec.active && !rec.paused ? Date.now() - rec.since : 0);
@@ -153,10 +153,11 @@ function recHandle(type, d) {
       const n = new Date();
       Object.assign(rec, { active: true, paused: false, acc: 0, since: Date.now(), chapters: [],
         path: `${REC_DIR}/${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}-${pad(n.getMinutes())}-${pad(n.getSeconds())}.mp4` });
+      rec.firstPath = rec.path; // like real OBS, STARTED / STOPPED keep reporting this one after a split
       fs.mkdirSync(REC_DIR, { recursive: true });
       log('record start', rec.path);
       setTimeout(() => recState('STARTING'), 10);
-      setTimeout(() => recState('STARTED', { outputPath: rec.path }), 60);
+      setTimeout(() => recState('STARTED', { outputPath: rec.firstPath }), 60);
       return;
     }
     case 'StopRecord': {
@@ -166,8 +167,9 @@ function recHandle(type, d) {
       fs.writeFileSync(rec.path, process.env.MOCK_REC_SIZE ? crypto.randomBytes(Number(process.env.MOCK_REC_SIZE)) : JSON.stringify({ mock: true, durationMs: rec.acc, chapters: rec.chapters }));
       log('record stop', rec.path, (rec.acc / 1000).toFixed(1) + 's', rec.chapters.length, 'chapters');
       setTimeout(() => recState('STOPPING'), 10);
-      setTimeout(() => recState('STOPPED', { outputPath: rec.path }), Number(process.env.MOCK_STOP_MS || 2500)); // OBS finishes the file first
-      return { outputPath: rec.path };
+      const outputPath = rec.firstPath;
+      setTimeout(() => recState('STOPPED', { outputPath }), Number(process.env.MOCK_STOP_MS || 2500)); // OBS finishes the file first
+      return { outputPath };
     }
     // 파트 나누기: MOCK_SPLIT_FAIL=1 → OBS refuses (like a format without splitting);
     // MOCK_SPLIT_RESET=1 → the output duration starts at 0 again in the new file (otherwise it keeps counting)
