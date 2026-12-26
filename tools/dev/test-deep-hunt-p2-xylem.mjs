@@ -820,3 +820,36 @@ test('F17: chance card goto: 7 (휴게소) after rolling a double clears pending
   assert.equal(eng.state.turnIndex, 1, 'turn must advance to next player after goto: 7');
   assert.equal(eng.state.players[0].skipTurns, 1, 'player 0 must still skip their next real turn');
 });
+
+// ---------- Q1a: player ids stay unique on non-sequential lists ----------
+const player = (id, name = id) => ({ id, name, color: '#112233' });
+for (const ids of [['p1', 'p4', 'p9'], ['p1', 'p3'], ['p2', 'p3']]) {
+  test(`Q1a: Add Player sends a unique pN id for ${ids.join(',')}`, () => withPanel(async (p) => {
+    p.server.settings.players = ids.map((id) => player(id));
+    p.push('tile_result');
+    p.q('#jmAddPlayer').click();
+    await p.tick();
+    const sent = p.server.posts[0].body.settings.players.map((x) => x.id);
+    assert.deepEqual(sent.slice(0, ids.length), ids, 'existing ids are unchanged');
+    assert.equal(sent.length, ids.length + 1);
+    assert.equal(new Set(sent).size, sent.length, `duplicate id in ${sent}`);
+    assert.match(sent.at(-1), /^p\d+$/);
+  }));
+}
+
+test('Q1a: cleanSettings reassigns duplicate ids and keeps the first owner', () => {
+  const clean = (players) => cleanSettings({ players }).players;
+  const out = clean([player('p1', 'a'), player('p4', 'b'), player('p4', 'c'), player('p1', 'd')]);
+  assert.deepEqual(out.map((x) => x.name), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(out.map((x) => x.id), ['p1', 'p4', 'p3', 'p2']);
+  assert.deepEqual(cleanSettings({ players: out }).players, out, 'stable on a second pass');
+});
+
+test('Q1a: a filled-in or padded id never takes an explicit one', () => {
+  const ids = (players) => cleanSettings({ players }).players.map((x) => x.id);
+  assert.deepEqual(ids([player(''), player('p1')]), ['p2', 'p1']);
+  assert.deepEqual(ids([player('p2')]), ['p2', 'p1']);
+  assert.deepEqual(ids([player('p1'), player('p4'), player('p9')]), ['p1', 'p4', 'p9']);
+  const long = ids([player('x'.repeat(16) + 'a'), player('x'.repeat(16) + 'b')]);
+  assert.equal(new Set(long).size, 2, 'ids equal after truncation are split');
+});

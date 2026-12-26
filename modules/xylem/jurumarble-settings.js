@@ -75,14 +75,28 @@ export function defaultSettings() {
 
 function cleanPlayers(list) {
   const raw = Array.isArray(list) ? list : defaultPlayers();
-  const out = raw.slice(0, 6).map((p, i) => ({
-    id: String(p?.id || `p${i + 1}`).slice(0, 16),
+  const items = raw.slice(0, 6);
+  const ownId = (p) => String(p?.id || '').slice(0, 16);
+  // Explicit ids are reserved first, so a filled-in id never takes one that appears later in the list.
+  const reserved = new Set(items.map(ownId).filter(Boolean));
+  const used = new Set();
+  const claim = (own, i) => {
+    let id = own;
+    if (!id || used.has(id)) {
+      id = `p${i + 1}`;
+      for (let n = 1; used.has(id) || reserved.has(id); n++) id = `p${n}`;
+    }
+    used.add(id);
+    return id;
+  };
+  const out = items.map((p, i) => ({
+    id: claim(ownId(p), i),
     name: String(p?.name || '').trim().slice(0, 16) || `참가자 ${i + 1}`,
     color: /^#[0-9a-f]{6}$/i.test(p?.color || '') ? p.color : PLAYER_COLORS[i % PLAYER_COLORS.length],
   }));
   while (out.length < 2) {
     const i = out.length;
-    out.push({ id: `p${i + 1}`, name: i === 0 ? '호시아' : `참가자 ${i + 1}`, color: PLAYER_COLORS[i % PLAYER_COLORS.length] });
+    out.push({ id: claim('', i), name: i === 0 ? '호시아' : `참가자 ${i + 1}`, color: PLAYER_COLORS[i % PLAYER_COLORS.length] });
   }
   return out;
 }

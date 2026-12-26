@@ -398,7 +398,11 @@ export function mount(el) {
     };
     root.querySelector('#jmAddPlayer').onclick = () => savePlayers((pls) => {
       if (pls.length >= 6) return false;
-      pls.push({ id: `p${pls.length + 1}`, name: `게스트 ${pls.length}`, color: '#b388ff' });
+      // Ids need not run p1..pN, so take the first free number instead of the list length.
+      const used = new Set(pls.map((p) => p.id));
+      let n = 1;
+      while (used.has(`p${n}`)) n++;
+      pls.push({ id: `p${n}`, name: `게스트 ${pls.length}`, color: '#b388ff' });
     });
     root.querySelector('#jmRemPlayer').onclick = () => savePlayers((pls) => {
       if (pls.length <= 2) return false;
