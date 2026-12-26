@@ -103,3 +103,136 @@ test('auto-upload filters each file, and skipped video and markers can be queued
   assert.equal(promoted.find((i) => i.kind === 'video').skipReason, null);
   await new Promise((resolve) => setTimeout(resolve, 300));
 });
+
+test('Finding #8: transient network failure returns upload to waiting with backoff and retries to done', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-net-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'net-outage.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  let online = false;
+  let attempts = 0;
+  const mockGoogle = {
+    cfg: { uploadBase: 'http://127.0.0.1:1/upload' },
+    apiBase: 'http://127.0.0.1:1',
+    has: () => true,
+    driveFull: () => true,
+    async token() { return 'tok'; },
+    async api() {
+      attempts++;
+      if (!online) {
+        const err = new TypeError('fetch failed');
+        err.cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        throw err;
+      }
+      return { id: 'folder-1', trashed: false };
+    },
+  };
+
+  const drive = new DriveUploader(mockGoogle, { drive: { minRecordingSeconds: 0 } }, { busy: () => false, retryBaseMs: 50, retryMaxMs: 200 });
+  drive.folderId = 'folder-1';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 200, headers: { location: 'http://127.0.0.1:1/session' } });
+  t.after(() => { globalThis.fetch = origFetch; clearInterval(drive.timer); });
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'outage test' });
+  await new Promise((r) => setTimeout(r, 80));
+
+  const itemAfterFail = drive.items.find((i) => i.kind === 'video');
+  assert.equal(itemAfterFail.status, 'waiting', 'transient network failure must stay waiting, not permanent error');
+  assert.ok(itemAfterFail.retryAfter > Date.now() - 1000, 'should set retryAfter backoff');
+  assert.ok(attempts >= 1);
+
+  // Simulate network recovery and stub chunk PUT completion
+  online = true;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('uploadType=resumable')) {
+      return new Response(null, { status: 200, headers: { location: 'http://127.0.0.1:1/session' } });
+    }
+    return new Response(JSON.stringify({ id: 'drive-file-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  await new Promise((r) => setTimeout(r, 150));
+  drive.kick();
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(itemAfterFail.status, 'done', 'upload should recover and complete once network is back');
+  assert.equal(itemAfterFail.driveId, 'drive-file-1');
+});
+
+test('Finding #8: permanent refusal (403 quota / auth) marks upload as error without retrying', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-403-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'quota-full.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  const mockGoogle = {
+    cfg: { uploadBase: 'http://127.0.0.1:1/upload' },
+    apiBase: 'http://127.0.0.1:1',
+    has: () => true,
+    driveFull: () => true,
+    async token() { return 'tok'; },
+    async api() {
+      const err = new Error('The user has exceeded their Drive storage quota');
+      err.status = 403;
+      err.reason = 'storageQuotaExceeded';
+      throw err;
+    },
+  };
+
+  const drive = new DriveUploader(mockGoogle, { drive: { minRecordingSeconds: 0 } }, { busy: () => false });
+  drive.folderId = 'folder-1';
+  t.after(() => clearInterval(drive.timer));
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'quota test' });
+  await new Promise((r) => setTimeout(r, 80));
+
+  const item = drive.items.find((i) => i.kind === 'video');
+  assert.equal(item.status, 'error', 'permanent 403 quota error must become error');
+});
+
+test('Finding #8: recording finished while Drive is configured but logged out is queued and uploads after re-login', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-relogin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'logged-out.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  let loggedIn = false;
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: { uploadBase: 'http://127.0.0.1:1/upload' },
+    apiBase: 'http://127.0.0.1:1',
+    has: (g) => g === 'drive' && loggedIn,
+    driveFull: () => true,
+    async token() { return 'tok'; },
+    async api() { return { id: 'folder-1', trashed: false }; },
+  });
+
+  const drive = new DriveUploader(mockGoogle, { drive: { enabled: true, minRecordingSeconds: 0 } }, { busy: () => false });
+  drive.folderId = 'folder-1';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('uploadType=resumable')) {
+      return new Response(null, { status: 200, headers: { location: 'http://127.0.0.1:1/session' } });
+    }
+    return new Response(JSON.stringify({ id: 'drive-relogin-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = origFetch; clearInterval(drive.timer); });
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'logged out stream' });
+  const item = drive.items.find((i) => i.kind === 'video');
+  assert.ok(item, 'recording finished while logged out must still be queued');
+  assert.equal(item.status, 'waiting');
+
+  // Re-login triggers automatic upload
+  loggedIn = true;
+  mockGoogle.emit('login');
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(item.status, 'done', 'queued recording must upload after re-login');
+  assert.equal(item.driveId, 'drive-relogin-1');
+});

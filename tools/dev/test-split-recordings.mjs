@@ -324,3 +324,37 @@ test('a split part left from an earlier recording is not resumed by a later one'
   assert.deepEqual(chatOf(fresh), ['new chat']);
   assert.deepEqual(JSON.parse(fs.readFileSync(leftover, 'utf8')).chat.map((c) => c.text), ['two']);
 });
+
+// Finding #9 residual (PR #15 Review 4):
+// Old split happened under 30 min into its recording, Allmind was closed while that recording stopped
+// and a new recording started, and the new recording is already longer than the old split's offset.
+// Because the in-progress file stores the output's first_video, STOPPED trusts OBS's reported path when it differs.
+test('Finding #9 residual: STOPPED trusts OBS outputPath when it differs from recovered split part first_video (<30 min edge case)', async (t) => {
+  const { obs, video } = rig(t);
+  const min = 60000;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const a = boot(obs);
+  const oldFirst = video('old-first');
+  await state(a.markers, 'STARTED', oldFirst);
+  say(a.markers, 'old one');
+  // Split happens only 5 minutes into the old recording (<30 min)
+  t.mock.timers.setTime(Date.now() + 5 * min);
+  obs.duration = 5 * min;
+  const oldSecond = video('old-second');
+  await split(obs, a.markers, oldSecond);
+  say(a.markers, 'old two');
+  a.markers._save(a.markers.cur);
+  a.markers._stopTimer();
+
+  // Allmind is closed; old recording ends and a new recording starts and runs 10 min (> 5 min offset)
+  t.mock.timers.setTime(Date.now() + 10 * min);
+  obs.duration = 10 * min;
+  const fresh = video('new-recording');
+  const b = boot(obs);
+  obs.connected = true;
+  await b.markers._sync();
+  say(b.markers, 'new chat');
+  await state(b.markers, 'STOPPED', fresh);
+
+  assert.deepEqual(b.finished.map((f) => f.video), [fresh], 'STOPPED must trust OBS path when it differs from first_video');
+});

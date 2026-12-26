@@ -11,6 +11,7 @@
 // Works on Linux and Windows (Git Bash's `sh` on PATH). Mock-only by nature: says nothing about real OBS/Chzzk.
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -538,9 +539,23 @@ function compare(name, want, got, path0 = '') {
 
 const absentBefore = ensureDirsBefore();
 let started = false;
+let isolatedDir = null;
+const shEnv = { ...process.env };
 if (!args.has('--running')) {
-  const r = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit' });
-  if (r.status !== 0) { console.error('up.sh failed'); process.exit(2); }
+  isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-smoke-'));
+  // Reuse existing fixture media if present (fast, no ffmpeg needed), always keeping data/ and config.json fresh.
+  const sharedDev = path.join(ROOT, '.dev');
+  for (const sub of ['frames', 'music', 'sounds']) {
+    const src = path.join(sharedDev, sub);
+    if (fs.existsSync(src)) fs.cpSync(src, path.join(isolatedDir, sub), { recursive: true });
+  }
+  shEnv.ALLMIND_DEV_DIR = isolatedDir.replace(/\\/g, '/');
+  const r = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
+  if (r.status !== 0) {
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+    console.error('up.sh failed');
+    process.exit(2);
+  }
   started = true;
 }
 let failed = 0;
@@ -560,7 +575,8 @@ try {
     }
   }
 } finally {
-  if (started) spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit' });
+  if (started) spawnSync('sh', ['tools/dev/down.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
+  if (isolatedDir) fs.rmSync(isolatedDir, { recursive: true, force: true });
 }
 
 const leaked = absentBefore.filter((d) => fs.existsSync(d));

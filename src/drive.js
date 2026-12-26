@@ -18,6 +18,23 @@ import { fillTemplate } from './youtube.js';
 const CHUNK = 16 * 1024 * 1024; // multiple of 256 KiB, as Drive requires
 const FOLDER_NAME = 'Allmind 녹화';
 const DEFAULT_MIN_RECORDING_SECONDS = 300;
+const DEFAULT_RETRY_BASE_MS = 15000;
+const DEFAULT_RETRY_MAX_MS = 5 * 60000;
+const TRANSIENT_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH']);
+
+function isTransientError(e) {
+  if (!e) return false;
+  if (e.transient) return true;
+  if (typeof e.status === 'number') {
+    if (e.status === 408 || e.status === 429 || e.status >= 500) return true;
+    return false;
+  }
+  if (e.name === 'AbortError' || e.name === 'TimeoutError' || e.name === 'TypeError') return true;
+  const code = e.code || e.cause?.code || '';
+  if (TRANSIENT_CODES.has(code) || String(code).startsWith('UND_ERR_')) return true;
+  const m = /\bHTTP (408|429|5\d\d)\b/.exec(String(e.message || ''));
+  return !!m;
+}
 
 export function cleanMinRecordingSeconds(value, fallback = DEFAULT_MIN_RECORDING_SECONDS) {
   if (value == null || (typeof value === 'string' && !value.trim())) return fallback;
@@ -49,17 +66,24 @@ export function parseFolderId(input) {
 
 export class DriveUploader extends EventEmitter {
   // busy(): true while OBS streams or records
-  constructor(google, config, { busy }) {
+  constructor(google, config, { busy, retryBaseMs = DEFAULT_RETRY_BASE_MS, retryMaxMs = DEFAULT_RETRY_MAX_MS }) {
     super();
     this.g = google;
     this.config = config;
     this.busy = busy;
+    this.retryBaseMs = retryBaseMs;
+    this.retryMaxMs = retryMaxMs;
     const st = loadState('uploads', {});
     this.folderId = st.folderId || null;
     this.items = (st.items || []).map((i) => (i.status === 'uploading' ? { ...i, status: 'waiting' } : i));
     this.running = false;
     this.speed = 0;
     this.error = null;
+    if (typeof google?.on === 'function') {
+      const wake = () => { if (this.enabled()) this.kick(); };
+      google.on('change', wake);
+      google.on('login', wake);
+    }
     this.timer = setInterval(() => this.kick(), 15000);
     this.timer.unref?.();
     setTimeout(() => this.kick(), 5000).unref?.();
@@ -95,7 +119,7 @@ export class DriveUploader extends EventEmitter {
   // Called when a recording has finished (markers.js 'finished').
   // name: a file name typed in 방송 준비 (without extension); otherwise the template with the title
   add({ video, markersFile, startedAt, title, name, durationMs, wasLive }) {
-    if (!this.enabled() || !video) return;
+    if (this.cfg.enabled === false || !video) return;
     let size = 0;
     try { size = fs.statSync(video).size; } catch { console.log(`[drive] video not found: ${video}`); return; }
     if (this.items.some((i) => i.local === video && i.kind === 'video')) {
@@ -126,8 +150,12 @@ export class DriveUploader extends EventEmitter {
       return;
     }
     console.log(`[drive] queued ${base + ext}${markersFile ? ' + markers' : ''}`);
-    this.emit('toast', { text: `☁️ 녹화가 끝나면 드라이브에 올려요: ${base + ext}` });
-    this.kick();
+    if (this.g.has('drive')) {
+      this.emit('toast', { text: `☁️ 녹화가 끝나면 드라이브에 올려요: ${base + ext}` });
+      this.kick();
+    } else {
+      this.emit('toast', { text: `☁️ Google 드라이브에 다시 로그인하면 올려요: ${base + ext}`, bad: true, long: true });
+    }
   }
 
   queueSkipped(id) {
@@ -158,7 +186,7 @@ export class DriveUploader extends EventEmitter {
   }
 
   retry(id) {
-    for (const i of this.items) if ((i.id === id || i.after === id) && i.status === 'error') { i.status = 'waiting'; i.error = null; }
+    for (const i of this.items) if ((i.id === id || i.after === id) && i.status === 'error') { i.status = 'waiting'; i.error = null; i.retryAfter = 0; i.retries = 0; }
     this._changed();
     this.kick();
   }
@@ -170,13 +198,24 @@ export class DriveUploader extends EventEmitter {
 
   kick() {
     if (this.running || !this.enabled() || this.busy()) return;
-    const next = this.items.find((i) => i.status === 'waiting' && (!i.after || this.items.find((v) => v.id === i.after)?.status === 'done' || !this.items.find((v) => v.id === i.after)));
+    const now = Date.now();
+    const next = this.items.find((i) => i.status === 'waiting' && (!i.retryAfter || i.retryAfter <= now) && (!i.after || this.items.find((v) => v.id === i.after)?.status === 'done' || !this.items.find((v) => v.id === i.after)));
     if (!next) return;
     this.running = true;
     this._upload(next)
       .catch((e) => {
         if (e.paused) return;
+        if (isTransientError(e)) {
+          next.status = 'waiting';
+          next.retries = (next.retries || 0) + 1;
+          const delay = Math.min(this.retryMaxMs, this.retryBaseMs * 2 ** (next.retries - 1));
+          next.retryAfter = Date.now() + delay;
+          next.error = `네트워크 오류로 잠시 뒤 다시 올려요: ${e.message}`;
+          console.log(`[drive] ${next.name} transient error (retry #${next.retries} in ${Math.round(delay / 1000)}s): ${e.message}`);
+          return;
+        }
         next.status = 'error';
+        next.retryAfter = 0;
         next.error = e.message;
         console.log(`[drive] ${next.name} failed: ${e.message}`);
         this.emit('toast', { text: `☁️ 드라이브 업로드 실패: ${next.name} — ${e.message}`, bad: true });
@@ -185,7 +224,7 @@ export class DriveUploader extends EventEmitter {
         this.running = false;
         this.speed = 0;
         this._changed();
-        setTimeout(() => this.kick(), 1000);
+        setTimeout(() => this.kick(), Math.min(1000, this.retryBaseMs));
       });
   }
 
@@ -254,7 +293,7 @@ export class DriveUploader extends EventEmitter {
         },
         body: JSON.stringify({ name: i.name, parents: [folder] }),
       });
-      if (!res.ok) throw new Error(`업로드 시작 실패 (${res.status}) ${await res.text().catch(() => '')}`.trim().slice(0, 200));
+      if (!res.ok) throw Object.assign(new Error(`업로드 시작 실패 (${res.status}) ${await res.text().catch(() => '')}`.trim().slice(0, 200)), { status: res.status });
       i.session = res.headers.get('location');
       i.offset = 0;
       this._save();
@@ -297,7 +336,7 @@ export class DriveUploader extends EventEmitter {
           i.offset = 0;
           throw new Error('업로드 세션이 만료돼서 처음부터 다시 올려야 해요 — 다시 시도를 눌러 주세요');
         }
-        throw new Error(`업로드 오류 (${res.status})`);
+        throw Object.assign(new Error(`업로드 오류 (${res.status})`), { status: res.status });
       }
     } finally {
       if (fd !== null) fs.closeSync(fd);
@@ -308,6 +347,9 @@ export class DriveUploader extends EventEmitter {
     i.status = 'done';
     i.offset = i.size;
     i.session = null;
+    i.error = null;
+    i.retryAfter = 0;
+    i.retries = 0;
     console.log(`[drive] uploaded ${i.name}`);
     if (i.kind === 'video') this.emit('toast', { text: `☁️ 드라이브에 올렸어요: ${i.name}` });
   }
@@ -322,18 +364,24 @@ export class DriveUploader extends EventEmitter {
           body: chunk,
           signal: AbortSignal.timeout(10 * 60 * 1000),
         });
-        if (res.status >= 500 || res.status === 429) throw new Error(`HTTP ${res.status}`);
+        if (res.status >= 500 || res.status === 429) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status, transient: true });
         return res;
       } catch (e) {
-        if (attempt === 4) throw new Error(`네트워크 오류: ${e.message}`);
+        if (!isTransientError(e)) throw e;
+        if (attempt === 4) throw Object.assign(new Error(`네트워크 오류: ${e.message}`), { transient: true, cause: e });
         await sleep(2000 * 2 ** attempt);
         // The server may have kept part (or all) of it: ask, and let the caller continue from there.
-        const off = await this._resumeOffset(i);
-        if (off >= i.size) return { status: 200, json: async () => ({}) };
-        return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
+        try {
+          const off = await this._resumeOffset(i);
+          if (off >= i.size) return { status: 200, json: async () => ({}) };
+          return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
+        } catch (re) {
+          if (!isTransientError(re)) throw re;
+          if (attempt === 4) throw Object.assign(new Error(`네트워크 오류: ${re.message}`), { transient: true, cause: re });
+        }
       }
     }
-    throw new Error('업로드 실패');
+    throw Object.assign(new Error('업로드 실패'), { transient: true });
   }
 
   async _resumeOffset(i) {
@@ -348,8 +396,8 @@ export class DriveUploader extends EventEmitter {
       if (j.id) i.driveId = j.id;
       return i.size;
     }
-    if (res.status === 404 || res.status === 410) { i.session = null; throw new Error('업로드 세션이 만료됐어요 — 다시 시도를 누르면 처음부터 올려요'); }
-    throw new Error(`업로드 상태 확인 실패 (${res.status})`);
+    if (res.status === 404 || res.status === 410) { i.session = null; throw Object.assign(new Error('업로드 세션이 만료됐어요 — 다시 시도를 누르면 처음부터 올려요'), { status: res.status }); }
+    throw Object.assign(new Error(`업로드 상태 확인 실패 (${res.status})`), { status: res.status });
   }
 
   async _throttle(bytes, took) {

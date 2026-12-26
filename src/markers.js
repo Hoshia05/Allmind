@@ -90,8 +90,11 @@ export class Markers extends EventEmitter {
       r.stopping = true;
     } else if (s === 'STOPPED' && r) {
       // OBS reports the output's configured path here: after a split that is still the FIRST file,
-      // so a later part keeps the path it has and never takes the reported one.
-      this._finish(r, r.part > 1 ? r.outputPath : outputPath || r.outputPath);
+      // so a later part keeps the path it has when OBS reports that same first file. If OBS reports
+      // a different file than the output's saved first file, this is a newer recording (e.g. a split
+      // part left over from an earlier recording) — trust OBS's reported path instead.
+      const sameOutput = !r.firstOutputPath || !outputPath || path.resolve(outputPath) === path.resolve(r.firstOutputPath);
+      this._finish(r, r.part > 1 && sameOutput ? r.outputPath : outputPath || r.outputPath);
     }
   }
 
@@ -106,6 +109,7 @@ export class Markers extends EventEmitter {
     await this._begin({ outputPath: newOutputPath, durationMs: 0 });
     const next = this.cur;
     next.output = r.output; // same recording output, next part
+    next.firstOutputPath = r.firstOutputPath || r.outputPath || null; // first file of this output, shared by all parts
     next.part = part + 1;
     next.obsOffset = null;
     this.emit('split', { part, next: next.part, file: newOutputPath });
@@ -171,6 +175,7 @@ export class Markers extends EventEmitter {
       paused: !!paused,
       wasLive: this.streaming && !paused,
       outputPath: outputPath || null,
+      firstOutputPath: outputPath || null,
       dir: outputPath ? path.dirname(outputPath) : null,
       tmpFile: null,
       file: null, // final markers file once stopped
@@ -315,6 +320,7 @@ export class Markers extends EventEmitter {
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
     if (typeof a?.video === 'string' && fs.existsSync(a.video)) r.outputPath = a.video;
+    if (typeof a?.first_video === 'string') r.firstOutputPath = a.first_video;
     if (a?.held_title) r.heldTitle = String(a.held_title); // the name this part was given (kept across a restart)
     if (a?.was_live) r.wasLive = true;
     if (r.part > 1) {
@@ -511,7 +517,7 @@ export class Markers extends EventEmitter {
     };
     if (this.saveChat) o.chat = r.chat;
     // only while the recording is in progress (so a restart of Allmind can pick the right clock up again); dropped when it ends
-    if (!r.done) o.allmind = { part: r.part || 1, output: r.output, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true, video: r.outputPath || null };
+    if (!r.done) o.allmind = { part: r.part || 1, output: r.output, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true, video: r.outputPath || null, first_video: r.firstOutputPath || null };
     return o;
   }
 
