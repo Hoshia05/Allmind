@@ -471,6 +471,7 @@ test('Fix Round 2 (C): stale recovery followed by a split keeps the split part p
   say(a.markers, 'stale old two');
   a.markers._save(a.markers.cur);
   a.markers._stopTimer();
+  obs.removeAllListeners(); // the first Allmind is closed
 
   // New recording runs 10 min (> 5 min offset) before Allmind restarts, recovers stale file, then splits
   t.mock.timers.setTime(Date.now() + 10 * min);
@@ -480,6 +481,9 @@ test('Fix Round 2 (C): stale recovery followed by a split keeps the split part p
   const b = boot(obs);
   obs.connected = true;
   await b.markers._sync();
+  b.markers._guessVideo = () => freshFirst; // by creation time, which a test cannot set
+  say(b.markers, 'fresh part one');
+  lastWritten(oldSecond, freshSecond, 10 * min);
   await split(obs, b.markers, freshSecond);
   say(b.markers, 'fresh split part');
   await state(b.markers, 'STOPPING');
@@ -488,4 +492,76 @@ test('Fix Round 2 (C): stale recovery followed by a split keeps the split part p
   const last = b.finished[b.finished.length - 1];
   assert.equal(last.video, freshSecond, 'split part after stale recovery must keep its own path, not freshFirst');
   assert.deepEqual(chatOf(freshSecond), ['fresh split part']);
+  assert.deepEqual(b.finished.map((f) => f.video), [freshFirst, freshSecond], 'part 1 must not be finished against the old video');
+  assert.deepEqual(chatOf(freshFirst), ['fresh part one']);
+  assert.ok(!fs.existsSync(oldSecond.replace(/\.mp4$/, '.markers.json')), 'the old video gets no markers file');
+});
+
+// The video was last written "ago" ms before the other one (file times are real, not the mocked Date).
+function lastWritten(video, other, ago) {
+  const at = new Date(fs.statSync(other).mtimeMs - ago);
+  fs.utimesSync(video, at, at);
+}
+
+// Same, but the stale file is a Part 1: an earlier recording that never split.
+for (const [name, known] of [['first file found', true], ['first file unknown', false]]) {
+  test(`stale Part 1 recovery followed by a split never finishes against the old video: ${name}`, async (t) => {
+    const { obs, video } = rig(t);
+    const min = 60000;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+    const a = boot(obs);
+    const old = video('stale-p1-old');
+    await state(a.markers, 'STARTED', old);
+    say(a.markers, 'old one');
+    a.markers._save(a.markers.cur);
+    const staleTmp = a.markers.cur.savedAt;
+    const snapshot = fs.readFileSync(staleTmp, 'utf8');
+    a.markers._stopTimer();
+    obs.removeAllListeners(); // the first Allmind is closed
+
+    t.mock.timers.setTime(Date.now() + 5 * min);
+    obs.duration = min;
+    const first = video('stale-p1-new-first');
+    const second = video('stale-p1-new-second');
+    const b = boot(obs);
+    obs.connected = true;
+    await b.markers._sync();
+    b.markers._guessVideo = () => (known ? first : null);
+    say(b.markers, 'fresh one');
+    b.markers._save(b.markers.cur); // the 15 s timer wrote into the stale file
+    lastWritten(old, second, 5 * min);
+    await split(obs, b.markers, second);
+    say(b.markers, 'fresh two');
+    await state(b.markers, 'STOPPED', first);
+
+    assert.deepEqual(b.finished.map((f) => f.video), [known ? first : null, second]);
+    const part1 = JSON.parse(fs.readFileSync(b.finished[0].markersFile, 'utf8'));
+    assert.deepEqual(part1.chat.map((c) => c.text), ['fresh one']);
+    assert.deepEqual(chatOf(second), ['fresh two']);
+    assert.ok(!fs.existsSync(old.replace(/\.mp4$/, '.markers.json')), 'the old video gets no markers file');
+    assert.equal(fs.readFileSync(staleTmp, 'utf8'), snapshot, 'stale temp file content must remain intact');
+  });
+}
+
+// The other side: a genuine recovery's video was written right up to the cut.
+test('a genuine recovery followed by a split still finishes part 1 against its own video', async (t) => {
+  const { obs, video } = rig(t);
+  const a = boot(obs);
+  const first = video('genuine-first');
+  await state(a.markers, 'STARTED', first);
+  say(a.markers, 'one');
+  a.markers._save(a.markers.cur);
+  a.markers._stopTimer();
+  obs.removeAllListeners(); // the first Allmind is closed
+
+  const b = boot(obs);
+  obs.connected = true;
+  await b.markers._sync();
+  const second = video('genuine-second');
+  await split(obs, b.markers, second);
+  say(b.markers, 'two');
+  await state(b.markers, 'STOPPED', first);
+
+  assert.deepEqual(b.finished.map((f) => f.video), [first, second]);
+  assert.deepEqual(chatOf(first), ['one']);
 });

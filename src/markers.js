@@ -31,6 +31,7 @@ const DRIFT_EVERY_MS = 60 * 1000;
 const DRIFT_LIMIT_MS = 1000;
 const GAP_MIN_MS = 10 * 1000; // shorter chat drops aren't worth a note
 const CHAT_MAX = 500;
+const STALE_CUT_MS = 60 * 1000;
 const now = () => performance.now(); // monotonic: wall-clock changes don't matter
 
 // Compare file paths consistently: case- and slash-insensitive on Windows, exact on POSIX.
@@ -115,6 +116,8 @@ export class Markers extends EventEmitter {
   async _split({ newOutputPath }) {
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (!r || !newOutputPath) return;
+    // (a stale recovery must be dropped now: finishing the part would write beside the old video, before STOPPED can tell)
+    if (this._staleAtCut(r, newOutputPath)) this._detachRecovered(r, null);
     const part = r.part || 1;
     this._finish(r, r.outputPath); // (the path of the video that just ended: what STARTED / the last split told us)
     await this._begin({ outputPath: newOutputPath, durationMs: 0 });
@@ -368,7 +371,15 @@ export class Markers extends EventEmitter {
     this._log('recovered', `${r.marks.length} marks, ${r.chat.length} chat items from ${best.f}`);
   }
 
-  // Called when STOPPED reports a different outputPath than the recovered file's first_video:
+  // At a cut OBS has just closed the part that was running, so a recovered video last written well before the new
+  // file belongs to an earlier recording.
+  _staleAtCut(r, newOutputPath) {
+    if (!r.recovered || !r.outputPath) return false;
+    try { return fs.statSync(newOutputPath).mtimeMs - fs.statSync(r.outputPath).mtimeMs > STALE_CUT_MS; } catch { return false; }
+  }
+
+  // Called when the recovered file turns out to be an earlier recording's (STOPPED reports another file than its
+  // first_video, or a cut shows its video was closed long ago; outputPath is null when the real one isn't known):
   // drop stale recovered marks/chat/timing and preserve the stale temp file untouched.
   _detachRecovered(r, outputPath) {
     const rec = r.recovered;
@@ -397,7 +408,7 @@ export class Markers extends EventEmitter {
     r.firstOutputPath = outputPath;
     r.savedAt = null;
     r.tmpFile = this._tmpName(r);
-    this._log('detached', `stale recovery from ${path.basename(rec.tmpPath)} did not match ${path.basename(outputPath)}`);
+    this._log('detached', `stale recovery from ${path.basename(rec.tmpPath)}${outputPath ? ` did not match ${path.basename(outputPath)}` : ''}`);
   }
 
   // An in-progress file whose video already has this recording's finished markers file is a leftover.
