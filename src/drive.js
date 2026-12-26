@@ -238,6 +238,7 @@ export class DriveUploader extends EventEmitter {
   }
 
   remove(id) {
+    if (this.items.some((i) => i.id === id && i.status === 'uploading')) return;
     this.items = this.items.filter((i) => !(i.id === id || i.after === id) || i.status === 'uploading');
     this._changed();
   }

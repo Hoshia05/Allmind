@@ -56,10 +56,15 @@ sd.on('message', (raw) => {
       render(context);
       if (gotGlobal) ensure();
       break;
-    case 'willDisappear':
+    case 'willDisappear': {
+      const k = keys.get(context);
+      if (k?.action === ACT_SIG && k.held) {
+        signal(context, 'up', { forceOp: k.heldOp, target: k }).catch((e) => log('release', e.message));
+      }
       keys.delete(context);
       if (!keys.size) disconnect(); // nothing on screen → no connection to Allmind
       break;
+    }
     case 'didReceiveSettings':
       if (keys.has(context)) { keys.get(context).settings = payload.settings || {}; keys.get(context).last = {}; render(context); }
       break;
@@ -215,21 +220,35 @@ async function press(context) {
   if (name === 'todo-next' || name === 'todo-undo') send('showOk', context);
 }
 
-// 신호 key: down on press, up on release; the key lights up while held
-async function signal(context, state) {
-  const k = keys.get(context);
-  if (!k) return;
-  const op = k.settings.op || 'ptt';
-  if (!OPS[ACT_SIG][op]) return send('showAlert', context);
+// 신호 key: down on press, up on release; the key lights up while held.
+// Calls are serialized per key so fast down/up taps never invert over HTTP.
+function signal(context, state, { forceOp, target } = {}) {
+  const k = target || keys.get(context);
+  if (!k) return Promise.resolve();
+  const op = forceOp || k.settings.op || 'ptt';
+  if (!OPS[ACT_SIG][op]) { if (keys.has(context)) send('showAlert', context); return Promise.resolve(); }
   k.held = state === 'down';
-  render(context);
-  const r = await call('signal', { name: op, state });
-  if (!r.ok) { log('signal', op, state, 'failed:', r.error); send('showAlert', context); }
+  k.heldOp = state === 'down' ? op : null;
+  if (keys.has(context)) render(context);
+  const run = async () => {
+    const r = await call('signal', { name: op, state });
+    if (!r.ok) {
+      log('signal', op, state, 'failed:', r.error);
+      if (state === 'down' && k.held) {
+        k.held = false;
+        k.heldOp = null;
+        if (keys.has(context)) render(context);
+      }
+      if (keys.has(context)) send('showAlert', context);
+    }
+  };
+  k.sigQueue = (k.sigQueue || Promise.resolve()).then(run, run);
+  return k.sigQueue;
 }
-async function release(context) {
+function release(context) {
   const k = keys.get(context);
-  if (!k || !k.held) return; // no keyDown seen (e.g. the key appeared mid-press)
-  return signal(context, 'up');
+  if (!k || !k.held) return Promise.resolve(); // no keyDown seen (e.g. the key appeared mid-press)
+  return signal(context, 'up', { forceOp: k.heldOp });
 }
 
 // ---------- drawing ----------
