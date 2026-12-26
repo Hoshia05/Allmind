@@ -89,9 +89,9 @@ export class Markers extends EventEmitter {
       r.paused = true;
       r.stopping = true;
     } else if (s === 'STOPPED' && r) {
-      // OBS reports the output's configured path here: after a split that is still the FIRST file.
-      // So the path this part already has wins, and a later part never takes the reported one.
-      this._finish(r, r.outputPath || (r.part > 1 ? null : outputPath));
+      // OBS reports the output's configured path here: after a split that is still the FIRST file,
+      // so a later part keeps the path it has and never takes the reported one.
+      this._finish(r, r.part > 1 ? r.outputPath : outputPath || r.outputPath);
     }
   }
 
@@ -105,6 +105,7 @@ export class Markers extends EventEmitter {
     this._finish(r, r.outputPath); // (the path of the video that just ended: what STARTED / the last split told us)
     await this._begin({ outputPath: newOutputPath, durationMs: 0 });
     const next = this.cur;
+    next.output = r.output; // same recording output, next part
     next.part = part + 1;
     next.obsOffset = null;
     this.emit('split', { part, next: next.part, file: newOutputPath });
@@ -184,6 +185,7 @@ export class Markers extends EventEmitter {
       done: false,
       lastObsMs: durationMs,
       part: 1,            // 파트 나누기: which part of this recording output (a split starts the next)
+      output: Date.now() - durationMs, // when that output began; all its parts share this
       obsOffset: 0,       // OBS's own clock at the start of this part (null = not read yet)
     };
     this.cur = r;
@@ -194,8 +196,16 @@ export class Markers extends EventEmitter {
       try { r.dir = (await this.obs.call('GetRecordDirectory')).recordDirectory || null; } catch {}
     }
     if (recover) this._recover(r); // Allmind restarted mid-recording: pick up its file
-    if (!r.tmpFile) r.tmpFile = `vodscout-markers-${stamp(r.startedAt)}.json`;
+    if (!r.tmpFile) r.tmpFile = this._tmpName(r);
     this.emit('change');
+  }
+
+  // A name no file has yet: the part before may have started in the same second, and its file is removed asynchronously.
+  _tmpName(r) {
+    for (let s = 0; ; s++) {
+      const f = `vodscout-markers-${stamp(new Date(r.startedAt.getTime() + s * 1000))}.json`;
+      if (!r.dir || !fs.existsSync(path.join(r.dir, f))) return f;
+    }
   }
 
   // ---------- timers: save when dirty (15 s), drift check (60 s) ----------
@@ -264,41 +274,43 @@ export class Markers extends EventEmitter {
     }
   }
 
-  // Find the in-progress markers file of this recording (started within 30 s
-  // of our estimate; the estimate is off by any paused time, hence the slack).
+  // Find the in-progress markers file of this recording (started no later than 30 s
+  // after our estimate; the estimate is off by any paused time, hence the slack).
+  // Of one recording output's files the highest part is the one being recorded (file times can't tell:
+  // the PC clock moves). Between different outputs, the file saved last.
   _recover(r) {
     if (!r.dir) return;
     const estimate = r.startedAt.getTime(); // when the whole recording output began, as far as OBS's clock tells
-    let best = null;
+    const found = new Map(); // recording output → its latest part's file
     try {
       for (const f of fs.readdirSync(r.dir)) {
         if (!TMP_RE.test(f)) continue;
         try {
-          const j = JSON.parse(fs.readFileSync(path.join(r.dir, f), 'utf8'));
+          const file = path.join(r.dir, f);
+          const j = JSON.parse(fs.readFileSync(file, 'utf8'));
           const t = Date.parse(j.recording?.started_at);
-          if (j.format !== 'vodscout-markers') continue;
-          // a part started by a split began obs_offset into the output (unless OBS counts each file from 0)
+          if (j.format !== 'vodscout-markers' || this._wasFinished(j)) continue;
+          const saved = fs.statSync(file).mtimeMs;
+          const output = j.allmind?.output ?? f;
+          const part = Number(j.allmind?.part) || 1;
+          // A part started by a split began obs_offset into the output: OBS's clock keeps counting across splits
+          // (seen on the 2026-12-25 stream). A part that began later than where that clock stands now is an earlier recording's.
           const offset = Number(j.allmind?.obs_offset) || 0;
-          for (const at of offset ? [estimate, estimate + offset] : [estimate]) {
-            const diff = Math.abs(t - at);
-            if (diff < 30 * 60000 && t <= at + 30000 && (!best || diff < best.diff)) best = { f, j, t, diff };
-          }
+          if (offset > r.activeMs + 1000) continue;
+          const at = estimate + offset;
+          if (Math.abs(t - at) < 30 * 60000 && t <= at + 30000 && !(found.get(output)?.part >= part)) found.set(output, { f, j, t, saved, part });
         } catch {}
       }
     } catch { return; }
+    const best = [...found.values()].sort((x, y) => y.saved - x.saved)[0];
     if (!best) return;
     r.tmpFile = best.f;
     r.savedAt = path.join(r.dir, best.f); // keep writing to it, and remove it once renamed at the end
     r.startedAt = new Date(best.t);
+    r.output = best.j.allmind?.output ?? best.t;
     r.marks = Array.isArray(best.j.markers) ? best.j.markers : [];
     r.chapters = best.j.recording?.obs_chapters ?? null;
-    if (this.saveChat && Array.isArray(best.j.chat)) {
-      r.chat = best.j.chat;
-      // chat from the time Allmind was closed is missing: say so
-      const saved = Number(best.j.recording?.duration);
-      const nowT = r.activeMs / 1000;
-      if (saved > 0 && nowT - saved > GAP_MIN_MS / 1000) r.chat.push({ t: saved, type: 'gap', text: 'chat not recorded (Allmind was closed)' });
-    }
+    if (this.saveChat && Array.isArray(best.j.chat)) r.chat = best.j.chat;
     // a part started by a split: our clock is OBS's total minus where OBS's clock stood at the cut (saved with the file)
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
@@ -308,14 +320,29 @@ export class Markers extends EventEmitter {
     if (r.part > 1) {
       const total = r.activeMs; // OBS's clock now (what _begin got)
       if (Number.isFinite(a?.obs_offset)) {
-        r.obsOffset = total + 1000 < a.obs_offset ? 0 : a.obs_offset; // below the offset = OBS started counting from 0 again
+        r.obsOffset = a.obs_offset;
         r.activeMs = Math.max(0, total - r.obsOffset);
       } else { // the cut's offset wasn't saved yet: this part's start is the best we have
         r.activeMs = Math.max(0, Date.now() - best.t);
         r.obsOffset = Math.max(0, total - r.activeMs);
       }
     }
+    // chat from the time Allmind was closed is missing: say so (now that r.activeMs is this part's clock)
+    const savedT = Number(best.j.recording?.duration);
+    if (this.saveChat && Array.isArray(best.j.chat) && savedT > 0 && r.activeMs / 1000 - savedT > GAP_MIN_MS / 1000) {
+      r.chat.push({ t: savedT, type: 'gap', text: 'chat not recorded (Allmind was closed)' });
+    }
     this._log('recovered', `${r.marks.length} marks, ${r.chat.length} chat items from ${best.f}`);
+  }
+
+  // An in-progress file whose video already has this recording's finished markers file is a leftover.
+  _wasFinished(j) {
+    const video = j.allmind?.video;
+    if (typeof video !== 'string') return false;
+    const p = path.parse(video);
+    try {
+      return JSON.parse(fs.readFileSync(path.join(p.dir, `${p.name}.markers.json`), 'utf8')).recording?.started_at === j.recording?.started_at;
+    } catch { return false; }
   }
 
   _finish(r, outputPath) {
@@ -331,7 +358,7 @@ export class Markers extends EventEmitter {
     const tmp = r.dir && path.join(r.dir, r.tmpFile);
     if (r.outputPath) {
       const p = path.parse(r.outputPath);
-      r.file = this._freeName(r, path.join(p.dir, `${p.name}.markers.json`));
+      r.file = this._freeName(path.join(p.dir, `${p.name}.markers.json`));
     } else {
       r.file = r.savedAt || tmp; // video unknown: keep the in-progress name (VOD Scout matches by length)
     }
@@ -346,15 +373,12 @@ export class Markers extends EventEmitter {
     this.emit('change');
   }
 
-  // Never write over another recording's markers file: that chat log can't be made again.
-  _freeName(r, file) {
+  // Never write over an existing markers file: that chat log can't be made again.
+  _freeName(file) {
     for (let n = 1; ; n++) {
       const f = n === 1 ? file : file.replace(/\.markers\.json$/, ` (${n}).markers.json`);
       if (!fs.existsSync(f)) return f;
-      try {
-        if (Date.parse(JSON.parse(fs.readFileSync(f, 'utf8')).recording?.started_at) === r.startedAt.getTime()) return f;
-      } catch {} // unreadable: leave it alone too
-      this._log('write', `${path.basename(f)} belongs to another recording — keeping it`);
+      this._log('write', `${path.basename(f)} already exists — keeping it`);
     }
   }
 
@@ -487,7 +511,7 @@ export class Markers extends EventEmitter {
     };
     if (this.saveChat) o.chat = r.chat;
     // only while the recording is in progress (so a restart of Allmind can pick the right clock up again); dropped when it ends
-    if (!r.done) o.allmind = { part: r.part || 1, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true, video: r.outputPath || null };
+    if (!r.done) o.allmind = { part: r.part || 1, output: r.output, obs_offset: r.obsOffset ?? null, held_title: r.heldTitle || null, was_live: r.wasLive === true, video: r.outputPath || null };
     return o;
   }
 
