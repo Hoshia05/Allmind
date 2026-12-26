@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
+import vm from 'node:vm';
 import { readCookie } from '../../src/access.js';
+import { saveStateNow } from '../../src/config.js';
 import { createPublicPage } from '../../src/public-page.js';
 import { Markers } from '../../src/markers.js';
 import { Jurumarble } from '../../modules/xylem/jurumarble.js';
@@ -130,7 +132,13 @@ test('F1: Drive chunk PUT bounds retries on persistent 429 when _resumeOffset re
     };
     drive.on('change', check);
   });
-  t.after(() => { drive.kick = () => {}; clearInterval(drive.timer); });
+  t.after(async () => {
+    drive.kick = () => {};
+    clearInterval(drive.timer);
+    drive.items = drive.items.filter((i) => i.local !== video);
+    saveStateNow('uploads', { folderId: drive.folderId, items: drive.items });
+    for (let w = 0; w < 50 && drive.running; w++) await new Promise((r) => setTimeout(r, 10));
+  });
 
   drive.add({ video, durationMs: 600000, wasLive: true, title: 'test' });
   const item = await Promise.race([
@@ -210,7 +218,13 @@ test('F1b: Drive chunk PUT resets retry budget when _resumeOffset advances offse
   });
   drive.folderId = 'folder1';
   clearInterval(drive.timer);
-  t.after(() => { drive.kick = () => {}; clearInterval(drive.timer); });
+  t.after(async () => {
+    drive.kick = () => {};
+    clearInterval(drive.timer);
+    drive.items = drive.items.filter((i) => i.local !== video);
+    saveStateNow('uploads', { folderId: drive.folderId, items: drive.items });
+    for (let w = 0; w < 50 && drive.running; w++) await new Promise((r) => setTimeout(r, 10));
+  });
 
   drive.add({ video, durationMs: 600000, wasLive: true, title: 'progress' });
   const item = drive.items.find((i) => i.local === video);
@@ -467,6 +481,117 @@ test('F4: publicPage.stop() delivers final state (with fairness reveal) and end 
   await page.stop();
 });
 
+test('F4b: poker-team.js keeps retrying on repeated 502/504 responses and ends only on 404/410', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'public/xylem/poker-team.js'), 'utf8');
+
+  async function runWithStatuses(statuses) {
+    let connectCount = 0;
+    let fetchCount = 0;
+    let endedText = '';
+    const app = {
+      replaceChildren(...nodes) {
+        endedText = nodes.map((n) => n.textContent || (n.children || []).map((c) => c.textContent || '').join(' ')).join(' ');
+      },
+      append(...nodes) {
+        endedText += nodes.map((n) => n.textContent || (n.children || []).map((c) => c.textContent || '').join(' ')).join(' ');
+      },
+    };
+    const mkEl = (tag) => {
+      const node = {
+        tag,
+        className: '',
+        textContent: '',
+        children: [],
+        dataset: {},
+        style: { setProperty() {} },
+        append(...kids) { this.children.push(...kids); },
+        setAttribute() {},
+        addEventListener() {},
+      };
+      return node;
+    };
+    const timers = [];
+    const pending = [];
+    let currentEs = null;
+    class FakeEventSource {
+      constructor() {
+        connectCount++;
+        currentEs = this;
+        this.listeners = new Map();
+        this.closed = false;
+      }
+      addEventListener(type, fn) { this.listeners.set(type, fn); }
+      close() { this.closed = true; }
+    }
+    const ctx = vm.createContext({
+      TextEncoder,
+      Uint8Array,
+      Uint32Array,
+      Map,
+      Set,
+      Object,
+      Array,
+      Number,
+      String,
+      JSON,
+      Math,
+      Date,
+      RegExp,
+      document: {
+        body: { dataset: { base: '/p/' } },
+        documentElement: { style: { setProperty() {} } },
+        getElementById: (id) => (id === 'app' ? app : null),
+        createElement: mkEl,
+      },
+      window: { __retryUnitMs: 1, __retryCapMs: 2 },
+      EventSource: FakeEventSource,
+      fetch: async () => {
+        const status = statuses[Math.min(fetchCount, statuses.length - 1)];
+        fetchCount++;
+        return { status };
+      },
+      setTimeout: (fn) => {
+        const id = timers.length;
+        timers.push(fn);
+        return id;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+    });
+    vm.runInContext(src, ctx, { filename: 'poker-team.js' });
+
+    for (let i = 0; i < statuses.length; i++) {
+      if (!currentEs || currentEs.closed) break;
+      currentEs.onerror?.();
+      const cb = timers.pop();
+      if (!cb) break;
+      const p = cb();
+      pending.push(p);
+      await p;
+    }
+    return { connectCount, fetchCount, endedText, closed: !!currentEs?.closed };
+  }
+
+  // Repeated 502/504 must NOT permanently terminate a live session
+  const gw = await runWithStatuses([502, 504, 502, 504, 502]);
+  assert.equal(gw.fetchCount, 5, 'should probe all 5 times on 502/504');
+  assert.equal(gw.connectCount, 6, 'should reconnect after every 502/504 probe (1 initial + 5 retries)');
+  assert.equal(gw.endedText, '', '502/504 must not draw ended placard');
+
+  // Explicit 404 still terminates with lost
+  const gone404 = await runWithStatuses([404]);
+  assert.equal(gone404.fetchCount, 1);
+  assert.equal(gone404.connectCount, 1, '404 must not reconnect');
+  assert.notEqual(gone404.endedText, '', '404 must draw ended placard');
+
+  // Explicit 410 still terminates with lost
+  const gone410 = await runWithStatuses([410]);
+  assert.equal(gone410.fetchCount, 1);
+  assert.equal(gone410.connectCount, 1, '410 must not reconnect');
+  assert.notEqual(gone410.endedText, '', '410 must draw ended placard');
+});
+
 // ---------------------------------------------------------------------------
 // F5: Restarting Allmind during Part 2+ before any mark/chat (or saveChat: false) drops Part 2
 // ---------------------------------------------------------------------------
@@ -529,3 +654,33 @@ for (const saveChat of [false, true]) {
     assert.ok(!fs.existsSync(first.replace(/\.mp4$/, ' (2).markers.json')), 'must not create mis-paired Part 1 (2).markers.json');
   });
 }
+
+test('F5b: restart with saveChat flipped true -> false preserves existing temp file with saved chat', async (t) => {
+  const { obs, video } = makeMarkersRig(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T10:00:00Z') });
+
+  const a = new Markers(obs, { saveChat: true });
+  a.setStreaming(true);
+  const first = video('chatkeep');
+  await a._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: first });
+  a.addChat({ kind: 'chat', nick: 'viewer', text: 'important chat line' });
+  a._save(a.cur);
+  const tmpFile = a.cur.savedAt;
+  assert.ok(tmpFile && fs.existsSync(tmpFile), 'temp markers file with chat must exist before restart');
+  a._stopTimer();
+
+  // Restart with saveChat flipped false, add no new marks/chat, and stop recording.
+  t.mock.timers.setTime(Date.now() + 60000);
+  obs.duration = 60000;
+  const b = new Markers(obs, { saveChat: false });
+  obs.connected = true;
+  await b._sync();
+  await b._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: first });
+  // Allow any asynchronous fs.rm to settle before checking
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.ok(fs.existsSync(tmpFile), 'pre-existing temp file containing saved chat must not be deleted');
+  const saved = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  assert.equal(saved.chat?.length, 1, 'saved chat entry must remain intact');
+  assert.equal(saved.chat[0].text, 'important chat line');
+});

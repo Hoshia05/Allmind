@@ -174,6 +174,7 @@ export class Markers extends EventEmitter {
       outputPath: outputPath || null,
       dir: outputPath ? path.dirname(outputPath) : null,
       tmpFile: null,
+      savedHasContent: false,
       file: null, // final markers file once stopped
       chapters: null,
       marks: [],
@@ -312,6 +313,7 @@ export class Markers extends EventEmitter {
     r.marks = Array.isArray(best.j.markers) ? best.j.markers : [];
     r.chapters = best.j.recording?.obs_chapters ?? null;
     if (this.saveChat && Array.isArray(best.j.chat)) r.chat = best.j.chat;
+    r.savedHasContent = r.marks.length > 0 || (Array.isArray(best.j.chat) && best.j.chat.some((c) => c.type !== 'gap'));
     // a part started by a split: our clock is OBS's total minus where OBS's clock stood at the cut (saved with the file)
     const a = best.j.allmind;
     if (a && Number.isFinite(a.part)) r.part = a.part;
@@ -356,7 +358,7 @@ export class Markers extends EventEmitter {
     r.outputPath = outputPath || r.outputPath || this._guessVideo(r);
     const chatCount = r.chat.filter((c) => c.type !== 'gap').length;
     if (!r.marks.length && !chatCount) {
-      if (r.savedAt) { fs.rm(r.savedAt, { force: true }, () => {}); r.savedAt = null; }
+      if (r.savedAt && !r.savedHasContent) { fs.rm(r.savedAt, { force: true }, () => {}); r.savedAt = null; }
       this._finished(r);
       this.emit('change');
       return;
@@ -522,13 +524,14 @@ export class Markers extends EventEmitter {
   }
 
   _save(r) {
-    if (!r.marks.length && !r.chat.some((c) => c.type !== 'gap') && !(!r.done && r.part > 1)) return; // nothing worth a file yet
+    const hasContent = r.marks.length > 0 || r.chat.some((c) => c.type !== 'gap');
+    if (!hasContent && !(!r.done && r.part > 1)) return; // nothing worth a file yet
     const target = r.done ? r.file : r.savedAt || (r.dir ? path.join(r.dir, r.tmpFile) : null);
-    if (target && this._write(r, target)) { r.savedAt = target; return; }
+    if (target && this._write(r, target)) { r.savedAt = target; if (hasContent) r.savedHasContent = true; return; }
     // recording folder unknown or not writable: keep a copy in Allmind's data folder
     if (this.fallbackDir) {
       const fb = path.join(this.fallbackDir, r.tmpFile || `vodscout-markers-${stamp(r.startedAt)}.json`);
-      if (this._write(r, fb)) { r.savedAt = fb; if (r.done) r.file = fb; }
+      if (this._write(r, fb)) { r.savedAt = fb; if (hasContent) r.savedHasContent = true; if (r.done) r.file = fb; }
     }
   }
 
