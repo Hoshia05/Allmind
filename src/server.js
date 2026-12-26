@@ -2,6 +2,8 @@
 // Serves the dashboard (open it from the main PC) and a small launcher /
 // settings window that only works on the stream PC itself.
 import { onObsReconnect } from './obsreconnect.js';
+import { createReqIdDeduper } from './reqid.js';
+import { createSseHub } from './sse.js';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -48,7 +50,7 @@ import { createPublicPage } from './public-page.js';
 import { ApiV1, normalizeAllowedScenes, publicChat } from './api.js';
 import MODULE_LIST from './modules-list.js'; // null from source (discover modules/*/ at start); a static list in the exe
 
-const VERSION = '0.61.2';
+const VERSION = '0.61.4';
 // Flags only (in the exe, argv[1] can be the exe path itself).
 const args = new Set(process.argv.slice(1).filter((a) => a.startsWith('--')));
 const config = loadConfig();
@@ -110,6 +112,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 
 function readBody(req) {
   return new Promise((resolve) => {
+    req.setEncoding('utf8');
     let raw = '';
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
@@ -215,7 +218,18 @@ async function main() {
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
   // Bind first, so a second double-click just brings up the window.
-  setTimeout(() => refreshTailscale(0), 1500); // MagicDNS name for the Host allow-list; never blocks start-up
+  // MagicDNS name for the Host allow-list; retry with growing delay if Tailscale starts late after reboot.
+  let tsRetryDelay = 1500;
+  const scheduleTailscale = () => {
+    setTimeout(async () => {
+      await refreshTailscale(0);
+      if (!TS.name) {
+        tsRetryDelay = Math.min(120000, tsRetryDelay === 1500 ? 5000 : tsRetryDelay * 2);
+        scheduleTailscale();
+      }
+    }, tsRetryDelay).unref?.();
+  };
+  scheduleTailscale();
   for (let attempt = 0; ; attempt++) {
     try {
       await listen(server);
@@ -373,7 +387,7 @@ async function main() {
     const j = JSON.stringify(tracks);
     if (j !== tracksJson) {
       tracksJson = j;
-      for (const res of clients) res.write(`event: tracks\ndata: ${j}\n\n`);
+      sendAll('tracks', j, { raw: true });
     }
     return rest;
   };
@@ -421,10 +435,7 @@ async function main() {
     ] : [];
     return [...own, ...(config.links || []).filter((l) => !PLACEHOLDER.has(l.url))];
   }
-  const sendAll = (event, data) => {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of clients) res.write(payload);
-  };
+  const { sendAll, sendTo } = createSseHub({ clients });
   let stateTimer = null;
   const stateChanged = () => {
     if (stateTimer) return;
@@ -523,11 +534,14 @@ async function main() {
   for (const x of [google, youtube, drive, chzzkOpen, ytChat]) x.on('change', stateChanged);
   for (const x of [youtube, drive]) x.on('toast', (t) => sendAll('toast', { long: true, ...t }));
   // OBS's own stream output (the Multi-RTMP plugin's outputs aren't visible over obs-websocket)
-  const setStreaming = (active) => {
+  const setStreaming = (active, startedAt = 0) => {
     markers.setStreaming(active);
-    if (active === obsStreaming) return;
+    if (active === obsStreaming) {
+      if (active && startedAt > 0) obsStreamStartedAt = startedAt;
+      return;
+    }
     obsStreaming = active;
-    obsStreamStartedAt = active ? Date.now() : 0;
+    obsStreamStartedAt = active ? (startedAt > 0 ? startedAt : Date.now()) : 0;
     chzzk._poll().catch?.(() => {}); // on-air / uptime follow OBS right away in official mode
     api.emit('stream', { what: 'live', on: active });
     platformBus.emit('stream', active);
@@ -573,8 +587,7 @@ async function main() {
     obsSeenOnce = true;
     // outage vs websocket-only blip; a stream that began while the socket was down also releases the held BGM
     await onObsReconnect({ st, reports, bgm, wasStreaming: obsStreaming, firstConnect }).catch((e) => console.warn('[report]', e.message));
-    setStreaming(!!st.outputActive);
-    if (st.outputActive && Number(st.outputDuration) > 0) obsStreamStartedAt = Date.now() - Number(st.outputDuration); // a restart mid-stream keeps the real start
+    setStreaming(!!st.outputActive, st.outputActive && Number(st.outputDuration) > 0 ? Date.now() - Number(st.outputDuration) : 0);
   }, () => {}));
   setTimeout(() => youtube.ensureReady('start').catch(() => {}), 20000);
   soundboard.on('change', stateChanged);
@@ -629,6 +642,7 @@ async function main() {
   interact.on('skipped', (sel) => sendAll('toast', { text: '광고 스킵 완료', detail: sel }));
   setInterval(() => clients.size && sendAll('level', { db: bgm.levelDb(), active: bgm.autoActive, mic: studio.micDb(), obs: obsPanel.levels() }), 100);
   obsPanel.on('change', () => stateChanged());
+  obsPanel.on('stream-failed', () => sendAll('toast', { text: '방송을 시작하지 못했어요 — OBS에서 오류를 확인해 주세요', bad: true, long: true }));
   setInterval(() => clients.size && sendAll('ping', Date.now()), 15000);
   // Safety net: anything still "not found" is looked up again every 10 s while a dashboard is open —
   // OBS can finish loading after it said it was ready, or the owner adds/renames a source in OBS.
@@ -742,21 +756,41 @@ async function main() {
   obs.on('connected', () => setTimeout(checkObsDebug, 4000));
   obs.on('disconnected', () => { obsDebug = null; });
 
-  // "OBS 다시 켜기": close OBS the normal way and start it again with the options — never while live
-  async function relaunchObs() {
-    if (obsStreaming || markers.status().recording) throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요');
-    await updater.assertIdle().catch(() => { throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요'); });
-    const info = await obsInfo();
-    if (info.debugOn) { await checkObsDebug(); return { already: true }; }
-    if (!info.exe) throw new Error('OBS가 어디 설치돼 있는지 몰라서 다시 켤 수 없어요 — 설정 창 → OBS에서 위치를 지정해 주세요');
-    console.log("[obs] closing OBS to start it again with Allmind's options");
-    if (!(await win.closeObs())) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
-    runningCache = { at: Date.now(), value: false };
-    await new Promise((r) => setTimeout(r, 1500));
-    return startObs();
+  // "OBS 다시 켜기": close OBS the normal way and start it again with the options — never while live.
+  // If OBS crashed mid-stream (disconnected and freshly confirmed obs64.exe is gone), allow starting it remotely.
+  // Single-flight guard shared by relaunchObs() and startObs() so concurrent clicks never close a freshly started OBS.
+  let obsLaunchPromise = null;
+  function singleObsLaunch(fn) {
+    if (obsLaunchPromise) return obsLaunchPromise;
+    obsLaunchPromise = Promise.resolve().then(fn).finally(() => { obsLaunchPromise = null; });
+    return obsLaunchPromise;
   }
 
-  async function startObs() {
+  function relaunchObs() {
+    return singleObsLaunch(async () => {
+      if (!obs.connected) {
+        const freshlyRunning = await win.isObsRunning();
+        runningCache = { at: Date.now(), value: freshlyRunning };
+        if (!freshlyRunning) return _startObs();
+      }
+      if (obsStreaming || markers.status().recording) throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요');
+      await updater.assertIdle().catch(() => { throw new Error('방송·녹화 중에는 OBS를 다시 켤 수 없어요 — 끝난 뒤에 눌러 주세요'); });
+      const info = await obsInfo();
+      if (info.debugOn) { await checkObsDebug(); return { already: true }; }
+      if (!info.exe) throw new Error('OBS가 어디 설치돼 있는지 몰라서 다시 켤 수 없어요 — 설정 창 → OBS에서 위치를 지정해 주세요');
+      console.log("[obs] closing OBS to start it again with Allmind's options");
+      if (!(await win.closeObs())) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
+      runningCache = { at: Date.now(), value: false };
+      await new Promise((r) => setTimeout(r, 1500));
+      return _startObs();
+    });
+  }
+
+  function startObs() {
+    return singleObsLaunch(_startObs);
+  }
+
+  async function _startObs() {
     const info = await obsInfo();
     if (info.running) throw new Error('OBS가 이미 실행 중이에요');
     if (!info.exe) throw new Error('OBS를 찾을 수 없어요 — 설정에서 OBS 위치를 지정해 주세요');
@@ -846,6 +880,8 @@ async function main() {
   }
 
   // ---------- API ----------
+  // Dedupe retried mark/split requests from slow lines using a bounded request-id cache.
+  const dedupeReqId = createReqIdDeduper();
   const routes = {
     // 🔁 무한 루프 (bgmloop.js) — a track id is a path inside the music folder, so only setlist ids are accepted
     'POST /api/bgm/loop/detect': (b) => bgm.loops.detect(loopId(b.id)),
@@ -853,7 +889,7 @@ async function main() {
     'POST /api/bgm/loop/enable': (b) => { const id = loopId(b.id); const v = bgm.loops.setEnabled(id, !!b.on); bgm.loopChanged(id); return { loop: v }; },
     'POST /api/bgm/loop/remove': (b) => { const id = loopId(b.id); const r = bgm.loops.remove(id); bgm.loopChanged(id); return r; },
     'POST /api/bgm/loop/ffmpeg': () => bgm.loops.downloadFfmpeg(),
-    'POST /api/bgm/toggle': () => bgm.toggle(),
+    'POST /api/bgm/toggle': (b) => (typeof b?.playing === 'boolean' ? (b.playing ? bgm.play() : bgm.pause()) : bgm.toggle()),
     'POST /api/bgm/next': () => bgm.next(),
     'POST /api/bgm/prev': () => bgm.prev(),
     'POST /api/bgm/select': (b) => bgm.select(b.id),
@@ -875,7 +911,7 @@ async function main() {
     'POST /api/program/quality': (b) => program.setQuality(b.quality),
     'POST /api/chzzk/channel': (b) => chzzk.setChannel(b.channel),
     'POST /api/remote/skip': () => remote.skip(),
-    'POST /api/remote/pause': () => remote.togglePause(),
+    'POST /api/remote/pause': (b) => (typeof b?.paused === 'boolean' ? remote.setPaused(b.paused) : remote.togglePause()),
     'POST /api/remote/stop': () => remote.stopVideo(),
     'POST /api/remote/donation-active': (b) => remote.setDonationActive(b.type, b.active),
     'POST /api/remote/donations': async () => ({ donations: await remote.refreshDonations() }),
@@ -885,7 +921,7 @@ async function main() {
     'POST /api/sb/stop': () => soundboard.stop(),
     'POST /api/sb/volume': (b) => soundboard.setVolume(b.db),
     'POST /api/sb/create-source': async () => ({ scenes: await soundboard.createSource() }),
-    'POST /api/mic/toggle': async () => ({ muted: await studio.toggleMic() }),
+    'POST /api/mic/toggle': async (b) => ({ muted: typeof b?.muted === 'boolean' ? await studio.setMicMuted(b.muted) : await studio.toggleMic() }),
     // OBS controls (docs/plans/archive/obs-controls.md)
     'POST /api/obs/output': (b) => obsPanel.output(String(b.what || ''), String(b.action || '')),
     'POST /api/obs/item': (b) => obsPanel.toggleItem(String(b.scene || ''), String(b.source || ''), b.on),
@@ -893,7 +929,7 @@ async function main() {
     'POST /api/obs/volume': (b) => obsPanel.setVolume(String(b.name || ''), b.db),
     'POST /api/obs/pins': (b) => obsPanel.setPins(b || {}),
     'GET /api/obs/catalog': () => obsPanel.catalog(),
-    'POST /api/record/split': async (b) => ({ split: await splitRecording({ title: b.title, ytTitle: b.ytTitle, fileName: b.fileName, mode: b.mode === 'restart' ? 'restart' : 'split' }) }),
+    'POST /api/record/split': async (b) => ({ split: await dedupeReqId(b.reqId, () => splitRecording({ title: b.title, ytTitle: b.ytTitle, fileName: b.fileName, mode: b.mode === 'restart' ? 'restart' : 'split' })) }),
     'POST /api/chzzk/donation-read': (b) => chzzk.markRead(b.key, b.read !== false),
     'POST /api/chzzk/donations-read-all': () => chzzk.markAllRead(),
     'GET /api/update': () => updater.state(),
@@ -909,7 +945,7 @@ async function main() {
       if (!chzzkOpen.configured()) throw new Error('치지직 연동을 설정하면 카테고리를 검색할 수 있어요');
       return { items: await chzzkOpen.searchCategory(String(b.q || '').trim()) };
     },
-    'POST /api/prep/apply': async (b) => {
+    'POST /api/prep/apply': (b) => dedupeReqId(b.reqId, async () => {
       const title = String(b.title || '').trim().slice(0, 100);
       if (!title) throw new Error('제목을 적어 주세요');
       const category = b.category && b.category.categoryId ? { categoryType: b.category.categoryType, categoryId: b.category.categoryId, categoryValue: b.category.categoryValue } : null;
@@ -944,7 +980,7 @@ async function main() {
       saveState('prep', prep);
       setTimeout(() => chzzk._poll().catch?.(() => {}), 1500); // show the new title soon
       return { results };
-    },
+    }),
 
     'POST /api/drive/rename': (b) => drive.rename(b.id, b.name),
     'POST /api/drive/retry': (b) => drive.retry(b.id),
@@ -1561,7 +1597,7 @@ async function main() {
     // Deck key, the /mark page). 200 {ok,t,count} or 409 {ok:false,reason}.
     if (key === 'POST /api/mark') {
       const b = await readBody(req);
-      const r = await markers.mark(b.label ?? url.searchParams.get('label'));
+      const r = await dedupeReqId(b.reqId, () => markers.mark(b.label ?? url.searchParams.get('label')));
       return json(res, r.ok ? 200 : 409, r);
     }
     if (key === 'GET /api/marks') return json(res, 200, markers.status());
@@ -1612,14 +1648,21 @@ async function main() {
 
     if (key === 'GET /api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-      res.write(`event: state\ndata: ${JSON.stringify(snapshot())}\n\n`);
-      res.write(`event: tracks\ndata: ${tracksJson}\n\n`); // (snapshot() just brought it up to date)
-      if (studio.health) res.write(`event: health\ndata: ${JSON.stringify(studio.health)}\n\n`);
-      res.write(`event: chat-history\ndata: ${JSON.stringify(chzzk.chat)}\n\n`);
-      res.write(`event: donations-history\ndata: ${JSON.stringify(chzzk.donationList())}\n\n`);
-      if (todo) res.write(`event: todo\ndata: ${JSON.stringify(todo.view())}\n\n`);
+      const initial = [
+        ['state', snapshot()],
+        ['tracks', tracksJson, true], // (snapshot() just brought it up to date)
+        ['health', studio.health],
+        ['chat-history', chzzk.chat],
+        ['donations-history', chzzk.donationList()],
+        ...(todo ? [['todo', todo.view()]] : []),
+      ];
       clients.add(res);
       req.on('close', () => clients.delete(res));
+      res.on('error', () => clients.delete(res));
+      for (const [ev, data, raw] of initial) {
+        if (!clients.has(res)) break;
+        if (!sendTo(res, ev, data, { raw })) break;
+      }
       return;
     }
 

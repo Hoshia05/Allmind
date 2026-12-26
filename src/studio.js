@@ -30,6 +30,7 @@ export class Studio extends EventEmitter {
       this.health = null;
       this.prev = null;
       this.emit('change');
+      this.emit('health', null);
     });
     obs.on('SceneListChanged', () => this._loadScenes());
     obs.on('SceneNameChanged', () => this._loadScenes());
@@ -99,6 +100,16 @@ export class Studio extends EventEmitter {
     if (!this.mic.ok) throw new Error(this.mic.error || '마이크 소스를 찾을 수 없어요');
     const r = await this.obs.call('ToggleInputMute', { inputName: this.mic.name });
     this.mic.muted = !!r.inputMuted;
+    this.emit('change');
+    return this.mic.muted;
+  }
+
+  async setMicMuted(muted) {
+    if (!this.mic.ok) throw new Error(this.mic.error || '마이크 소스를 찾을 수 없어요');
+    const want = !!muted;
+    if (this.mic.muted === want) return this.mic.muted;
+    await this.obs.call('SetInputMute', { inputName: this.mic.name, inputMuted: want });
+    this.mic.muted = want;
     this.emit('change');
     return this.mic.muted;
   }
