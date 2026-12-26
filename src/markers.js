@@ -306,12 +306,15 @@ export class Markers extends EventEmitter {
   }
 
   // Find the in-progress markers file of this recording: the one that names the same first file as OBS does now.
-  // Times can't tell (pauses don't count in OBS's clock, a new recording can start seconds after the last one). A file
-  // that names none, or any file when OBS can't tell, is left as it is: nothing lost, nothing put on a wrong video.
+  // Times can't tell (pauses don't count in OBS's clock, a new recording can start seconds after the last one). 0.61.4
+  // and older saved no first_video: their file must name that file as its own video, and have started about when the
+  // recording did. Anything else, or any file when OBS can't tell, is left as it is: nothing lost, nothing put on a
+  // wrong video.
   // Of one recording output's files the highest part is the one being recorded (file times can't tell:
   // the PC clock moves). Between different outputs, the file saved last.
   _recover(r) {
     if (!r.dir || !r.firstOutputPath) return;
+    const estimate = r.startedAt.getTime(); // when the whole recording output began, as far as OBS's clock tells
     const found = new Map(); // recording output → its latest part's file
     try {
       for (const f of fs.readdirSync(r.dir)) {
@@ -322,17 +325,22 @@ export class Markers extends EventEmitter {
           const j = JSON.parse(raw);
           const t = Date.parse(j.recording?.started_at);
           if (j.format !== 'vodscout-markers' || this._wasFinished(j)) continue;
-          if (!samePath(j.allmind?.first_video, r.firstOutputPath)) continue;
           const saved = fs.statSync(file).mtimeMs;
           const output = j.allmind?.output ?? f;
           const part = Number(j.allmind?.part) || 1;
           // (a file name used again: OBS's clock, which counts across splits, can't stand before the saved cut)
-          if ((Number(j.allmind?.obs_offset) || 0) > r.activeMs + 1000) continue;
+          const offset = Number(j.allmind?.obs_offset) || 0;
+          if (offset > r.activeMs + 1000) continue;
+          const at = estimate + offset;
+          if (!j.allmind?.first_video && !(Math.abs(t - at) < 30 * 60000 && t <= at + 30000)) continue;
           if (!(found.get(output)?.part >= part)) found.set(output, { f, j, t, saved, part });
         } catch {}
       }
     } catch { return; }
-    const best = [...found.values()].sort((x, y) => y.saved - x.saved)[0];
+    // (told apart only after picking the highest part: an older part's leftover must not stand in for it)
+    const best = [...found.values()]
+      .filter(({ j }) => samePath(j.allmind?.first_video || j.allmind?.video, r.firstOutputPath))
+      .sort((x, y) => y.saved - x.saved)[0];
     if (!best) return;
     r.tmpFile = best.f;
     r.savedAt = path.join(r.dir, best.f); // keep writing to it, and remove it once renamed at the end

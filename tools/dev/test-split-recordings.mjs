@@ -650,9 +650,10 @@ for (const [name, statFails] of [['within a minute', false], ['with the old vide
 // OBS does not tell the current file, or the saved file does not name its own: leave the saved file alone.
 for (const [name, forget] of [
   ['OBS cannot tell the current file', (obs) => { obs.path = null; }],
-  ['the saved file names no first video', (obs, tmp) => {
+  ['the saved file names no video at all', (obs, tmp) => {
     const j = JSON.parse(fs.readFileSync(tmp, 'utf8'));
     delete j.allmind.first_video;
+    j.allmind.video = null;
     fs.writeFileSync(tmp, JSON.stringify(j));
   }],
 ]) {
@@ -679,3 +680,80 @@ for (const [name, forget] of [
     assert.deepEqual(chatOf(first), ['after restart']);
   });
 }
+
+// What main (0.61.4) writes while recording: no first_video, only the video of the part being recorded.
+function mainFile(dir, name, { video, startedAt, part = 1, output = Date.parse(startedAt), offset = 0, text = 'from main' }) {
+  const file = path.join(dir, `vodscout-markers-${name}.json`);
+  fs.writeFileSync(file, JSON.stringify({
+    format: 'vodscout-markers',
+    version: 2,
+    recording: { file: path.basename(video), started_at: startedAt, duration: 60, obs_chapters: false },
+    markers: [{ t: 30, label: 'main mark', created_at: startedAt }],
+    chat: [{ t: 40, type: 'chat', nick: '시청자', role: 'viewer', text }],
+    allmind: { part, output, obs_offset: offset, held_title: null, was_live: true, video },
+  }));
+  return file;
+}
+// Allmind starts while OBS has been recording `first` for a minute.
+async function upgrade(t, obs, first) {
+  obs.duration = 60000;
+  obs.path = first;
+  const b = boot(obs);
+  obs.connected = true;
+  await b.markers._sync();
+  say(b.markers, 'after upgrade');
+  await state(b.markers, 'STOPPED', first);
+  return b;
+}
+const startedAgo = (ms) => new Date(Date.now() - ms).toISOString();
+
+test('upgrading mid-recording resumes main\'s file when its video is the one being recorded', async (t) => {
+  const { dir, obs, video } = rig(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const first = video('main-first');
+  const tmp = mainFile(dir, '20261225-115900', { video: first, startedAt: startedAgo(60000) });
+  const b = await upgrade(t, obs, first);
+
+  assert.deepEqual(b.finished.map((f) => f.video), [first]);
+  assert.equal(b.finished[0].wasLive, true);
+  assert.deepEqual(chatOf(first), ['from main', 'after upgrade']);
+  const saved = JSON.parse(fs.readFileSync(first.replace(/\.mp4$/, '.markers.json'), 'utf8'));
+  assert.deepEqual(saved.markers.map((m) => m.label), ['main mark']);
+  for (let i = 0; i < 100 && fs.existsSync(tmp); i++) await new Promise((r) => setTimeout(r, 10)); // removed asynchronously
+  assert.ok(!fs.existsSync(tmp));
+});
+
+for (const [name, sameVideo, age] of [
+  ['its video is another recording\'s', false, 60000],
+  ['the file name was used again long after', true, 3 * 3600000],
+]) {
+  test(`main's file stays untouched when ${name}`, async (t) => {
+    const { dir, obs, video } = rig(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+    const first = video('now-first');
+    const tmp = mainFile(dir, '20261225-090000', { video: sameVideo ? first : video('other'), startedAt: startedAgo(age) });
+    const snapshot = fs.readFileSync(tmp, 'utf8');
+    const b = await upgrade(t, obs, first);
+
+    assert.deepEqual(b.finished.map((f) => f.video), [first]);
+    assert.deepEqual(chatOf(first), ['after upgrade']);
+    assert.equal(fs.readFileSync(tmp, 'utf8'), snapshot);
+  });
+}
+
+test('main\'s leftover of part 1 is not resumed in place of part 2', async (t) => {
+  const { dir, obs, video } = rig(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const first = video('split-first');
+  const startedAt = startedAgo(60000);
+  const output = Date.parse(startedAt);
+  const files = [
+    mainFile(dir, '20261225-115900', { video: first, startedAt, output, text: 'part one' }),
+    mainFile(dir, '20261225-115930', { video: video('split-second'), startedAt: startedAgo(30000), output, part: 2, offset: 30000, text: 'part two' }),
+  ];
+  const snapshots = files.map((f) => fs.readFileSync(f, 'utf8'));
+  await upgrade(t, obs, first);
+
+  assert.deepEqual(chatOf(first), ['after upgrade']);
+  assert.deepEqual(files.map((f) => fs.readFileSync(f, 'utf8')), snapshots);
+});
