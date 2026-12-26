@@ -416,11 +416,21 @@ function renderBoardTiles() {
       if (!node) {
         node = document.createElement('div');
         node.className = 'jm-token';
-        node.innerHTML = `<div class="jm-token-dot" style="background:${esc(p.color)}">${i + 1}</div><div class="jm-token-name">${esc(p.name)}</div>`;
+        const dot = document.createElement('div');
+        dot.className = 'jm-token-dot';
+        const name = document.createElement('div');
+        name.className = 'jm-token-name';
+        node.append(dot, name);
+        node._dot = dot;
+        node._name = name;
         tokensLayer.append(node);
         tokenNodes[p.id] = node;
         shownPos[p.id] = p.pos;
       }
+      const labelNum = String(i + 1);
+      if (node._color !== p.color) { node._color = p.color; node._dot.style.background = p.color; }
+      if (node._num !== labelNum) { node._num = labelNum; node._dot.textContent = labelNum; }
+      if (node._label !== p.name) { node._label = p.name; node._name.textContent = p.name; }
       if (fxLevel() === 'off') shownPos[p.id] = p.pos;
       const cur = shownPos[p.id] ?? p.pos;
       const c = tileCenter(((Math.round(cur) % 28) + 28) % 28);

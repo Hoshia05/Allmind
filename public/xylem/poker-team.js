@@ -319,9 +319,10 @@
   // The vote card is built once per vote and then only updated in place (timer ring, counts, bars, the chosen button, the notice), so a button that
   // is being pressed is never replaced while the finger is down. A full redraw happens only when something else on the table changes.
   let voteCard = null;
+  const fairnessSig = () => JSON.stringify([fairnessOpen, [...verified.entries()], [...copyMsg.entries()]]);
   const tableSig = (v) => {
     const { now, vote, ...rest } = v;
-    return JSON.stringify([rest, vote && [vote.endsAt, vote.options]]);
+    return JSON.stringify([rest, vote && [vote.endsAt, vote.options], fairnessSig()]);
   };
   const ringOf = (v) => {
     const leftMs = Math.max(0, (v.vote.endsAt || 0) - (Date.now() + skew));

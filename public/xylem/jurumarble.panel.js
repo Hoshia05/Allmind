@@ -61,24 +61,144 @@ export function mount(el) {
   let view = null;
   let es = null;
   let pendingRender = false;
+  let pendingForce = false;
+  let pointerDown = false;
+  let spaceHeld = false;
+  let rendering = false;
+  let flushTimer = null;
+  // Unsaved edits by control key. They survive every re-render and are dropped
+  // only once the request that saves them succeeds.
+  const drafts = new Map();
 
+  const BASIC_KEYS = new Set(['jmMode', 'jmFx', 'jmVoteSec', 'jmEndCond', 'jmEndVal']);
+  const DON_KEYS = new Set(['jmDonEn', 'jmGuestOk', 'jmDonCap']);
+  const isPlayerKey = (k) => k.startsWith('pname:') || k.startsWith('pcolor:');
+  const isDonKey = (k) => DON_KEYS.has(k) || k.startsWith('eff');
+
+  function draftKey(node) {
+    if (node.id) return node.id;
+    const d = node.dataset || {};
+    if (d.pname !== undefined) return `pname:${d.pid}`;
+    if (d.pcolor !== undefined) return `pcolor:${d.pid}`;
+    if (d.effEn !== undefined) return `effEn:${d.effEn}`;
+    if (d.effMin !== undefined) return `effMin:${d.effMin}`;
+    if (d.effCd !== undefined) return `effCd:${d.effCd}`;
+    return null;
+  }
+
+  function focusKey(node) {
+    const d = node.dataset || {};
+    if (node.tagName !== 'BUTTON') return draftKey(node);
+    if (node.id) return node.id;
+    if (d.act !== undefined) return `act:${d.act}`;
+    if (d.closeVote !== undefined) return `vote:${d.closeVote}`;
+    if (d.delPen !== undefined) return `pen:${d.delPen}`;
+    return null;
+  }
+
+  const isControl = (node) => !!(node && ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName));
+
+  function recordDraft(node) {
+    if (!isControl(node) || !root.contains(node)) return;
+    const key = draftKey(node);
+    if (!key) return;
+    drafts.set(key, node.type === 'checkbox' ? { checked: !!node.checked } : { value: node.value });
+  }
+
+  function applyDrafts() {
+    const present = new Set();
+    for (const node of root.querySelectorAll('input, textarea, select')) {
+      const key = draftKey(node);
+      const draft = drafts.get(key);
+      present.add(key);
+      if (!draft) continue;
+      if ('checked' in draft) node.checked = draft.checked;
+      else node.value = draft.value;
+    }
+    // A player removed elsewhere must not hand its draft to a later player with the same id.
+    for (const key of drafts.keys()) if (isPlayerKey(key) && !present.has(key)) drafts.delete(key);
+  }
+
+  function pickDrafts(match) {
+    return [...drafts].filter(([key]) => match(key));
+  }
+
+  // Controls where replacing the node would break typing, IME composition or an open picker.
   const isEditing = () => {
-    const a = document.activeElement;
-    return !!(a && root.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName));
+    const node = document.activeElement;
+    return isControl(node) && root.contains(node) && node.type !== 'checkbox';
   };
 
+  function clearFlushTimer() {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  }
+
+  // Replacing the DOM mid-press would swallow the click, so presses always defer.
+  const canRender = (force) => !pointerDown && !spaceHeld && (force || !isEditing());
+
   function scheduleRender(force = false) {
-    if (!force && isEditing()) {
+    if (!canRender(force)) {
       pendingRender = true;
+      pendingForce ||= force;
       return;
     }
-    pendingRender = false;
     render();
   }
 
-  async function act(path, body) {
+  function queueFlush() {
+    clearFlushTimer();
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      if (pendingRender && canRender(pendingForce)) render();
+    }, 0);
+  }
+
+  const onInput = (ev) => recordDraft(ev.target);
+  const onFocusOut = () => {
+    if (rendering) return;
+    spaceHeld = false;
+    if (pendingRender) queueFlush();
+  };
+  const onKeyDown = (ev) => {
+    const t = ev.target;
+    if (ev.key === ' ' && (t?.tagName === 'BUTTON' || t?.type === 'checkbox')) {
+      spaceHeld = true;
+      clearFlushTimer();
+    }
+  };
+  const onKeyUp = (ev) => {
+    if (ev.key !== ' ' || !spaceHeld) return;
+    spaceHeld = false;
+    if (pendingRender) queueFlush();
+  };
+  const onPointerDown = () => {
+    pointerDown = true;
+    clearFlushTimer();
+  };
+  const onPointerUp = () => {
+    pointerDown = false;
+    if (pendingRender) queueFlush();
+  };
+  const listeners = [
+    ['input', onInput], ['change', onInput], ['focusout', onFocusOut],
+    ['keydown', onKeyDown], ['keyup', onKeyUp],
+    ['pointerdown', onPointerDown], ['pointerup', onPointerUp], ['pointercancel', onPointerUp],
+  ];
+  for (const [type, fn] of listeners) root.addEventListener(type, fn);
+  const win = typeof window !== 'undefined' && window.addEventListener ? window : null;
+  if (win) {
+    win.addEventListener('pointerup', onPointerUp);
+    win.addEventListener('pointercancel', onPointerUp);
+  }
+
+  // `saves` lists the drafts this request persists; a field edited again in flight is kept.
+  async function act(path, body, saves = []) {
     try {
       const data = await apiPost(path, body);
+      for (const [key, draft] of saves) if (drafts.get(key) === draft) drafts.delete(key);
       if (data.jurumarble) { view = data.jurumarble; scheduleRender(true); }
     } catch (e) {
       alert(e.message);
@@ -86,6 +206,9 @@ export function mount(el) {
   }
 
   function render() {
+    clearFlushTimer();
+    pendingRender = false;
+    pendingForce = false;
     if (!view) { root.innerHTML = '<div class="jm-sec">불러오는 중...</div>'; return; }
     const ov = view.overlay || {};
     const st = view.settings || {};
@@ -94,6 +217,12 @@ export function mount(el) {
     const phase = ov.phase || 'idle';
     const isRunning = phase !== 'idle' && phase !== 'ended';
 
+    const focused = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
+    const refocus = focused && focusKey(focused);
+    const selection = focused && typeof focused.selectionStart === 'number'
+      ? [focused.selectionStart, focused.selectionEnd] : null;
+
+    rendering = true;
     root.innerHTML = `
       <div class="jm-sec">
         <h3>
@@ -151,8 +280,8 @@ export function mount(el) {
           <div class="jm-list" id="jmPlayers">
             ${(st.players || []).map((p, i) => `<div class="jm-item">
               <span>${i + 1}</span>
-              <input class="jm-in" data-pname="${i}" value="${esc(p.name)}" style="flex:1">
-              <input class="jm-in" data-pcolor="${i}" type="color" value="${esc(p.color)}" style="width:44px;padding:2px">
+              <input class="jm-in" data-pname="${i}" data-pid="${esc(p.id || `p${i + 1}`)}" value="${esc(p.name)}" style="flex:1">
+              <input class="jm-in" data-pcolor="${i}" data-pid="${esc(p.id || `p${i + 1}`)}" type="color" value="${esc(p.color)}" style="width:44px;padding:2px">
             </div>`).join('')}
           </div>
           <div class="jm-row">
@@ -217,11 +346,11 @@ export function mount(el) {
         else if (a === 'confirm') act('/api/jurumarble/confirm');
         else if (a === 'undo') act('/api/jurumarble/undo');
         else if (a === 'veto') act('/api/jurumarble/veto');
-        else if (a === 'pass') act('/api/jurumarble/use-pass', { playerIdx: ov.turnIndex });
+        else if (a === 'pass') act('/api/jurumarble/use-pass', { playerIdx: view.overlay?.turnIndex });
         else if (a === 'pause') act('/api/jurumarble/pause');
         else if (a === 'resume') act('/api/jurumarble/resume');
         else if (a === 'end') act('/api/jurumarble/end');
-        else if (a === 'don-pause') act('/api/jurumarble/donation-pause', { paused: !de.paused });
+        else if (a === 'don-pause') act('/api/jurumarble/donation-pause', { paused: !view.settings?.donationEffects?.paused });
       };
     });
     root.querySelectorAll('[data-close-vote]').forEach((b) => {
@@ -231,40 +360,56 @@ export function mount(el) {
       b.onclick = () => act('/api/jurumarble/penalty-remove', { id: b.dataset.delPen });
     });
 
+    // A deferred update must be applied before reading the form, so a save never
+    // sends a stale player list or settings. Drafts are re-applied by render().
+    const syncDom = () => {
+      if (pendingRender) render();
+      return view.settings || {};
+    };
     const readPlayers = () => {
       const names = [...root.querySelectorAll('[data-pname]')];
       const colors = [...root.querySelectorAll('[data-pcolor]')];
       return names.map((inp, i) => ({
-        id: st.players?.[i]?.id || `p${i + 1}`,
+        id: inp.dataset.pid,
         name: inp.value,
         color: colors[i]?.value || '#ff6b6b',
       }));
     };
+    const savePlayers = (edit) => {
+      const settings = syncDom();
+      const players = readPlayers();
+      if (edit(players) === false) return;
+      act('/api/jurumarble/settings', { settings: { ...settings, players } }, pickDrafts(isPlayerKey));
+    };
 
-    root.querySelector('#jmSaveBasic').onclick = () => act('/api/jurumarble/settings', {
-      settings: {
-        ...st,
-        mode: root.querySelector('#jmMode').value,
-        fx: root.querySelector('#jmFx').value,
-        voteSec: Number(root.querySelector('#jmVoteSec').value),
-        endCondition: root.querySelector('#jmEndCond').value,
-        endValue: Number(root.querySelector('#jmEndVal').value),
-        players: readPlayers(),
-      },
+    root.querySelector('#jmSaveBasic').onclick = () => {
+      const settings = syncDom();
+      act('/api/jurumarble/settings', {
+        settings: {
+          ...settings,
+          mode: root.querySelector('#jmMode').value,
+          fx: root.querySelector('#jmFx').value,
+          voteSec: Number(root.querySelector('#jmVoteSec').value),
+          endCondition: root.querySelector('#jmEndCond').value,
+          endValue: Number(root.querySelector('#jmEndVal').value),
+          players: readPlayers(),
+        },
+      }, pickDrafts((k) => BASIC_KEYS.has(k) || isPlayerKey(k)));
+    };
+    root.querySelector('#jmAddPlayer').onclick = () => savePlayers((pls) => {
+      if (pls.length >= 6) return false;
+      // Ids need not run p1..pN, so take the first free number instead of the list length.
+      const used = new Set(pls.map((p) => p.id));
+      let n = 1;
+      while (used.has(`p${n}`)) n++;
+      pls.push({ id: `p${n}`, name: `게스트 ${pls.length}`, color: '#b388ff' });
     });
-    root.querySelector('#jmAddPlayer').onclick = () => {
-      const pls = readPlayers();
-      if (pls.length >= 6) return;
-      pls.push({ id: `p${pls.length + 1}`, name: `게스트 ${pls.length}`, color: '#b388ff' });
-      act('/api/jurumarble/settings', { settings: { ...st, players: pls } });
-    };
-    root.querySelector('#jmRemPlayer').onclick = () => {
-      const pls = readPlayers();
-      if (pls.length <= 2) return;
+    root.querySelector('#jmRemPlayer').onclick = () => savePlayers((pls) => {
+      if (pls.length <= 2) return false;
       pls.pop();
-      act('/api/jurumarble/settings', { settings: { ...st, players: pls } });
-    };
+    });
     root.querySelector('#jmSaveDon').onclick = () => {
+      const settings = syncDom();
       const readEff = (key) => ({
         enabled: !!root.querySelector(`[data-eff-en="${key}"]`)?.checked,
         minAmount: Number(root.querySelector(`[data-eff-min="${key}"]`)?.value || 3000),
@@ -272,9 +417,9 @@ export function mount(el) {
       });
       act('/api/jurumarble/settings', {
         settings: {
-          ...st,
+          ...settings,
           donationEffects: {
-            ...de,
+            ...(settings.donationEffects || {}),
             enabled: root.querySelector('#jmDonEn').checked,
             allowGuestTarget: root.querySelector('#jmGuestOk').checked,
             maxPerGame: Number(root.querySelector('#jmDonCap').value),
@@ -285,21 +430,36 @@ export function mount(el) {
             },
           },
         },
-      });
+      }, pickDrafts(isDonKey));
     };
     root.querySelector('#jmExportJson').onclick = async () => {
       const res = await fetch('/api/jurumarble/export');
       const data = await res.json();
-      root.querySelector('#jmJsonBox').value = JSON.stringify(data.pack || data, null, 2);
+      const box = root.querySelector('#jmJsonBox');
+      box.value = JSON.stringify(data.pack || data, null, 2);
+      recordDraft(box);
     };
     root.querySelector('#jmImportJson').onclick = () => {
+      let parsed;
       try {
-        const parsed = JSON.parse(root.querySelector('#jmJsonBox').value);
-        act('/api/jurumarble/import', { data: parsed });
+        parsed = JSON.parse(root.querySelector('#jmJsonBox').value);
       } catch (e) {
         alert(`JSON 오류: ${e.message}`);
+        return;
       }
+      act('/api/jurumarble/import', { data: parsed }, pickDrafts((k) => k === 'jmJsonBox'));
     };
+
+    applyDrafts();
+    if (refocus) {
+      const next = [...root.querySelectorAll('input, textarea, select, button')]
+        .find((node) => !node.disabled && focusKey(node) === refocus);
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (selection) { try { next.setSelectionRange(...selection); } catch {} }
+      }
+    }
+    rendering = false;
   }
 
   fetch('/api/jurumarble/panel').then((r) => r.json()).then((d) => {
@@ -311,5 +471,13 @@ export function mount(el) {
     try { view = JSON.parse(ev.data); scheduleRender(false); } catch {}
   });
 
-  return () => { es?.close(); };
+  return () => {
+    clearFlushTimer();
+    es?.close();
+    for (const [type, fn] of listeners) root.removeEventListener(type, fn);
+    if (win) {
+      win.removeEventListener('pointerup', onPointerUp);
+      win.removeEventListener('pointercancel', onPointerUp);
+    }
+  };
 }
