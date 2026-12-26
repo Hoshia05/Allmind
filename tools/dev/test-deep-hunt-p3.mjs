@@ -292,10 +292,12 @@ async function signIn({ saved = 'chA', lookup, owned, token = 200, config = { yo
   const google = new Google({ google: { clientId: 'i', clientSecret: 's', tokenUrl: 'http://google.invalid/token' } });
   google._save = () => {};
   google.auth = { account: 'A', channelId: 'chA', tokens: {} };
-  const world = { owned, asked: 0 };
+  const world = { owned, asked: 0, made: 0, bindError: null };
   google.api = async (method, url) => {
+    if (url === '/youtube/v3/liveBroadcasts' && method === 'POST') { world.made++; return { id: 'bc1', snippet: {}, status: {}, contentDetails: {} }; }
+    if (url === '/youtube/v3/liveBroadcasts/bind' && world.bindError) throw world.bindError;
     if (url === '/youtube/v3/channels') { if (lookup instanceof Error) throw lookup; return { items: [{ id: lookup, snippet: { title: lookup } }] }; }
-    if (url === '/youtube/v3/liveStreams') { world.asked++; if (world.owned instanceof Error) throw world.owned; return { items: world.owned ? [{ id: 'key-of-A' }] : [] }; }
+    if (url === '/youtube/v3/liveStreams') { world.asked++; if (typeof world.owned === 'function') return world.owned(); if (world.owned instanceof Error) throw world.owned; return { items: world.owned ? [{ id: 'key-of-A' }] : [] }; }
     return { items: [] };
   };
   const yt = new YouTubeGuard(google, config, { getTitle: () => '' });
@@ -379,6 +381,68 @@ test('F23: a failed or canceled sign-in and a token refresh leave the key alone'
     await sleep(20);
     assert.deepEqual(yt.st, { streamId: 'key-of-A' });
     assert.equal(world.asked, 0);
+  });
+});
+
+const notFound = () => Object.assign(new Error('Stream not found'), { reason: 'liveStreamNotFound' });
+const assertHeld = (yt) => {
+  assert.equal(yt.st.streamId, 'key-of-A', 'the key must not be deleted');
+  assert.equal(yt.st.unverified, true, 'and not used yet');
+};
+
+test('F23: an error from the ownership lookup never deletes the key, whatever it says', async () => {
+  await signIn({ lookup: lookupDown, owned: notFound() }, async ({ yt, login }) => {
+    await login();
+    assertHeld(yt);
+  });
+});
+
+test('F23: an answer without an items list is not an answer', async () => {
+  for (const reply of [{}, { text: '<html>captive portal</html>' }, { items: null }, { items: [{ id: 'someone-else' }] }]) {
+    await signIn({ lookup: lookupDown, owned: () => reply }, async ({ yt, login }) => {
+      await login();
+      assertHeld(yt);
+    });
+  }
+});
+
+test('F23: "stream not found" from another call deletes the key only if the lookup confirms it', async () => {
+  for (const [owned, left] of [[true, 'key-of-A'], [new Error('network down'), 'key-of-A'], [false, undefined]]) {
+    await signIn({ lookup: 'chA', owned, config: { youtube: {} } }, async ({ google, yt, world }) => {
+      google.auth.tokens.youtube = { refresh_token: 'r' };
+      world.bindError = notFound();
+      await assert.rejects(yt.ensureReady('test'));
+      assert.equal(yt.st.streamId, left, `owned: ${owned}`);
+    });
+  }
+});
+
+test('F23: a held key is checked again while idle, and the archive is prepared once YouTube answers', async () => {
+  await signIn({ lookup: lookupDown, owned: new Error('network down'), config: { youtube: {} } }, async ({ yt, world, login }) => {
+    Object.assign(yt, { retryMs: 5, retryMaxMs: 20 });
+    await login();
+    assert.ok(await until(() => world.asked >= 3, 2000), `no retry (asked ${world.asked} time(s))`);
+    assert.equal(world.made, 0);
+    world.owned = true;
+    assert.ok(await until(() => world.made === 1, 2000), 'no broadcast was prepared after recovery');
+    assert.ok(!yt.st.unverified);
+    const asked = world.asked;
+    await sleep(60);
+    assert.equal(world.asked, asked, 'retries stop once it is confirmed');
+  });
+});
+
+test('F23: an answer to an earlier sign-in cannot approve the key for a later one', async () => {
+  const waiting = [];
+  const later = () => new Promise((resolve) => waiting.push(resolve));
+  await signIn({ lookup: lookupDown, owned: later }, async ({ yt, login }) => {
+    await login();
+    await login(); // another account, while the first question is still open
+    waiting[0]({ items: [{ id: 'key-of-A' }] });
+    assert.ok(await until(() => waiting.length === 2, 2000), 'the later sign-in asks for itself');
+    assertHeld(yt);
+    waiting[1]({ items: [] });
+    assert.ok(await until(() => !yt.st.streamId, 2000));
   });
 });
 

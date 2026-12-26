@@ -48,6 +48,10 @@ export class YouTubeGuard extends EventEmitter {
     this.busy = null;
     this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     this._lastRecoverAt = 0;
+    this.retry = null; // timer for a held key (see _retryHeld)
+    this.tries = 0;
+    this.retryMs = 5000;
+    this.retryMaxMs = 5 * 60000;
     google.on('youtube-login', () => this._onSignIn());
     google.on('login', () => this.ensureReady('login').catch(() => {}));
   }
@@ -63,6 +67,7 @@ export class YouTubeGuard extends EventEmitter {
       return this._save();
     }
     this.st.unverified = true;
+    this.tries = 0;
     this.elsewhere = null;
     this._save();
     const check = () => this.ensureReady('channel check').catch(() => {});
@@ -70,19 +75,29 @@ export class YouTubeGuard extends EventEmitter {
     else check();
   }
 
+  // Only a well-formed list without the key deletes it. An error or any other answer says nothing: the key stays held.
   async _verifyKey() {
     const id = this.st.streamId;
-    let r;
-    try {
-      r = await this.g.api('GET', '/youtube/v3/liveStreams', { query: { part: 'id', id } });
-    } catch (e) {
-      throw Object.assign(new Error(`스트림 키가 지금 로그인한 채널 것인지 확인하지 못했어요 (${e.message})`), { reason: e.reason });
+    const signIn = this.g.auth?.tokens?.youtube; // every sign-in makes a new one
+    let items, failed;
+    try { ({ items } = await this.g.api('GET', '/youtube/v3/liveStreams', { query: { part: 'id', id } })); } catch (e) { failed = e; }
+    // a new key or a new sign-in meanwhile: this answer is about something else
+    if (this.st.streamId !== id || this.g.auth?.tokens?.youtube !== signIn) return;
+    if (Array.isArray(items) && !items.length) return this._keyGone('저장된 스트림 키가 지금 로그인한 채널에 없어요');
+    if (!Array.isArray(items) || !items.some((x) => x?.id === id)) {
+      throw new Error(`스트림 키가 지금 로그인한 채널 것인지 확인하지 못했어요 (${failed?.message || 'YouTube 응답이 이상해요'})`);
     }
-    if (this.st.streamId !== id) return; // a new key was made meanwhile
-    if (!r.items?.length) return this._keyGone('저장된 스트림 키가 지금 로그인한 채널에 없어요');
     this.st.channelId = this.g.auth?.channelId || '';
     delete this.st.unverified;
     this._save();
+  }
+
+  // while the key is held back, ask again without waiting for a stream or a title change: 5 s, doubling up to 5 min
+  _retryHeld() {
+    clearTimeout(this.retry);
+    if (!this.st.unverified) { this.tries = 0; return; }
+    this.retry = setTimeout(() => this.ensureReady('channel check').catch(() => {}), Math.min(this.retryMaxMs, this.retryMs * 2 ** this.tries++));
+    this.retry.unref?.();
   }
 
   get cfg() { return this.config.youtube || {}; }
@@ -175,7 +190,7 @@ export class YouTubeGuard extends EventEmitter {
 
   async _ensureReady(why) {
     try {
-      if (this.st.unverified && this.g.has('youtube')) await this._verifyKey();
+      if (this.st.unverified && this.g.has('youtube')) await this._verifyKey().finally(() => this._retryHeld());
       if (!this.enabled()) return null;
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
       const life = b?.status?.lifeCycleStatus;
@@ -211,8 +226,13 @@ export class YouTubeGuard extends EventEmitter {
       if (!this.streaming) this._tidy(b.id).catch((e) => console.log(`[youtube] tidy: ${e.message}`));
       return b;
     } catch (e) {
-      // the saved key isn't on the logged-in channel (deleted, or another channel/account)
-      if (/stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) { this._keyGone('저장된 스트림 키가 지금 로그인한 채널에 없어요'); throw e; }
+      // this may mean the saved key isn't on the logged-in channel (deleted, or another account): only the lookup decides
+      if (!this.st.unverified && /stream not found|liveStreamNotFound/i.test(`${e.message} ${e.reason || ''}`)) {
+        this.st.unverified = true;
+        this._save();
+        await this._verifyKey().catch((v) => { e = v; }).finally(() => this._retryHeld());
+        if (!this.st.streamId) throw e;
+      }
       this._set({ error: e.message });
       console.log(`[youtube] ensureReady failed: ${e.message}`);
       throw e;
