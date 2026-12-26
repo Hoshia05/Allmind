@@ -433,7 +433,6 @@ export function mount(el, x) {
     if (!prev || !view) { submitted.clear(); return; }
     const sessionChanged = prev.phase === 'idle'
       || view.phase === 'idle'
-      || (prev.teamLink && view.teamLink && prev.teamLink !== view.teamLink)
       || (prev.fairness?.commit && view.fairness?.commit && prev.fairness.commit !== view.fairness.commit)
       || (prev.session?.over && !view.session?.over)
       || (Number.isFinite(view.actionNo) && Number.isFinite(prev.actionNo) && view.actionNo < prev.actionNo)

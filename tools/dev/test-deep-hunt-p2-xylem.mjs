@@ -520,9 +520,20 @@ test('F10: jurumarble.panel.js flushes pendingRender when input loses focus', as
     voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: endVal });
     assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
 
-    // Blurring outside flushes pendingRender immediately
-    endVal.blur();
+    // Moving focus from an input to a button inside root DOES flush pendingRender
+    const saveBtn = el.querySelector('#jmSaveBasic');
+    assert.ok(saveBtn);
+    saveBtn.focus();
+    endVal.dispatchEvent({ type: 'focusout', bubbles: true, target: endVal, relatedTarget: saveBtn });
     assert.equal(el.querySelector('[data-act="confirm"]').disabled, false);
+
+    // Second SSE update while editing again, then blurring outside flushes pendingRender immediately
+    const voteInput2 = el.querySelector('#jmVoteSec');
+    voteInput2.focus();
+    sources[0].emitEvent('state', makeState('vote_pick'));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false);
+    voteInput2.blur();
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
     unmount();
   } finally {
     globalThis.document = prevDoc;
@@ -596,7 +607,16 @@ test('F12: poker.panel.js clears submitted dedup map on session change without i
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(posts.length, 1);
 
-    // New session arrives directly (missed idle frame!) with new commit/teamLink and reused actionNo 1
+    // Changing teamLink mid-hand (same commit/handNo/actionNo) must NOT clear submitted
+    sources[0].emitEvent('state', {
+      ...baseView,
+      teamLink: 'https://t.test/renamed-url/',
+    });
+    el.querySelector('button[data-act="call"]').click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(posts.length, 1, 'teamLink change mid-hand must not clear submitted dedup guard');
+
+    // New session arrives directly (missed idle frame!) with new commit and reused actionNo 1
     sources[0].emitEvent('state', {
       ...baseView,
       teamLink: 'https://t.test/s2/',

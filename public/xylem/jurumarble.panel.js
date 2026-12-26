@@ -62,10 +62,10 @@ export function mount(el) {
   let es = null;
   let pendingRender = false;
 
-  const isEditing = () => {
-    const a = document.activeElement;
-    return !!(a && root.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName));
-  };
+  const isEditable = (node) => !!(
+    node && root.contains(node) && (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable)
+  );
+  const isEditing = () => isEditable(document.activeElement);
 
   function scheduleRender(force = false) {
     if (!force && isEditing()) {
@@ -78,8 +78,7 @@ export function mount(el) {
 
   const onFocusOut = (ev) => {
     if (!pendingRender) return;
-    const next = ev.relatedTarget;
-    if (next && root.contains(next)) return;
+    if (isEditable(ev.relatedTarget)) return;
     pendingRender = false;
     render();
   };
