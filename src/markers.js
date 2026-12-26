@@ -148,9 +148,14 @@ export class Markers extends EventEmitter {
     const r = this.cur && !this.cur.done ? this.cur : null;
     if (st.outputActive) {
       if (r) {
-        // same recording if OBS's clock is where ours could be
+        // same recording if OBS's clock is where ours could be; if we were paused
+        // when disconnected and OBS resumed (or drifted > 5 s behind), trust OBS's
+        // forward clock instead of splitting an active recording in two.
         const known = r.lastObsMs ?? 0;
-        if (st.outputDuration + 2000 >= known && this._obsT(r, st) <= this._elapsed(r) + 5000) {
+        const obsT = this._obsT(r, st);
+        const resumedOffline = r.paused && !st.outputPaused;
+        const offlineMs = r.lostAt != null ? Math.max(0, now() - r.lostAt) : 0;
+        if (st.outputDuration + 2000 >= known && (resumedOffline || obsT <= this._elapsed(r) + offlineMs + 5000)) {
           this._resync(r, st);
           r.lostAt = null;
           this.emit('change');

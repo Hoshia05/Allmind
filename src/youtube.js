@@ -353,8 +353,14 @@ export class YouTubeGuard extends EventEmitter {
     let cur = b;
     let alert = null;
     if (this._tooPublic(b)) {
-      cur = await this._makePrivate(b);
-      this.emit('toast', { text: this._fixedToast(b.status.privacyStatus), bad: true });
+      try {
+        cur = await this._makePrivate(b);
+        this.emit('toast', { text: this._fixedToast(b.status.privacyStatus), bad: true });
+      } catch (e) {
+        const life0 = b.status?.lifeCycleStatus;
+        if (life0 !== 'complete' && life0 !== 'revoked') throw e;
+        console.log(`[youtube] couldn't make ended broadcast ${b.id} ${this.privacy()}: ${e.message}`);
+      }
     }
     const life = cur.status.lifeCycleStatus;
     this.elsewhere = null;

@@ -207,8 +207,17 @@ const PIN_FREE_API = new Set([
   '/api/ping', '/api/access', '/api/access/pair', '/api/google/callback', '/api/chzzk-open/callback',
 ]);
 const PIN_FREE_PREFIX = [];
+function normalizePath(p) {
+  let decoded;
+  try { decoded = decodeURIComponent(p); } catch { return null; }
+  return path.posix.normalize(decoded.replace(/\/{2,}/g, '/'));
+}
 // /api/v1 has its own API token instead of the PIN (docs/contracts/auth.md)
-const pinNeeded = (p) => (p.startsWith('/api/v1/') ? false : p.startsWith('/api/') ? !PIN_FREE_API.has(p) && !PIN_FREE_PREFIX.some((x) => p.startsWith(x)) : PIN_PAGES.has(p));
+const pinNeeded = (rawPath) => {
+  const p = normalizePath(rawPath);
+  if (p === null) return false;
+  return p.startsWith('/api/v1/') ? false : p.startsWith('/api/') ? !PIN_FREE_API.has(p) && !PIN_FREE_PREFIX.some((x) => p.startsWith(x)) : PIN_PAGES.has(p);
+};
 const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 
 // ---------- main ----------
@@ -1213,6 +1222,7 @@ async function main() {
     },
     'POST /api/launcher/deck-save': (b) => {
       const token = String(b.token || '').replace(/[^\w-]/g, '').slice(0, 64);
+      if (access.enabled && !token) throw new Error('PIN이 켜져 있을 때는 Stream Deck 비밀 키를 비울 수 없어요');
       saveConfig({ deck: { token } });
       config.deck = { ...(config.deck || {}), token };
       return { addresses: lanAddresses(), token: deck.token, ...deck.catalog() };
@@ -1634,15 +1644,22 @@ async function main() {
 
     // Allmind Stream Deck plugin: live BGM/soundboard state + lists
     if (key === 'GET /deck/events') {
-      if (!deck.authorized(url.searchParams, isSelf(req))) return json(res, 403, { ok: false, error: '키(key)가 맞지 않아요' });
+      const self = isSelf(req);
+      if (!deck.authorized(url.searchParams, self) || (access.enabled && !deck.token && !self && !access.check(req).ok)) {
+        return json(res, 403, { ok: false, error: '키(key)가 맞지 않아요' });
+      }
       return deck.attach(req, res, VERSION);
     }
     // Stream Deck: GET (or POST) /deck/<action>[?name=…&key=…]
     if (url.pathname.startsWith('/deck/') && (req.method === 'GET' || req.method === 'POST')) {
+      const self = isSelf(req);
+      if (access.enabled && !deck.token && !self && !access.check(req).ok) {
+        return json(res, 403, { ok: false, error: '키(key)가 맞지 않아요' });
+      }
       let action;
       try { action = decodeURIComponent(url.pathname.slice(6)); }
       catch { return json(res, 400, { ok: false, error: 'Invalid URL encoding' }); }
-      const r = await deck.run(action, url.searchParams, isSelf(req));
+      const r = await deck.run(action, url.searchParams, self);
       if (r.status === 200) stateChanged();
       return json(res, r.status, r.body);
     }

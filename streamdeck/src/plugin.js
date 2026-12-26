@@ -56,10 +56,13 @@ sd.on('message', (raw) => {
       render(context);
       if (gotGlobal) ensure();
       break;
-    case 'willDisappear':
+    case 'willDisappear': {
+      const k = keys.get(context);
+      if (k?.action === ACT_SIG) release(context).catch((e) => log('release', e.message));
       keys.delete(context);
       if (!keys.size) disconnect(); // nothing on screen → no connection to Allmind
       break;
+    }
     case 'didReceiveSettings':
       if (keys.has(context)) { keys.get(context).settings = payload.settings || {}; keys.get(context).last = {}; render(context); }
       break;
@@ -172,19 +175,33 @@ function onEvent(ev, data) {
   }
 }
 
+// `definite` on a failure = Allmind certainly did not run the action (refused, or never reached).
+// A timeout or a dropped connection is ambiguous: the request may have been carried out.
+const UNREACHED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
 function call(action, params = {}) {
   const q = new URLSearchParams(params);
   if (global.key) q.set('key', global.key);
   const url = `${base()}/deck/${action}${q.toString() ? `?${q}` : ''}`;
   return new Promise((resolve) => {
+    let settled = false;
+    const settle = (v) => { if (!settled) { settled = true; resolve(v); } };
     const r = http.get(url, { timeout: 5000 }, (res) => {
       let body = '';
+      const rejected = res.statusCode >= 400;
+      const cut = (e) => settle({ ok: false, error: e?.message || '연결이 끊겼어요', definite: rejected });
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
-      res.on('end', () => { try { resolve(JSON.parse(body)); } catch { resolve({ ok: false, error: `HTTP ${res.statusCode}` }); } });
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(body);
+          settle(j.ok ? j : { ...j, definite: true });
+        } catch { settle({ ok: false, error: `HTTP ${res.statusCode}`, definite: rejected }); }
+      });
+      res.on('error', cut);
+      res.on('close', () => cut());
     });
     r.on('timeout', () => r.destroy(new Error('시간 초과')));
-    r.on('error', (e) => resolve({ ok: false, error: e.message }));
+    r.on('error', (e) => settle({ ok: false, error: e.message, definite: UNREACHED.has(e.code) }));
   });
 }
 
@@ -215,21 +232,38 @@ async function press(context) {
   if (name === 'todo-next' || name === 'todo-undo') send('showOk', context);
 }
 
-// 신호 key: down on press, up on release; the key lights up while held
-async function signal(context, state) {
+// 신호 key: down on press, up on release; the key lights up while held.
+// Calls are serialized per key so fast down/up taps never invert over HTTP.
+// k.held = lit; k.press = the press that still owes an `up` (a new object per keyDown).
+function signal(context, state, { forceOp } = {}) {
   const k = keys.get(context);
-  if (!k) return;
-  const op = k.settings.op || 'ptt';
-  if (!OPS[ACT_SIG][op]) return send('showAlert', context);
+  if (!k) return Promise.resolve();
+  const op = forceOp || k.settings.op || 'ptt';
+  if (!OPS[ACT_SIG][op]) { if (keys.has(context)) send('showAlert', context); return Promise.resolve(); }
   k.held = state === 'down';
-  render(context);
-  const r = await call('signal', { name: op, state });
-  if (!r.ok) { log('signal', op, state, 'failed:', r.error); send('showAlert', context); }
+  const press = state === 'down' ? { op } : null;
+  k.press = press;
+  if (keys.has(context)) render(context);
+  const run = async () => {
+    const r = await call('signal', { name: op, state });
+    if (!r.ok) {
+      log('signal', op, state, 'failed:', r.error);
+      // only the latest press may be touched by its own failure
+      if (press && k.press === press) {
+        k.held = false;
+        if (r.definite) k.press = null; // never arrived, so there is nothing to release
+        if (keys.has(context)) render(context);
+      }
+      if (keys.has(context)) send('showAlert', context);
+    }
+  };
+  k.sigQueue = (k.sigQueue || Promise.resolve()).then(run, run);
+  return k.sigQueue;
 }
-async function release(context) {
+function release(context) {
   const k = keys.get(context);
-  if (!k || !k.held) return; // no keyDown seen (e.g. the key appeared mid-press)
-  return signal(context, 'up');
+  if (!k?.press) return Promise.resolve(); // no keyDown seen (e.g. the key appeared mid-press)
+  return signal(context, 'up', { forceOp: k.press.op });
 }
 
 // ---------- drawing ----------

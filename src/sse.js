@@ -108,5 +108,8 @@ export function createSseHub({
     }
   };
 
-  return { sendAll, sendTo, dropClient, getMeta };
+  // comment-line keep-alive under the same busy / buffer limits (list 'ping' in `droppable`)
+  const heartbeat = (res) => deliver(res, 'ping', ': ping\n\n', 8);
+
+  return { sendAll, sendTo, heartbeat, dropClient, getMeta };
 }

@@ -9,6 +9,7 @@
 // then every URL from another device needs `?key=<token>` (the stream PC itself doesn't). Turning on the optional
 // PIN for other devices creates a token if there is none — the plugin has no browser to enter a PIN in.
 import crypto from 'node:crypto';
+import { createSseHub } from './sse.js';
 
 // /deck/signal (M5): generic signals for a local client such as the assistant; the platform doesn't interpret the names
 const SIGNAL_NAMES = new Set(['ptt', 'mute', 'kill']);
@@ -27,6 +28,7 @@ export class Deck {
     // Live state for the Allmind Stream Deck plugin (GET /deck/events). Separate from the dashboard's
     // SSE on purpose: a deck plugin is always connected, and must not count as "a dashboard is open".
     this.clients = new Set();
+    this._sse = createSseHub({ clients: this.clients, droppable: new Set(['ping']) });
     this.sent = { state: '', lists: '' };
     this.timer = null;
     const changed = () => this.clients.size && this._schedule();
@@ -153,16 +155,45 @@ export class Deck {
       const j = JSON.stringify(data);
       if (!only && j === this.sent[ev]) continue;
       this.sent[ev] = j;
-      for (const res of only ? [only] : this.clients) res.write(`event: ${ev}\ndata: ${j}\n\n`);
+      for (const res of only ? [only] : [...this.clients]) {
+        try {
+          this._sse.sendTo(res, ev, j, { raw: true });
+        } catch {
+          this.clients.delete(res);
+          try { res.destroy(); } catch {}
+        }
+      }
     }
   }
   attach(req, res, version) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    res.write(`retry: 3000\nevent: hello\ndata: ${JSON.stringify({ app: 'allmind', version })}\n\n`);
-    for (const [ev, data] of [['lists', this.lists()], ['state', this.summary()]]) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     this.clients.add(res);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
-    req.on('close', () => { clearInterval(ping); this.clients.delete(res); });
+    let ping = null;
+    const cleanup = () => {
+      if (ping) { clearInterval(ping); ping = null; }
+      this.clients.delete(res);
+    };
+    req.on?.('close', cleanup);
+    res.on?.('error', cleanup);
+    res.on?.('close', cleanup);
+    try {
+      res.write('retry: 3000\n\n');
+      if (!this._sse.sendTo(res, 'hello', { app: 'allmind', version })) return cleanup();
+      for (const [ev, data] of [['lists', this.lists()], ['state', this.summary()]]) {
+        if (!this.clients.has(res)) break;
+        if (!this._sse.sendTo(res, ev, data)) break;
+      }
+    } catch {
+      cleanup();
+      try { res.destroy(); } catch {}
+      return;
+    }
+    if (!this.clients.has(res)) return;
+    ping = setInterval(() => {
+      if (!this.clients.has(res)) return cleanup();
+      try { if (!this._sse.heartbeat(res)) cleanup(); } catch { cleanup(); try { res.destroy(); } catch {} }
+    }, 15000);
+    ping.unref?.();
   }
 
   _signal(name, state) {

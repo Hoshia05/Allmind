@@ -186,7 +186,9 @@ export function register(ctx) {
   ctx.route('GET', '/xylem/index.html', page('index.html'), { raw: true, pinPage: true });
   ctx.route('GET', '/xylem/', page('index.html'), { raw: true, pinPage: true });
   ctx.route('GET', '/xylem/', (req, res, url) => {
-    const name = url.pathname === '/xylem/' ? 'index.html' : decodeURIComponent(url.pathname.slice(7));
+    let name;
+    try { name = url.pathname === '/xylem/' ? 'index.html' : decodeURIComponent(url.pathname.slice(7)); }
+    catch { return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding' }); }
     if (name.includes('..')) return sendJson(res, 404, { error: 'Not found' });
     page(name)(req, res);
   }, { raw: true, prefix: true });

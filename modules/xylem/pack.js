@@ -10,12 +10,41 @@ import { readAsset, loadState, saveState, DATA_DIR, cmpVersion } from './host.js
 const KEEP = 3; // downloaded versions kept for rollback
 const SAFE = /^[a-z0-9][a-z0-9._-]*$/i; // pack files are flat, simple names
 
+const SSE_MAX_BUFFERED_BYTES = 1024 * 1024;
+const SSE_MAX_BUSY_MS = 60000;
+const sseMetaMap = new WeakMap();
+
+// Backpressure-aware SSE write shared by Channel and OverlayHub (matches src/sse.js caps).
+export function writeSse(res, payload, onDrop, { maxBufferedBytes = SSE_MAX_BUFFERED_BYTES, maxBusyMs = SSE_MAX_BUSY_MS } = {}) {
+  let meta = sseMetaMap.get(res);
+  if (!meta) { meta = { busy: false, busySince: 0 }; sseMetaMap.set(res, meta); }
+  const buffered = typeof res.writableLength === 'number' ? res.writableLength : 0;
+  const payloadBytes = Buffer.byteLength(payload);
+  if (buffered + payloadBytes > maxBufferedBytes || (meta.busy && Date.now() - meta.busySince > maxBusyMs)) {
+    onDrop?.(res);
+    return false;
+  }
+  try {
+    const ok = res.write(payload);
+    if (!ok && !meta.busy) {
+      meta.busy = true;
+      meta.busySince = Date.now();
+      res.once?.('drain', () => { meta.busy = false; meta.busySince = 0; });
+    }
+    return true;
+  } catch {
+    onDrop?.(res);
+    return false;
+  }
+}
+
 // Server-sent events for overlays and Xylem pages. 'hello' carries the pack version; on a pack switch
 // every client gets 'reload' (and a reconnect with a different version reloads too).
 export class Channel {
   constructor(getHello) {
     this.getHello = getHello; // () => [[event, data], …]
     this.clients = new Set();
+    this.pings = new Map(); // res → interval handle
     this.subs = new Set(); // in-process listeners that count as an open overlay (the unified overlay hub, docs/plans/unified-overlay.md)
     this.taps = new Set(); // in-process listeners that do not count (editor previews): they never open the gates keyed on size
   }
@@ -29,18 +58,37 @@ export class Channel {
     set.add(fn);
     return () => set.delete(fn);
   }
+  _cleanup(res, destroy = false) {
+    const ping = this.pings.get(res);
+    if (ping) { clearInterval(ping); this.pings.delete(res); }
+    this.clients.delete(res);
+    if (destroy) { try { res.destroy(); } catch {} }
+  }
+  _write(res, payload) {
+    return writeSse(res, payload, (r) => this._cleanup(r, true));
+  }
   attach(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    res.write('retry: 2000\n\n');
-    for (const [ev, data] of this.getHello()) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     this.clients.add(res);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    const cleanup = () => this._cleanup(res, false);
+    req.on?.('close', cleanup);
+    res.on?.('error', cleanup);
+    res.on?.('close', cleanup);
+    if (!this._write(res, 'retry: 2000\n\n')) return;
+    for (const [ev, data] of this.getHello()) {
+      if (!this.clients.has(res)) return;
+      if (!this._write(res, `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`)) return;
+    }
+    const ping = setInterval(() => {
+      if (!this.clients.has(res)) return cleanup();
+      this._write(res, ': ping\n\n');
+    }, 15000);
     ping.unref?.();
-    req.on('close', () => { clearInterval(ping); this.clients.delete(res); });
+    this.pings.set(res, ping);
   }
   send(event, data) {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of this.clients) res.write(payload);
+    for (const res of [...this.clients]) this._write(res, payload);
     for (const set of [this.subs, this.taps]) for (const fn of [...set]) { try { fn(event, data); } catch (e) { console.log(`[xylem] listener: ${e.message}`); } }
   }
 }

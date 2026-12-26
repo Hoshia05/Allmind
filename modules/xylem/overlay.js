@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { loadState, saveState } from './host.js';
+import { writeSse } from './pack.js';
 
 const ID_RE = /^[a-z0-9][a-z0-9:_-]{0,47}$/i;
 const FITS = ['contain', 'cover', 'stretch', 'native'];
@@ -958,20 +959,33 @@ export class OverlayHub {
     }
   }
 
-  _write(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+  _drop(res, destroy = false) {
+    const c = this.clients.get(res);
+    if (c?.ping) { clearInterval(c.ping); c.ping = null; }
+    const had = this.clients.delete(res);
+    this.ch.clients.delete(res);
+    if (destroy) { try { res.destroy(); } catch {} }
+    if (had) this._reconcileTopics();
+  }
+
+  _writeRaw(res, payload) {
+    return writeSse(res, payload, (r) => this._drop(r, true));
+  }
+
+  _write(res, event, data) { return this._writeRaw(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
 
   _snapshot(res, c, name, layerId = null) {
     const t = this.topics.get(name);
     for (const [event, data] of t.ch.snapshot()) {
       if (SKIP.has(event)) continue;
       const payload = layerId ? { topic: name, event, data, layerId } : { topic: name, event, data };
-      this._write(res, 'topic', payload);
+      if (!this._write(res, 'topic', payload)) return;
     }
   }
 
   _forward(name, event, data) {
     const payload = `event: topic\ndata: ${JSON.stringify({ topic: name, event, data })}\n\n`;
-    for (const [res, c] of this.clients) if (this._visibleTopics(c).has(name)) res.write(payload);
+    for (const [res, c] of [...this.clients]) if (this._visibleTopics(c).has(name)) this._writeRaw(res, payload);
   }
 
   _syncClient(res, c, layoutPayload) {
@@ -1052,20 +1066,23 @@ export class OverlayHub {
 
   _attachClient(req, res, c, initialLayout) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    res.write('retry: 2000\n\n');
-    this._write(res, 'hello', { pack: this.pack.version(), schemaVersion: this._isV2Pack() ? SCHEMA : 1, canvas: { ...CANVAS } });
     this.clients.set(res, c);
     this.ch.clients.add(res);
+    const cleanup = () => this._drop(res, false);
+    req.on?.('close', cleanup);
+    res.on?.('error', cleanup);
+    res.on?.('close', cleanup);
+    if (!this._writeRaw(res, 'retry: 2000\n\n')) return;
+    if (!this._write(res, 'hello', { pack: this.pack.version(), schemaVersion: this._isV2Pack() ? SCHEMA : 1, canvas: { ...CANVAS } })) return;
     this._reconcileTopics();
     this._syncClient(res, c, initialLayout);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    if (!this.clients.has(res)) return;
+    const ping = setInterval(() => {
+      if (!this.clients.has(res)) return cleanup();
+      this._writeRaw(res, ': ping\n\n');
+    }, 15000);
     ping.unref?.();
-    req.on('close', () => {
-      clearInterval(ping);
-      this.clients.delete(res);
-      this.ch.clients.delete(res);
-      this._reconcileTopics();
-    });
+    c.ping = ping;
   }
 
   // ---------- numbers for the Xylem page ----------
