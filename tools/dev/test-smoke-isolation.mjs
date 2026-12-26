@@ -1,8 +1,11 @@
-// Regression test for smoke.mjs isolation (must not read/write shared .dev/data).
+// Regression test for smoke.mjs isolation and port ownership (must not read/write shared .dev/data or hit an existing server).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -12,4 +15,51 @@ test('smoke.mjs uses an isolated dev directory when not given --running', () => 
   assert.match(src, /ALLMIND_DEV_DIR/, 'smoke.mjs should pass ALLMIND_DEV_DIR to up.sh/down.sh so shared .dev/data is untouched');
   assert.match(src, /mkdtempSync/, 'smoke.mjs should create a fresh temp directory for isolated smoke runs');
   assert.match(src, /rmSync\(/, 'smoke.mjs should clean up its isolated temp directory');
+});
+
+test('smoke.mjs fails cleanly without mutating an existing server occupying ALLMIND_DEV_PORT', async (t) => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, app: 'Allmind', version: '0.61.4' }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const port = srv.address().port;
+
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/dev/smoke.mjs')], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV_PORT: String(port) },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  assert.notEqual(r.status, 0, 'smoke.mjs must exit non-zero when target port is already occupied');
+  assert.match(r.stderr + r.stdout, /already in use|occupied|port/i, 'should report port collision clearly');
+  assert.equal(seen.filter((x) => !x.startsWith('GET /api/ping')).length, 0, `must not send mutating/check requests to existing server; saw: ${seen.join(', ')}`);
+});
+
+test('up.sh fails cleanly when ALLMIND_DEV_PORT is already occupied', async (t) => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const port = srv.address().port;
+
+  const devDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-up-collision-'));
+  t.after(() => fs.rmSync(devDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(devDir, 'config.json'), JSON.stringify({ server: { port } }));
+
+  const r = spawnSync('sh', ['tools/dev/up.sh'], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV_DIR: devDir.replace(/\\/g, '/'), ALLMIND_DEV_PORT: String(port) },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  assert.notEqual(r.status, 0, 'up.sh must exit non-zero when ALLMIND_DEV_PORT is already in use');
+  assert.match(r.stderr + r.stdout, /already in use|port/i, 'up.sh should report port collision clearly');
 });

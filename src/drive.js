@@ -36,6 +36,13 @@ function isTransientError(e) {
   return !!m;
 }
 
+function isAuthError(e) {
+  if (!e) return false;
+  if (e.status === 401) return true;
+  if (e.reason === 'invalid_grant' || e.reason === 'notLoggedIn') return true;
+  return false;
+}
+
 export function cleanMinRecordingSeconds(value, fallback = DEFAULT_MIN_RECORDING_SECONDS) {
   if (value == null || (typeof value === 'string' && !value.trim())) return fallback;
   const seconds = Number(value);
@@ -80,7 +87,11 @@ export class DriveUploader extends EventEmitter {
     this.speed = 0;
     this.error = null;
     if (typeof google?.on === 'function') {
-      const wake = () => { if (this.enabled()) this.kick(); };
+      const wake = () => {
+        if (!this.enabled()) return;
+        for (const i of this.items) if (i.status === 'waiting' && i.needsAuth) { i.needsAuth = false; i.retryAfter = 0; }
+        this.kick();
+      };
       google.on('change', wake);
       google.on('login', wake);
     }
@@ -186,7 +197,7 @@ export class DriveUploader extends EventEmitter {
   }
 
   retry(id) {
-    for (const i of this.items) if ((i.id === id || i.after === id) && i.status === 'error') { i.status = 'waiting'; i.error = null; i.retryAfter = 0; i.retries = 0; }
+    for (const i of this.items) if ((i.id === id || i.after === id) && (i.status === 'error' || i.needsAuth)) { i.status = 'waiting'; i.needsAuth = false; i.error = null; i.retryAfter = 0; i.retries = 0; }
     this._changed();
     this.kick();
   }
@@ -199,12 +210,22 @@ export class DriveUploader extends EventEmitter {
   kick() {
     if (this.running || !this.enabled() || this.busy()) return;
     const now = Date.now();
-    const next = this.items.find((i) => i.status === 'waiting' && (!i.retryAfter || i.retryAfter <= now) && (!i.after || this.items.find((v) => v.id === i.after)?.status === 'done' || !this.items.find((v) => v.id === i.after)));
+    const next = this.items.find((i) => i.status === 'waiting' && !i.needsAuth && (!i.retryAfter || i.retryAfter <= now) && (!i.after || this.items.find((v) => v.id === i.after)?.status === 'done' || !this.items.find((v) => v.id === i.after)));
     if (!next) return;
     this.running = true;
     this._upload(next)
       .catch((e) => {
         if (e.paused) return;
+        if (isAuthError(e)) {
+          next.status = 'waiting';
+          next.needsAuth = true;
+          next.retryAfter = 0;
+          next.retries = 0;
+          next.error = `Google 드라이브에 다시 로그인하면 올려요: ${e.message}`;
+          console.log(`[drive] ${next.name} waiting for Google login: ${e.message}`);
+          this.emit('toast', { text: `☁️ Google 드라이브에 다시 로그인하면 올려요: ${next.name}`, bad: true, long: true });
+          return;
+        }
         if (isTransientError(e)) {
           next.status = 'waiting';
           next.retries = (next.retries || 0) + 1;
@@ -345,6 +366,7 @@ export class DriveUploader extends EventEmitter {
 
   _done(i) {
     i.status = 'done';
+    i.needsAuth = false;
     i.offset = i.size;
     i.session = null;
     i.error = null;

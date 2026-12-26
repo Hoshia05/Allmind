@@ -236,3 +236,114 @@ test('Finding #8: recording finished while Drive is configured but logged out is
   assert.equal(item.status, 'done', 'queued recording must upload after re-login');
   assert.equal(item.driveId, 'drive-relogin-1');
 });
+
+test('Fix Round 1: in-flight token revocation (invalid_grant) requeues to waiting and resumes on re-login', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-revoke-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'revoked-mid-upload.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  let loggedIn = true;
+  let tokenCalls = 0;
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: { uploadBase: 'http://127.0.0.1:1/upload' },
+    apiBase: 'http://127.0.0.1:1',
+    has: (g) => g === 'drive' && loggedIn,
+    driveFull: () => true,
+    async token() {
+      tokenCalls++;
+      if (!loggedIn || tokenCalls === 1) {
+        loggedIn = false;
+        this.emit('change');
+        const err = new Error('토큰 갱신 실패: Token has been expired or revoked.');
+        err.status = 400;
+        err.reason = 'invalid_grant';
+        throw err;
+      }
+      return 'fresh-tok';
+    },
+    async api() { return { id: 'folder-1', trashed: false }; },
+  });
+
+  const drive = new DriveUploader(mockGoogle, { drive: { enabled: true, minRecordingSeconds: 0 } }, { busy: () => false, retryBaseMs: 50, retryMaxMs: 200 });
+  drive.folderId = 'folder-1';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('uploadType=resumable')) {
+      return new Response(null, { status: 200, headers: { location: 'http://127.0.0.1:1/session' } });
+    }
+    return new Response(JSON.stringify({ id: 'drive-revoked-ok' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = origFetch; clearInterval(drive.timer); });
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'revoked stream' });
+  await new Promise((r) => setTimeout(r, 120));
+
+  const item = drive.items.find((i) => i.kind === 'video');
+  assert.equal(item.status, 'waiting', 'in-flight token revocation must requeue to waiting, not permanent error');
+  assert.equal(tokenCalls, 1, 'must not retry while logged out');
+
+  // Re-login wakes the queued item and completes the upload
+  loggedIn = true;
+  mockGoogle.emit('login');
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(item.status, 'done', 're-login must automatically resume item after in-flight revocation');
+  assert.equal(item.driveId, 'drive-revoked-ok');
+});
+
+test('Fix Round 1: in-flight HTTP 401 pauses item in waiting without looping and resumes on re-login', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-401-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'http401.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  let allow = false;
+  let attempts = 0;
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: { uploadBase: 'http://127.0.0.1:1/upload' },
+    apiBase: 'http://127.0.0.1:1',
+    has: () => true,
+    driveFull: () => true,
+    async token() { return 'tok'; },
+    async api() {
+      attempts++;
+      if (!allow) {
+        const err = new Error('Google 인증 실패');
+        err.status = 401;
+        err.reason = 'auth';
+        throw err;
+      }
+      return { id: 'folder-1', trashed: false };
+    },
+  });
+
+  const drive = new DriveUploader(mockGoogle, { drive: { enabled: true, minRecordingSeconds: 0 } }, { busy: () => false, retryBaseMs: 30, retryMaxMs: 100 });
+  drive.folderId = 'folder-1';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('uploadType=resumable')) {
+      return new Response(null, { status: 200, headers: { location: 'http://127.0.0.1:1/session' } });
+    }
+    return new Response(JSON.stringify({ id: 'drive-401-ok' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = origFetch; clearInterval(drive.timer); });
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: '401 stream' });
+  await new Promise((r) => setTimeout(r, 150));
+
+  const item = drive.items.find((i) => i.kind === 'video');
+  assert.equal(item.status, 'waiting', 'in-flight 401 must requeue to waiting');
+  assert.equal(attempts, 1, 'must not infinitely retry 401 before re-login');
+
+  allow = true;
+  mockGoogle.emit('login');
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(item.status, 'done', 're-login must resume item after 401');
+  assert.equal(item.driveId, 'drive-401-ok');
+});

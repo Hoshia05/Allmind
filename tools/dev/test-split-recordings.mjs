@@ -358,3 +358,68 @@ test('Finding #9 residual: STOPPED trusts OBS outputPath when it differs from re
 
   assert.deepEqual(b.finished.map((f) => f.video), [fresh], 'STOPPED must trust OBS path when it differs from first_video');
 });
+
+// Fix Round 1 (a): stale marker with different STOPPED path must not attach stale marks/chat/timing
+// to the new video, and must preserve the stale temp file intact (even if _save ran before STOPPED).
+test('stale recovered split part with different STOPPED path does not attach stale marks, chat, or timing and preserves stale temp file', async (t) => {
+  const { obs, video } = rig(t);
+  const min = 60000;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const a = boot(obs);
+  const oldFirst = video('stale-old-first');
+  await state(a.markers, 'STARTED', oldFirst);
+  say(a.markers, 'old one');
+  // Split at 5 min (<30 min so _recover picks it up later)
+  t.mock.timers.setTime(Date.now() + 5 * min);
+  obs.duration = 5 * min;
+  const oldSecond = video('stale-old-second');
+  await split(obs, a.markers, oldSecond);
+  say(a.markers, 'stale old chat');
+  a.markers.cur.marks.push({ t: 12.3, label: 'stale mark', created_at: new Date().toISOString() });
+  a.markers._save(a.markers.cur);
+  const staleTmpPath = a.markers.cur.savedAt;
+  const staleSnapshot = fs.readFileSync(staleTmpPath, 'utf8');
+  a.markers._stopTimer();
+
+  // New recording runs 10 min (> 5 min offset) before Allmind restarts
+  const newStartMs = Date.now() + 0; // 12:05:00
+  t.mock.timers.setTime(Date.now() + 10 * min);
+  obs.duration = 10 * min;
+  const fresh = video('stale-new-recording');
+  const b = boot(obs);
+  obs.connected = true;
+  await b.markers._sync();
+  say(b.markers, 'fresh chat only');
+  await b.markers.mark('fresh mark');
+  b.markers._save(b.markers.cur); // even if periodic save wrote to disk before STOPPED
+  await state(b.markers, 'STOPPED', fresh);
+
+  assert.deepEqual(b.finished.map((f) => f.video), [fresh]);
+  const saved = JSON.parse(fs.readFileSync(fresh.replace(/\.mp4$/, '.markers.json'), 'utf8'));
+  assert.deepEqual(saved.chat.map((c) => c.text), ['fresh chat only'], 'stale chat must not attach to new video');
+  assert.deepEqual(saved.markers.map((m) => m.label), ['fresh mark'], 'stale marks must not attach to new video');
+  assert.ok(Math.abs(b.finished[0].durationMs - 10 * min) < 5000, `duration must be ~10 min, got ${b.finished[0].durationMs}`);
+  assert.ok(Math.abs(b.finished[0].startedAt.getTime() - newStartMs) < 5000, `startedAt must reflect new recording, got ${b.finished[0].startedAt.toISOString()}`);
+  assert.ok(Math.abs(saved.markers[0].t - 600) < 5, `new mark timestamp must be ~600s, got ${saved.markers[0].t}`);
+  assert.ok(fs.existsSync(staleTmpPath), 'stale temp file must be preserved, not deleted');
+  assert.equal(fs.readFileSync(staleTmpPath, 'utf8'), staleSnapshot, 'stale temp file content must remain intact');
+});
+
+// Fix Round 1 (b): Windows case-only / slash-only path difference still counts as the same split recording.
+test('Windows case-only and slash-only path differences count as the same split recording', async (t) => {
+  const { obs, video } = rig(t);
+  const { markers, finished } = boot(obs);
+  const first = video('case-slash-first');
+  await state(markers, 'STARTED', first);
+  say(markers, 'part one');
+  const second = video('case-slash-second');
+  await split(obs, markers, second);
+  say(markers, 'part two');
+  const variant = process.platform === 'win32'
+    ? first.replace(/\\/g, '/').toUpperCase()
+    : first;
+  await state(markers, 'STOPPED', variant);
+
+  assert.deepEqual(finished.map((f) => f.video), [first, second], 'case/slash variant of firstOutputPath must still resolve to part 2');
+  assert.deepEqual(chatOf(second), ['part two']);
+});
