@@ -449,3 +449,77 @@ test('Fix Round 2: needsAuth and its error are cleared and persisted on login ev
   assert.equal(d2.items[0].needsAuth, false, 'needsAuth must clear on startup when already logged in');
   assert.equal(d2.items[0].error, null, 'needsAuth error must clear on startup when already logged in');
 });
+
+test('M1b Finding 1: _put retries _resumeOffset on transient failure instead of resending original chunk at old offset', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-put-probe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+
+  const drive = new DriveUploader({ has: () => true }, { drive: { minRecordingSeconds: 0 } }, { busy: () => false, retryBaseMs: 5, retryMaxMs: 20 });
+  t.after(() => clearInterval(drive.timer));
+
+  const chunk = Buffer.from('0123456789');
+  const item = { id: 'p-1', kind: 'video', name: 'probe.mp4', size: 100, offset: 0, session: 'http://127.0.0.1:1/session' };
+
+  let putCalls = 0;
+  let probeCalls = 0;
+  drive._resumeOffset = async () => {
+    probeCalls++;
+    if (probeCalls === 1) {
+      const err = new TypeError('fetch failed');
+      err.cause = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+      throw err;
+    }
+    return 5;
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    putCalls++;
+    const err = new TypeError('fetch failed');
+    err.cause = Object.assign(new Error('connection reset mid-upload'), { code: 'ECONNRESET' });
+    throw err;
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const res = await drive._put(item, chunk);
+  assert.equal(putCalls, 1, 'must NOT blindly resend original chunk at old offset after transient _resumeOffset error');
+  assert.equal(probeCalls, 2, 'must retry _resumeOffset until Drive reports accepted offset');
+  assert.equal(res.status, 308);
+  assert.equal(res.headers.get('range'), 'bytes=0-4');
+});
+
+test('M1b Finding 2: persistence preserves all non-terminal items past 50 queued pairs while capping done history', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-cap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const makeDrive = () => new DriveUploader({ has: () => true }, { drive: { minRecordingSeconds: 0 } }, { busy: () => true });
+  const drive = makeDrive();
+  t.after(() => clearInterval(drive.timer));
+  drive.items = []; // isolate from cached state left by earlier tests in this process
+
+  // Add 120 completed history items first
+  for (let i = 0; i < 120; i++) {
+    drive.items.push({ id: `d-${i}`, kind: 'video', local: path.join(dir, `d-${i}.mp4`), base: `d-${i}`, name: `d-${i}.mp4`, size: 1, mime: 'video/mp4', status: 'done', at: i });
+  }
+  // Add 55 waiting video+markers pairs (110 non-terminal items)
+  for (let i = 0; i < 55; i++) {
+    const vid = `w-${i}`;
+    drive.items.push({ id: vid, kind: 'video', local: path.join(dir, `${vid}.mp4`), base: vid, name: `${vid}.mp4`, size: 10, mime: 'video/mp4', status: 'waiting', at: 1000 + i });
+    drive.items.push({ id: `${vid}m`, kind: 'markers', local: path.join(dir, `${vid}.markers.json`), base: vid, name: `${vid}.markers.json`, videoName: `${vid}.mp4`, status: 'waiting', at: 1000 + i, after: vid });
+  }
+  drive._save();
+  await new Promise((r) => setTimeout(r, 300)); // flush debounced saveState
+
+  const restarted = makeDrive();
+  t.after(() => clearInterval(restarted.timer));
+  const waiting = restarted.items.filter((i) => i.status === 'waiting');
+  const done = restarted.items.filter((i) => i.status === 'done');
+  assert.equal(waiting.length, 110, 'all 55 waiting video+markers pairs (110 items) must survive restart');
+  assert.ok(restarted.items.some((i) => i.id === 'w-0'), 'oldest waiting video w-0 must not be dropped');
+  assert.ok(restarted.items.some((i) => i.id === 'w-0m'), 'oldest waiting marker w-0m must not be dropped');
+  assert.equal(done.length, 100, 'completed history should be capped at 100');
+  assert.equal(done[0].id, 'd-20', 'most recent 100 completed items should be kept');
+});
+

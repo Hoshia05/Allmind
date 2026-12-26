@@ -21,6 +21,13 @@ const DEFAULT_MIN_RECORDING_SECONDS = 300;
 const DEFAULT_RETRY_BASE_MS = 15000;
 const DEFAULT_RETRY_MAX_MS = 5 * 60000;
 const TRANSIENT_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH']);
+const NO_CONNECT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
+const MAX_DONE_ITEMS = 100;
+
+function isNoConnectError(e) {
+  const code = e?.code || e?.cause?.code || '';
+  return NO_CONNECT_CODES.has(code);
+}
 
 function isTransientError(e) {
   if (!e) return false;
@@ -125,7 +132,12 @@ export class DriveUploader extends EventEmitter {
     return true;
   }
 
-  _save() { saveState('uploads', { folderId: this.folderId, items: this.items.slice(-100) }); }
+  _save() {
+    const done = this.items.filter((i) => i.status === 'done');
+    const keepDone = new Set(done.slice(-MAX_DONE_ITEMS));
+    const items = this.items.filter((i) => i.status !== 'done' || keepDone.has(i));
+    saveState('uploads', { folderId: this.folderId, items });
+  }
   _changed() { this._save(); this.emit('change'); }
 
   status() {
@@ -399,6 +411,7 @@ export class DriveUploader extends EventEmitter {
   }
 
   async _put(i, chunk) {
+    const baseDelay = Math.min(2000, this.retryBaseMs);
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const res = await fetch(i.session, {
@@ -413,15 +426,21 @@ export class DriveUploader extends EventEmitter {
       } catch (e) {
         if (!isTransientError(e)) throw e;
         if (attempt === 4) throw Object.assign(new Error(`네트워크 오류: ${e.message}`), { transient: true, cause: e });
-        await sleep(2000 * 2 ** attempt);
-        // The server may have kept part (or all) of it: ask, and let the caller continue from there.
-        try {
-          const off = await this._resumeOffset(i);
-          if (off >= i.size) return { status: 200, json: async () => ({}) };
-          return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
-        } catch (re) {
-          if (!isTransientError(re)) throw re;
-          if (attempt === 4) throw Object.assign(new Error(`네트워크 오류: ${re.message}`), { transient: true, cause: re });
+        if (isNoConnectError(e)) {
+          await sleep(baseDelay * 2 ** attempt);
+          continue;
+        }
+        // Bytes may already have been accepted by Drive: keep probing _resumeOffset instead of resending at the old offset.
+        for (let probe = attempt; ; probe++) {
+          await sleep(baseDelay * 2 ** probe);
+          try {
+            const off = await this._resumeOffset(i);
+            if (off >= i.size) return { status: 200, json: async () => ({}) };
+            return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
+          } catch (re) {
+            if (!isTransientError(re)) throw re;
+            if (probe >= 4) throw Object.assign(new Error(`네트워크 오류: ${re.message}`), { transient: true, cause: re });
+          }
         }
       }
     }

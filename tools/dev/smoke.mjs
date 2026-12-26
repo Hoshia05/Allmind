@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const BASELINE = path.join(ROOT, 'tools/dev/smoke-baseline.json');
 const args = new Set(process.argv.slice(2));
 const PORT = Number(process.env.ALLMIND_DEV_PORT) || 8080;
-const MOCK = 9333;
+const MOCK = Number(process.env.MOCK_CHZZK_PORT) || 9333;
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -522,7 +522,21 @@ async function waitUp() {
     try { if ((await get('/api/ping')).status === 200) return; } catch {}
     await sleep(250);
   }
-  throw new Error('server on :8080 did not answer — is the mock running? (sh tools/dev/up.sh)');
+  throw new Error(`server on :${PORT} did not answer — is the mock running? (sh tools/dev/up.sh)`);
+}
+
+async function verifyMock() {
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await get('/nng_main/v1/chats/access-token', { port: MOCK });
+      if (r.status === 200 && r.json?.code === 200 && r.json?.content?.accessToken === 'mock-token') return;
+      throw new Error(`mock port ${MOCK} answered unexpectedly (status ${r.status}) — refusing to send POSTs to an unrelated service`);
+    } catch (e) {
+      if (/answered unexpectedly/.test(e.message)) throw e;
+    }
+    await sleep(150);
+  }
+  throw new Error(`mock server on :${MOCK} did not answer as the smoke mock`);
 }
 
 function compare(name, want, got, path0 = '') {
@@ -568,6 +582,10 @@ if (!args.has('--running')) {
     console.error(`error: port ${PORT} is already in use — stop the existing server or pass --running`);
     process.exit(2);
   }
+  if (!(await checkPortFree(MOCK))) {
+    console.error(`error: mock port ${MOCK} is already in use — stop the existing mock or set MOCK_CHZZK_PORT`);
+    process.exit(2);
+  }
   isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-smoke-'));
   // Reuse existing fixture media if present (fast, no ffmpeg needed), always keeping data/ and config.json fresh.
   const sharedDev = path.join(ROOT, '.dev');
@@ -577,6 +595,7 @@ if (!args.has('--running')) {
   }
   shEnv.ALLMIND_DEV_DIR = isolatedDir.replace(/\\/g, '/');
   shEnv.ALLMIND_DEV_PORT = String(PORT);
+  shEnv.MOCK_CHZZK_PORT = String(MOCK);
   const r = spawnSync('sh', ['tools/dev/up.sh'], { cwd: ROOT, stdio: 'inherit', env: shEnv });
   if (r.status !== 0) {
     fs.rmSync(isolatedDir, { recursive: true, force: true });
@@ -595,6 +614,7 @@ let failed = 0;
 const got = {};
 try {
   await waitUp();
+  await verifyMock();
   await sleep(1500); // let OBS/chat/VTS connect on the mock
   for (const c of checks) {
     const key = `${c.group}/${c.name}`;

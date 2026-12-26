@@ -11,6 +11,7 @@
 cd "$(dirname "$0")/../.."
 D=${ALLMIND_DEV_DIR:-.dev}
 WEB=${ALLMIND_DEV_PORT:-8080}
+MOCK=${MOCK_CHZZK_PORT:-9333}
 [ -n "$FFMPEG_DIR" ] && PATH="$FFMPEG_DIR:$PATH" && export PATH
 [ -f $D/config.json ] || sh tools/dev/fixtures.sh || exit 1
 sh tools/dev/down.sh
@@ -18,9 +19,13 @@ if ! node -e "const net=require('net');const s=net.createServer();s.once('error'
   echo "error: port $WEB is already in use" >&2
   exit 1
 fi
+if ! node -e "const net=require('net');const s=net.createServer();s.once('error',()=>process.exit(1));s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(0)));" "$MOCK"; then
+  echo "error: mock port $MOCK is already in use" >&2
+  exit 1
+fi
 mkdir -p $D/rec $D/drive $D/updates $D/obs-logs
 export ALLMIND_DEV=1 ALLMIND_UPDATES_DIR=$D/updates ALLMIND_OBS_LOG_DIR=$D/obs-logs
-env MOCK_FRAMES=$D/frames MOCK_OBS_PASSWORD=hunter2 MOCK_REC_DIR=$D/rec MOCK_DRIVE_DIR=$D/drive "$@" node tools/mock-obs.js > $D/mock.log 2>&1 & echo $! > $D/mock.pid
+env MOCK_FRAMES=$D/frames MOCK_OBS_PASSWORD=hunter2 MOCK_REC_DIR=$D/rec MOCK_DRIVE_DIR=$D/drive MOCK_CHZZK_PORT=$MOCK "$@" node tools/mock-obs.js > $D/mock.log 2>&1 & echo $! > $D/mock.pid
 [ "$MOCK_VTS" = 0 ] || { node tools/mock-vts.js > $D/vts.log 2>&1 & echo $! > $D/vts.pid; }
 sleep 1
 ALLMIND_CONFIG=$D/config.json ALLMIND_DATA=$D/data node src/server.js > $D/server.log 2>&1 & echo $! > $D/server.pid

@@ -63,3 +63,64 @@ test('up.sh fails cleanly when ALLMIND_DEV_PORT is already occupied', async (t) 
   assert.notEqual(r.status, 0, 'up.sh must exit non-zero when ALLMIND_DEV_PORT is already in use');
   assert.match(r.stderr + r.stdout, /already in use|port/i, 'up.sh should report port collision clearly');
 });
+
+test('smoke.mjs refuses to proceed when MOCK_CHZZK_PORT is occupied by an unrelated listener', async (t) => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, unrelated: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const mockPort = srv.address().port;
+
+  // Pick a free web port so only the mock port collides
+  const tmpWeb = http.createServer();
+  await new Promise((resolve) => tmpWeb.listen(0, '127.0.0.1', resolve));
+  const webPort = tmpWeb.address().port;
+  await new Promise((resolve) => tmpWeb.close(resolve));
+
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/dev/smoke.mjs')], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV_PORT: String(webPort), MOCK_CHZZK_PORT: String(mockPort) },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  assert.notEqual(r.status, null, 'smoke.mjs must exit promptly instead of timing out');
+  assert.notEqual(r.status, 0, 'smoke.mjs must exit non-zero when mock port is occupied');
+  assert.match(r.stderr + r.stdout, /mock|9333|already in use|occupied|port/i, 'should report mock port collision clearly');
+  assert.equal(seen.filter((x) => x.startsWith('POST')).length, 0, `must not send POSTs to unrelated listener on mock port; saw: ${seen.join(', ')}`);
+  assert.equal(srv.listening, true, 'must not kill unrelated listener');
+});
+
+test('up.sh fails cleanly when MOCK_CHZZK_PORT is already occupied', async (t) => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const mockPort = srv.address().port;
+
+  const tmpWeb = http.createServer();
+  await new Promise((resolve) => tmpWeb.listen(0, '127.0.0.1', resolve));
+  const webPort = tmpWeb.address().port;
+  await new Promise((resolve) => tmpWeb.close(resolve));
+
+  const devDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-up-mock-collision-'));
+  t.after(() => fs.rmSync(devDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(devDir, 'config.json'), JSON.stringify({ server: { port: webPort } }));
+
+  const r = spawnSync('sh', ['tools/dev/up.sh'], {
+    cwd: ROOT,
+    env: { ...process.env, ALLMIND_DEV_DIR: devDir.replace(/\\/g, '/'), ALLMIND_DEV_PORT: String(webPort), MOCK_CHZZK_PORT: String(mockPort) },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+
+  assert.notEqual(r.status, 0, 'up.sh must exit non-zero when MOCK_CHZZK_PORT is already in use');
+  assert.match(r.stderr + r.stdout, /already in use|port/i, 'up.sh should report mock port collision clearly');
+});
+
