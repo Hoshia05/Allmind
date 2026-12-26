@@ -323,6 +323,8 @@ export class Jurumarble {
 
   setDonationPaused(paused) {
     this.settings.donationEffects.paused = !!paused;
+    if (this.settings.donationEffects.paused) this._clearDonationTimer();
+    else this._scheduleNextDonation();
     this._persist();
     this._broadcast();
     return this.settings.donationEffects.paused;

@@ -428,7 +428,10 @@ export class JurumarbleEngine {
       s.phase = 'tile_result';
     } else if (eff.kind === 'goto') {
       p.pos = Math.max(0, Math.min(BOARD_LEN - 1, eff.index));
-      if (p.pos === 7) p.skipTurns += 1;
+      if (p.pos === 7) {
+        p.skipTurns += 1;
+        s.pendingBonusRoll = false;
+      }
       this._banner(`찬스! ${p.name}님 → [${s.board.tiles[p.pos].label}]`, 'info', 'chance');
       s.phase = 'tile_result';
     } else if (eff.kind === 'allDrink') {

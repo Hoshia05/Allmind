@@ -429,7 +429,16 @@ export function mount(el, x) {
 
   const submitted = new Map();
   function resetActions(view) {
-    if (data?.view?.phase === 'idle' && view?.phase !== 'idle') submitted.clear();
+    const prev = data?.view;
+    if (!prev || !view) { submitted.clear(); return; }
+    const sessionChanged = prev.phase === 'idle'
+      || view.phase === 'idle'
+      || (prev.teamLink && view.teamLink && prev.teamLink !== view.teamLink)
+      || (prev.fairness?.commit && view.fairness?.commit && prev.fairness.commit !== view.fairness.commit)
+      || (prev.session?.over && !view.session?.over)
+      || (Number.isFinite(view.actionNo) && Number.isFinite(prev.actionNo) && view.actionNo < prev.actionNo)
+      || (Number.isFinite(view.handNo) && Number.isFinite(prev.handNo) && view.handNo < prev.handNo);
+    if (sessionChanged) submitted.clear();
   }
   function apply(r) {
     if (!r?.ok || !r.poker) return false;

@@ -76,6 +76,15 @@ export function mount(el) {
     render();
   }
 
+  const onFocusOut = (ev) => {
+    if (!pendingRender) return;
+    const next = ev.relatedTarget;
+    if (next && root.contains(next)) return;
+    pendingRender = false;
+    render();
+  };
+  root.addEventListener('focusout', onFocusOut);
+
   async function act(path, body) {
     try {
       const data = await apiPost(path, body);
@@ -311,5 +320,5 @@ export function mount(el) {
     try { view = JSON.parse(ev.data); scheduleRender(false); } catch {}
   });
 
-  return () => { es?.close(); };
+  return () => { es?.close(); root.removeEventListener('focusout', onFocusOut); };
 }
