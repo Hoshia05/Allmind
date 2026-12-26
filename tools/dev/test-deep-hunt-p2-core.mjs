@@ -244,6 +244,141 @@ test('F13: Stream Deck signal key serializes down/up, releases on willDisappear,
   assert.deepEqual(signalEvents.map((e) => e.state), ['down', 'up'], 'willDisappear must release held PTT key');
 });
 
+// Fake Allmind + fake Stream Deck around the real plugin source. `onSignal(state, res)` answers each /deck/signal.
+async function startSignalPlugin(t, onSignal) {
+  const states = [];
+  const amSrv = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/deck/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' });
+      res.write('event: hello\ndata: {"app":"allmind","version":"0.61.4"}\n\n');
+      res.write('event: state\ndata: {"bgm":{},"sb":{},"todo":{}}\n\n');
+      return;
+    }
+    const state = url.searchParams.get('state');
+    states.push(state);
+    onSignal(state, res);
+  });
+  await new Promise((r) => amSrv.listen(0, '127.0.0.1', r));
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((r) => wss.once('listening', r));
+  const msgs = [];
+  const event = (ws, name) => ws.send(JSON.stringify({ event: name, context: 'sig-1', action: 'com.hoshia.allmind.signal', payload: { settings: { op: 'ptt' } } }));
+  const ready = new Promise((resolve) => {
+    wss.once('connection', (ws) => {
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw));
+        msgs.push(m);
+        if (m.event !== 'getGlobalSettings') return;
+        ws.send(JSON.stringify({ event: 'didReceiveGlobalSettings', payload: { settings: { host: `127.0.0.1:${amSrv.address().port}` } } }));
+        event(ws, 'willAppear');
+        resolve(ws);
+      });
+    });
+  });
+  const dir = makeTempDir('allmind-f13b-');
+  const pluginCjs = path.join(dir, 'plugin.cjs');
+  fs.copyFileSync(path.join(ROOT, 'streamdeck/src/plugin.js'), pluginCjs);
+  const child = spawn(process.execPath, [pluginCjs, '-port', String(wss.address().port), '-pluginUUID', 'u', '-registerEvent', 'registerPlugin', '-info', '{}'], {
+    stdio: 'ignore',
+    env: { ...process.env, NODE_PATH: path.join(ROOT, 'node_modules') },
+  });
+  t.after(() => {
+    child.kill();
+    wss.close();
+    amSrv.close();
+    amSrv.closeAllConnections?.();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const ws = await ready;
+  const waitFor = async (pred, label, timeout = 2000) => {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error(`timeout waiting for ${label} (server saw: ${states.join(',')})`);
+  };
+  const title = () => [...msgs].reverse().find((m) => m.event === 'setTitle')?.payload?.title;
+  await waitFor(() => title() === '말하기', 'hello');
+  return { states, msgs, title, waitFor, send: (name) => event(ws, name), alerts: () => msgs.filter((m) => m.event === 'showAlert').length };
+}
+
+const reply = (res, status = 200) => {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: status === 200, error: status === 200 ? undefined : 'boom' }));
+};
+
+test('F13: a failed earlier down does not cancel the release of a later queued press', async (t) => {
+  let downs = 0;
+  const p = await startSignalPlugin(t, (state, res) => {
+    if (state === 'down' && ++downs === 1) return setTimeout(() => reply(res, 500), 250);
+    reply(res);
+  });
+  p.send('keyDown');
+  p.send('keyUp');
+  p.send('keyDown'); // press 2 is queued while down 1 is still in flight
+  await p.waitFor(() => p.states.length >= 3, 'second down');
+  assert.equal(p.title(), '듣는 중', 'the failure of press 1 must not unlight press 2');
+  p.send('keyUp');
+  await p.waitFor(() => p.states.length >= 4, 'release of press 2');
+  assert.deepEqual(p.states, ['down', 'up', 'down', 'up']);
+});
+
+test('F13: an explicitly rejected down sends no up', async (t) => {
+  const p = await startSignalPlugin(t, (state, res) => reply(res, 500));
+  p.send('keyDown');
+  await p.waitFor(() => p.alerts() === 1 && p.title() === '말하기', 'alert');
+  p.send('keyUp');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(p.states, ['down']);
+});
+
+test('F13: an accepted down whose response times out still gets its up', async (t) => {
+  const p = await startSignalPlugin(t, (state, res) => { if (state !== 'down') reply(res); });
+  p.send('keyDown');
+  await p.waitFor(() => p.alerts() === 1, 'timeout alert', 8000);
+  assert.equal(p.title(), '말하기', 'visual held state is cleared');
+  p.send('keyUp');
+  await p.waitFor(() => p.states.includes('up'), 'up after ambiguous down');
+});
+
+test('F13: an aborted response settles and unblocks the signal queue', async (t) => {
+  const p = await startSignalPlugin(t, (state, res) => {
+    if (state !== 'down') return reply(res);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+    res.write('{"ok":', () => setTimeout(() => res.socket.destroy(), 30));
+  });
+  p.send('keyDown');
+  await p.waitFor(() => p.alerts() === 1, 'alert after abort');
+  p.send('keyUp');
+  await p.waitFor(() => p.states.includes('up'), 'up after aborted down');
+});
+
+// ---------------------------------------------------------------------------
+// F18: the Deck heartbeat obeys the hub's busy limit
+// ---------------------------------------------------------------------------
+test('F18: an idle stalled Deck client receiving only heartbeats is dropped after 60s busy', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const bgm = new EventEmitter();
+  bgm.order = []; bgm.tracks = new Map(); bgm.media = { playing: false }; bgm.sourceOk = true; bgm.volumeDb = 0; bgm.currentId = null;
+  const sb = new EventEmitter();
+  sb.sounds = []; sb.sourceOk = true; sb.playing = null; sb.volumeDb = 0;
+  const deck = new Deck({ config: {}, bgm, soundboard: sb, markers: null, todo: null });
+  const req = new EventEmitter();
+  const res = makeFakeRes();
+  deck.attach(req, res, '0.61.4');
+  res.write = (chunk) => { res.written.push(String(chunk)); return false; }; // stalls, never drains
+  const tick = (n) => { for (let i = 0; i < n; i++) t.mock.timers.tick(15000); };
+  tick(1); // first heartbeat: busy from here
+  tick(4); // 60s busy
+  assert.ok(deck.clients.has(res), 'still within the limit');
+  tick(1);
+  assert.ok(!deck.clients.has(res), 'stalled client must be dropped');
+  assert.ok(res.destroyed);
+  req.emit('close');
+});
+
 // ---------------------------------------------------------------------------
 // F14: Auth boundary gaps in src/server.js and modules/xylem/index.js
 // ---------------------------------------------------------------------------

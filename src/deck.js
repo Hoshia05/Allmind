@@ -28,7 +28,7 @@ export class Deck {
     // Live state for the Allmind Stream Deck plugin (GET /deck/events). Separate from the dashboard's
     // SSE on purpose: a deck plugin is always connected, and must not count as "a dashboard is open".
     this.clients = new Set();
-    this._sse = createSseHub({ clients: this.clients, droppable: new Set() });
+    this._sse = createSseHub({ clients: this.clients, droppable: new Set(['ping']) });
     this.sent = { state: '', lists: '' };
     this.timer = null;
     const changed = () => this.clients.size && this._schedule();
@@ -191,9 +191,7 @@ export class Deck {
     if (!this.clients.has(res)) return;
     ping = setInterval(() => {
       if (!this.clients.has(res)) return cleanup();
-      const buffered = typeof res.writableLength === 'number' ? res.writableLength : 0;
-      if (buffered > 1024 * 1024) { cleanup(); try { res.destroy(); } catch {} return; }
-      try { res.write(': ping\n\n'); } catch { cleanup(); try { res.destroy(); } catch {} }
+      try { if (!this._sse.heartbeat(res)) cleanup(); } catch { cleanup(); try { res.destroy(); } catch {} }
     }, 15000);
     ping.unref?.();
   }
