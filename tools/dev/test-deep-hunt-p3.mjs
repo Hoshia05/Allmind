@@ -314,11 +314,21 @@ async function signIn({ saved = 'chA', lookup, owned, token = 200, config = { yo
 }
 const lookupDown = new Error('channels lookup failed');
 
+test('F23: an empty liveStreams.list preserves the saved key unused so the user can replace it', async () => {
+  await signIn({ lookup: lookupDown, owned: false, config: { youtube: {} } }, async ({ yt, login }) => {
+    await login();
+    assertHeld(yt);
+    assert.equal(yt.enabled(), false, 'an unconfirmed key must stay unused');
+    assert.match(yt.error, /스트림 키 만들기/);
+  });
+});
+
 test('F23: a failed channel lookup on another channel does not keep the old stream key', async () => {
   await signIn({ lookup: lookupDown, owned: false }, async ({ google, yt, login }) => {
     await login();
     assert.equal(google.auth.channelId, '', 'the previous channel id must not stand in for the new login');
-    assert.equal(yt.st.streamId, undefined);
+    assertHeld(yt);
+    assert.equal(yt.enabled(), false);
   });
 });
 
@@ -348,7 +358,8 @@ test('F23: while ownership cannot be checked the key is held back, not deleted, 
 test('F23: a key saved without a channel id is checked against the logged-in channel', async () => {
   await signIn({ saved: '', lookup: 'chB', owned: false }, async ({ yt, login }) => {
     await login();
-    assert.equal(yt.st.streamId, undefined);
+    assertHeld(yt);
+    assert.equal(yt.enabled(), false);
   });
   await signIn({ saved: '', lookup: 'chA', owned: true }, async ({ yt, login }) => {
     await login();
@@ -406,13 +417,14 @@ test('F23: an answer without an items list is not an answer', async () => {
   }
 });
 
-test('F23: "stream not found" from another call deletes the key only if the lookup confirms it', async () => {
-  for (const [owned, left] of [[true, 'key-of-A'], [new Error('network down'), 'key-of-A'], [false, undefined]]) {
+test('F23: "stream not found" from another call holds the key until the lookup confirms ownership', async () => {
+  for (const [owned, unverified] of [[true, false], [new Error('network down'), true], [false, true]]) {
     await signIn({ lookup: 'chA', owned, config: { youtube: {} } }, async ({ google, yt, world }) => {
       google.auth.tokens.youtube = { refresh_token: 'r' };
       world.bindError = notFound();
       await assert.rejects(yt.ensureReady('test'));
-      assert.equal(yt.st.streamId, left, `owned: ${owned}`);
+      assert.equal(yt.st.streamId, 'key-of-A', `owned: ${owned}`);
+      assert.equal(!!yt.st.unverified, unverified, `owned: ${owned}`);
     });
   }
 });
@@ -442,7 +454,8 @@ test('F23: an answer to an earlier sign-in cannot approve the key for a later on
     assert.ok(await until(() => waiting.length === 2, 2000), 'the later sign-in asks for itself');
     assertHeld(yt);
     waiting[1]({ items: [] });
-    assert.ok(await until(() => !yt.st.streamId, 2000));
+    assert.ok(await until(() => yt.error && /스트림 키 만들기/.test(yt.error), 2000));
+    assertHeld(yt);
   });
 });
 

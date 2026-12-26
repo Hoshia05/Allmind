@@ -75,7 +75,8 @@ export class YouTubeGuard extends EventEmitter {
     else check();
   }
 
-  // Only a well-formed list without the key deletes it. An error or any other answer says nothing: the key stays held.
+  // Never delete the saved key on a lookup result (even an empty list: YouTube also returns [] when the logged-in
+  // account lacks access). Keep it held (st.unverified: saved, not used) until confirmed or replaced by the user.
   async _verifyKey() {
     const id = this.st.streamId;
     const signIn = this.g.auth?.tokens?.youtube; // every sign-in makes a new one
@@ -83,7 +84,9 @@ export class YouTubeGuard extends EventEmitter {
     try { ({ items } = await this.g.api('GET', '/youtube/v3/liveStreams', { query: { part: 'id', id } })); } catch (e) { failed = e; }
     // a new key or a new sign-in meanwhile: this answer is about something else
     if (this.st.streamId !== id || this.g.auth?.tokens?.youtube !== signIn) return;
-    if (Array.isArray(items) && !items.length) return this._keyGone('저장된 스트림 키가 지금 로그인한 채널에 없어요');
+    if (Array.isArray(items) && !items.length) {
+      throw new Error('저장된 스트림 키를 지금 로그인한 채널에서 확인하지 못했어요 — 사용을 보류했고, 설정 창 → 연동에서 "스트림 키 만들기"로 새로 바꿀 수 있어요');
+    }
     if (!Array.isArray(items) || !items.some((x) => x?.id === id)) {
       throw new Error(`스트림 키가 지금 로그인한 채널 것인지 확인하지 못했어요 (${failed?.message || 'YouTube 응답이 이상해요'})`);
     }
