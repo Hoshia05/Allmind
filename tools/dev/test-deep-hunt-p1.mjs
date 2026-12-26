@@ -121,30 +121,42 @@ test('F1: Drive chunk PUT bounds retries on persistent 429 when _resumeOffset re
   });
   drive.folderId = 'folder1';
   clearInterval(drive.timer);
+  const stopTimers = () => {
+    clearInterval(drive.timer);
+    if (drive._retryTimer) { clearTimeout(drive._retryTimer); drive._retryTimer = null; }
+  };
   const donePromise = new Promise((resolve) => {
     const check = () => {
       const it = drive.items.find((i) => i.local === video);
       if (it && it.retries >= 1 && !drive.running) {
         drive.off('change', check);
-        drive.kick = () => {};
         resolve(it);
       }
     };
     drive.on('change', check);
   });
   t.after(async () => {
-    drive.kick = () => {};
-    clearInterval(drive.timer);
+    stopTimers();
     drive.items = drive.items.filter((i) => i.local !== video);
     saveStateNow('uploads', { folderId: drive.folderId, items: drive.items });
     for (let w = 0; w < 50 && drive.running; w++) await new Promise((r) => setTimeout(r, 10));
+    stopTimers();
   });
 
   drive.add({ video, durationMs: 600000, wasLive: true, title: 'test' });
-  const item = await Promise.race([
-    donePromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out waiting for backoff (dataPuts=${dataPuts}, probes=${statusProbes})`)), 2000)),
-  ]);
+  let raceTimer;
+  let item;
+  try {
+    item = await Promise.race([
+      donePromise,
+      new Promise((_, reject) => {
+        raceTimer = setTimeout(() => reject(new Error(`timed out waiting for backoff (dataPuts=${dataPuts}, probes=${statusProbes})`)), 2000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(raceTimer);
+    stopTimers();
+  }
 
   assert.ok(dataPuts <= 5, `expected bounded chunk PUTs (<=5), got ${dataPuts} (probes=${statusProbes})`);
   assert.equal(drive.running, false, 'drive.running should be released after transient retry exhaustion');
@@ -219,11 +231,13 @@ test('F1b: Drive chunk PUT resets retry budget when _resumeOffset advances offse
   drive.folderId = 'folder1';
   clearInterval(drive.timer);
   t.after(async () => {
-    drive.kick = () => {};
     clearInterval(drive.timer);
+    if (drive._retryTimer) { clearTimeout(drive._retryTimer); drive._retryTimer = null; }
     drive.items = drive.items.filter((i) => i.local !== video);
     saveStateNow('uploads', { folderId: drive.folderId, items: drive.items });
     for (let w = 0; w < 50 && drive.running; w++) await new Promise((r) => setTimeout(r, 10));
+    clearInterval(drive.timer);
+    if (drive._retryTimer) { clearTimeout(drive._retryTimer); drive._retryTimer = null; }
   });
 
   drive.add({ video, durationMs: 600000, wasLive: true, title: 'progress' });
@@ -683,4 +697,92 @@ test('F5b: restart with saveChat flipped true -> false preserves existing temp f
   const saved = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
   assert.equal(saved.chat?.length, 1, 'saved chat entry must remain intact');
   assert.equal(saved.chat[0].text, 'important chat line');
+});
+
+test('F5c: restart with saveChat flipped true -> false preserves saved chat after adding a mark and finishing', async (t) => {
+  const { obs, video } = makeMarkersRig(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T10:00:00Z') });
+
+  const a = new Markers(obs, { saveChat: true });
+  a.setStreaming(true);
+  const first = video('chatmark');
+  await a._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: first });
+  a.addChat({ kind: 'chat', nick: 'viewer', text: 'keep me across mark' });
+  a._save(a.cur);
+  const tmpFile = a.cur.savedAt;
+  assert.ok(tmpFile && fs.existsSync(tmpFile), 'temp markers file with chat must exist before restart');
+  a._stopTimer();
+
+  // Restart with saveChat flipped false, add a new mark (triggers _save), then stop (triggers _finish).
+  t.mock.timers.setTime(Date.now() + 60000);
+  obs.duration = 60000;
+  const b = new Markers(obs, { saveChat: false });
+  obs.connected = true;
+  await b._sync();
+  await b.mark('funny moment');
+  b.addChat({ kind: 'chat', nick: 'viewer2', text: 'should not be appended' });
+
+  const midSaved = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  assert.equal(midSaved.markers.length, 1, 'new mark should be saved to temp file');
+  assert.equal(midSaved.chat?.length, 1, 'pre-existing saved chat must survive mark _save()');
+  assert.equal(midSaved.chat[0].text, 'keep me across mark');
+
+  await b._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: first });
+  await new Promise((r) => setTimeout(r, 50));
+
+  const finalFile = first.replace(/\.mp4$/, '.markers.json');
+  assert.ok(fs.existsSync(finalFile), 'final markers file must be written');
+  const finalSaved = JSON.parse(fs.readFileSync(finalFile, 'utf8'));
+  assert.equal(finalSaved.version, 2, 'final markers file with preserved chat must keep version 2');
+  assert.equal(finalSaved.markers.length, 1);
+  assert.equal(finalSaved.markers[0].label, 'funny moment');
+  assert.equal(finalSaved.chat?.length, 1, 'pre-existing saved chat must survive _finish()');
+  assert.equal(finalSaved.chat[0].text, 'keep me across mark');
+});
+
+test('F5d: restart with saveChat flipped true -> false preserves saved chat across split-part metadata save', async (t) => {
+  const { obs, video } = makeMarkersRig(t);
+  const hour = 3600000;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T10:00:00Z') });
+
+  const a = new Markers(obs, { saveChat: true });
+  a.setStreaming(true);
+  const first = video('split1');
+  await a._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath: first });
+
+  t.mock.timers.setTime(Date.now() + hour);
+  obs.duration = hour;
+  const second = video('split2');
+  const splitDone = once(a, 'split');
+  obs.emit('RecordFileChanged', { newOutputPath: second });
+  await splitDone;
+  await new Promise((r) => setImmediate(r));
+  a.addChat({ kind: 'chat', nick: 'viewer', text: 'part2 saved chat' });
+  a._save(a.cur);
+  const tmpFile = a.cur.savedAt;
+  assert.ok(tmpFile && fs.existsSync(tmpFile), 'Part 2 temp markers file with chat must exist before restart');
+  a._stopTimer();
+
+  // Restart with saveChat flipped false and trigger a split-part metadata save (part > 1, no marks).
+  t.mock.timers.setTime(Date.now() + 60000);
+  obs.duration = hour + 60000;
+  const b = new Markers(obs, { saveChat: false });
+  obs.connected = true;
+  await b._sync();
+  assert.equal(b.part(), 2, 'recovered recording must preserve part === 2');
+  b.holdTitle();
+  b._save(b.cur);
+
+  const afterMetaSave = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  assert.equal(afterMetaSave.version, 2, 'split-part metadata save must keep version 2 when chat exists');
+  assert.equal(afterMetaSave.allmind?.part, 2, 'split-part metadata save must preserve part 2');
+  assert.equal(afterMetaSave.chat?.length, 1, 'split-part metadata save must preserve pre-existing saved chat');
+  assert.equal(afterMetaSave.chat[0].text, 'part2 saved chat');
+
+  await b._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath: first });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(tmpFile), 'temp file with saved chat must remain after stopping without new marks');
+  const afterStop = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+  assert.equal(afterStop.chat?.length, 1);
+  assert.equal(afterStop.chat[0].text, 'part2 saved chat');
 });
