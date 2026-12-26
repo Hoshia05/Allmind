@@ -84,7 +84,7 @@ export function clientKey(req) {
   return validIp(h['cf-connecting-ip']) || validIp(sock) || sock.slice(0, 64);
 }
 
-export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxPerClient = MAX_PER_CLIENT, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, log = () => {}, now = Date.now } = {}) {
+export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxLive = 200, maxPerClient = MAX_PER_CLIENT, maxBuffer = 256 * 1024, maxPostInflight = POST_INFLIGHT, postBodyMs = POST_BODY_MS, drainMs = 500, log = () => {}, now = Date.now } = {}) {
   let server = null;
   let token = '';
   let routes = new Map();
@@ -283,10 +283,28 @@ export function createPublicPage({ port = DEFAULT_PORT, host = '127.0.0.1', maxL
       token = '';
       routes = new Map();
       post = null;
-      for (const [res, drop] of [...live]) { drop(); try { res.end(); } catch {} }
+      const open = [...live];
       live.clear();
-      if (!srv) return Promise.resolve();
-      return new Promise((resolve) => { srv.close(() => resolve()); srv.closeAllConnections?.(); });
+      if (!srv) {
+        for (const [res, drop] of open) { drop(); try { res.end(); } catch {} }
+        return Promise.resolve();
+      }
+      if (!open.length) {
+        return new Promise((resolve) => { srv.close(() => resolve()); srv.closeAllConnections?.(); });
+      }
+      for (const [res, drop] of open) {
+        drop();
+        if (!res.writableEnded && !res.destroyed) {
+          res.once('finish', () => srv.closeIdleConnections?.());
+          try { res.end(); } catch {}
+        }
+      }
+      srv.closeIdleConnections?.();
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { srv.closeAllConnections?.(); }, drainMs);
+        timer.unref?.();
+        srv.close(() => { clearTimeout(timer); resolve(); });
+      });
     },
     // one event to every live viewer (the module decides what the viewers may see)
     broadcast(event, data) {

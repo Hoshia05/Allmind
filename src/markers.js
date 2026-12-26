@@ -114,6 +114,7 @@ export class Markers extends EventEmitter {
       if (this.cur === next && !next.done) next.obsOffset = st.outputActive ? st.outputDuration : 0;
     } catch { if (this.cur === next) next.obsOffset = 0; }
     next.dirty = true; // (offset + name go into the in-progress file)
+    if (this.cur === next && !next.done) this._save(next);
     this._log('split', `part ${part} closed → part ${next.part} (${path.basename(newOutputPath)}), OBS clock at the cut ${next.obsOffset}`);
   }
   // resolves once the next 'split' happened (or rejects after ms)
@@ -354,7 +355,12 @@ export class Markers extends EventEmitter {
     this._closeGap(r, true);
     r.outputPath = outputPath || r.outputPath || this._guessVideo(r);
     const chatCount = r.chat.filter((c) => c.type !== 'gap').length;
-    if (!r.marks.length && !chatCount) { this._finished(r); this.emit('change'); return; }
+    if (!r.marks.length && !chatCount) {
+      if (r.savedAt) { fs.rm(r.savedAt, { force: true }, () => {}); r.savedAt = null; }
+      this._finished(r);
+      this.emit('change');
+      return;
+    }
     const tmp = r.dir && path.join(r.dir, r.tmpFile);
     if (r.outputPath) {
       const p = path.parse(r.outputPath);
@@ -516,7 +522,7 @@ export class Markers extends EventEmitter {
   }
 
   _save(r) {
-    if (!r.marks.length && !r.chat.some((c) => c.type !== 'gap')) return; // nothing worth a file yet
+    if (!r.marks.length && !r.chat.some((c) => c.type !== 'gap') && !(!r.done && r.part > 1)) return; // nothing worth a file yet
     const target = r.done ? r.file : r.savedAt || (r.dir ? path.join(r.dir, r.tmpFile) : null);
     if (target && this._write(r, target)) { r.savedAt = target; return; }
     // recording folder unknown or not writable: keep a copy in Allmind's data folder

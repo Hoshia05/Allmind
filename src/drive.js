@@ -436,7 +436,11 @@ export class DriveUploader extends EventEmitter {
           try {
             const off = await this._resumeOffset(i);
             if (off >= i.size) return { status: 200, json: async () => ({}) };
-            return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
+            if (off !== i.offset) return { status: 308, headers: new Headers(off ? { range: `bytes=0-${off - 1}` } : {}) };
+            // No forward progress: continue bounded outer retry backoff instead of looping at attempt=0.
+            if (probe >= 4) throw Object.assign(new Error(`네트워크 오류: ${e.message}`), { status: e.status, transient: true, cause: e });
+            attempt = probe;
+            break;
           } catch (re) {
             if (!isTransientError(re)) throw re;
             if (probe >= 4) throw Object.assign(new Error(`네트워크 오류: ${re.message}`), { transient: true, cause: re });
