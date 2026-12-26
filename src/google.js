@@ -140,9 +140,12 @@ export class Google extends EventEmitter {
     this.error = null;
     if (p.group === 'youtube') {
       // Which YouTube channel this is, to show in the settings window.
+      // nothing from the previous sign-in may stand in for this one: '' = not known
+      this.auth.account = '';
+      this.auth.channelId = '';
       try {
         const ch = await this.api('GET', '/youtube/v3/channels', { query: { part: 'snippet', mine: 'true' } });
-        this.auth.account = ch.items?.[0]?.snippet?.title || this.auth.account || '';
+        this.auth.account = ch.items?.[0]?.snippet?.title || '';
         this.auth.channelId = ch.items?.[0]?.id || '';
       } catch {}
     }

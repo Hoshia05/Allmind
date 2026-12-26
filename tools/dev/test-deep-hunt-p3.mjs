@@ -284,6 +284,104 @@ test('F23: YouTube sign-in to another channel forgets the old stream key even wh
   } finally { globalThis.fetch = prevFetch; }
 });
 
+// A real Google + YouTubeGuard pair with a stand-in for Google's servers. `lookup`: the channel id the sign-in reports
+// (an Error = the lookup throws). `owned`: does the logged-in channel have the saved stream key (an Error = can't tell).
+async function signIn({ saved = 'chA', lookup, owned, token = 200, config = { youtube: { enabled: false } } }, fn) {
+  const { Google } = await import('../../src/google.js');
+  const { YouTubeGuard } = await import('../../src/youtube.js');
+  const google = new Google({ google: { clientId: 'i', clientSecret: 's', tokenUrl: 'http://google.invalid/token' } });
+  google._save = () => {};
+  google.auth = { account: 'A', channelId: 'chA', tokens: {} };
+  const world = { owned, asked: 0 };
+  google.api = async (method, url) => {
+    if (url === '/youtube/v3/channels') { if (lookup instanceof Error) throw lookup; return { items: [{ id: lookup, snippet: { title: lookup } }] }; }
+    if (url === '/youtube/v3/liveStreams') { world.asked++; if (world.owned instanceof Error) throw world.owned; return { items: world.owned ? [{ id: 'key-of-A' }] : [] }; }
+    return { items: [] };
+  };
+  const yt = new YouTubeGuard(google, config, { getTitle: () => '' });
+  yt._save = () => {};
+  yt.st = { streamId: 'key-of-A', ...(saved ? { channelId: saved } : {}) };
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify(token === 200 ? { refresh_token: 'r', access_token: 'a' } : { error: 'invalid_grant' }), { status: token });
+  const login = async (reply = { code: 'c' }) => {
+    const state = new URL(google.loginUrl('http://127.0.0.1/cb')).searchParams.get('state');
+    await google.callback({ state, ...reply });
+    await sleep(20);
+  };
+  try { await fn({ google, yt, world, login, config }); } finally { globalThis.fetch = prevFetch; }
+}
+const lookupDown = new Error('channels lookup failed');
+
+test('F23: a failed channel lookup on another channel does not keep the old stream key', async () => {
+  await signIn({ lookup: lookupDown, owned: false }, async ({ google, yt, login }) => {
+    await login();
+    assert.equal(google.auth.channelId, '', 'the previous channel id must not stand in for the new login');
+    assert.equal(yt.st.streamId, undefined);
+  });
+});
+
+test('F23: a failed channel lookup keeps a key the logged-in channel really has', async () => {
+  await signIn({ lookup: lookupDown, owned: true }, async ({ yt, login }) => {
+    await login();
+    assert.equal(yt.st.streamId, 'key-of-A');
+    assert.ok(!yt.st.unverified);
+  });
+});
+
+test('F23: while ownership cannot be checked the key is held back, not deleted, and checked again later', async () => {
+  await signIn({ lookup: lookupDown, owned: new Error('network down'), config: { youtube: {} } }, async ({ yt, world, login, config }) => {
+    await login();
+    assert.equal(yt.st.streamId, 'key-of-A');
+    assert.equal(yt.enabled(), false, 'an unconfirmed key is not used');
+    assert.match(yt.error, /확인하지 못했어요/);
+    await assert.rejects(yt.setTitle('t'), /확인하지 못했어요/);
+    world.owned = true;
+    config.youtube.enabled = false; // only the check itself matters here
+    await yt.ensureReady('retry');
+    assert.ok(!yt.st.unverified);
+    assert.equal(yt.st.streamId, 'key-of-A');
+  });
+});
+
+test('F23: a key saved without a channel id is checked against the logged-in channel', async () => {
+  await signIn({ saved: '', lookup: 'chB', owned: false }, async ({ yt, login }) => {
+    await login();
+    assert.equal(yt.st.streamId, undefined);
+  });
+  await signIn({ saved: '', lookup: 'chA', owned: true }, async ({ yt, login }) => {
+    await login();
+    assert.equal(yt.st.streamId, 'key-of-A');
+    assert.equal(yt.st.channelId, 'chA', 'remembered for next time');
+  });
+});
+
+test('F23: signing in to the same channel again keeps the key without asking YouTube about it', async () => {
+  await signIn({ lookup: 'chA', owned: false }, async ({ yt, world, login }) => {
+    await login();
+    assert.equal(yt.st.streamId, 'key-of-A');
+    assert.ok(!yt.st.unverified);
+    assert.equal(world.asked, 0);
+  });
+});
+
+test('F23: a failed or canceled sign-in and a token refresh leave the key alone', async () => {
+  await signIn({ saved: '', lookup: 'chB', owned: false, token: 400 }, async ({ google, yt, login }) => {
+    await assert.rejects(login());
+    await assert.rejects(login({ error: 'access_denied' }));
+    google.auth.tokens.youtube = { refresh_token: 'r' };
+    await assert.rejects(google.token('youtube'));
+    assert.deepEqual(yt.st, { streamId: 'key-of-A' });
+    assert.equal(google.auth.channelId, 'chA');
+  });
+  await signIn({ saved: '', lookup: 'chB', owned: false }, async ({ google, yt, world }) => {
+    google.auth.tokens.youtube = { refresh_token: 'r' };
+    await google.token('youtube');
+    await sleep(20);
+    assert.deepEqual(yt.st, { streamId: 'key-of-A' });
+    assert.equal(world.asked, 0);
+  });
+});
+
 // ---------- F25 ----------
 const LONG_URL = `https://poker.example.com/${'a'.repeat(300)}/`;
 const vote = (now) => ({ now, phase: 'hand', handNo: 1, hands: 10, street: 'flop', actionNo: 1, hasHand: true, button: 'team', toAct: 'team', me: null, board: [], pot: 40, stacks: { team: 180, stan: 180 }, bets: {}, rebuys: {}, sound: { on: false }, vote: { endsAt: now + 15000, total: 0, counts: {}, options: ['check', 'fold'] }, fairness: revealedHand, fairnessLog: [revealedHand] });

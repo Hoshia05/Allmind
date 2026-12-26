@@ -48,18 +48,47 @@ export class YouTubeGuard extends EventEmitter {
     this.busy = null;
     this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     this._lastRecoverAt = 0;
-    google.on('youtube-login', () => {
-      // logged in to a different channel: the saved key/broadcast belong to the old one
-      const ch = google.auth?.channelId;
-      if (ch && this.st.streamId && this.st.channelId && this.st.channelId !== ch) this._keyGone('다른 채널로 로그인했어요');
-    });
+    google.on('youtube-login', () => this._onSignIn());
     google.on('login', () => this.ensureReady('login').catch(() => {}));
+  }
+
+  // A new YouTube sign-in: is the saved key still this channel's? Ids that are both known answer it. Otherwise the key is
+  // held back (st.unverified: kept, not used) until YouTube says whether the logged-in channel has it.
+  _onSignIn() {
+    if (!this.st.streamId) return;
+    const ch = this.g.auth?.channelId;
+    if (ch && this.st.channelId) {
+      if (ch !== this.st.channelId) return this._keyGone('다른 채널로 로그인했어요');
+      delete this.st.unverified;
+      return this._save();
+    }
+    this.st.unverified = true;
+    this.elsewhere = null;
+    this._save();
+    const check = () => this.ensureReady('channel check').catch(() => {});
+    if (this.busy) this.busy.then(check, check); // that one started before this sign-in
+    else check();
+  }
+
+  async _verifyKey() {
+    const id = this.st.streamId;
+    let r;
+    try {
+      r = await this.g.api('GET', '/youtube/v3/liveStreams', { query: { part: 'id', id } });
+    } catch (e) {
+      throw Object.assign(new Error(`스트림 키가 지금 로그인한 채널 것인지 확인하지 못했어요 (${e.message})`), { reason: e.reason });
+    }
+    if (this.st.streamId !== id) return; // a new key was made meanwhile
+    if (!r.items?.length) return this._keyGone('저장된 스트림 키가 지금 로그인한 채널에 없어요');
+    this.st.channelId = this.g.auth?.channelId || '';
+    delete this.st.unverified;
+    this._save();
   }
 
   get cfg() { return this.config.youtube || {}; }
   privacy() { return RANK[this.cfg.privacy] !== undefined ? this.cfg.privacy : 'private'; }
   _tooPublic(b) { return (RANK[b?.status?.privacyStatus] ?? 0) > RANK[this.privacy()]; }
-  enabled() { return this.cfg.enabled !== false && this.g.has('youtube') && !!this.st.streamId; }
+  enabled() { return this.cfg.enabled !== false && this.g.has('youtube') && !!this.st.streamId && !this.st.unverified; }
 
   status() {
     return {
@@ -107,6 +136,7 @@ export class YouTubeGuard extends EventEmitter {
     this.st.streamId = s.id;
     this.st.channelId = this.g.auth?.channelId || '';
     this.st.broadcastId = null;
+    delete this.st.unverified; // just made on this channel
     this._save();
     console.log(`[youtube] created stream key ${s.id}`);
     await this.ensureReady('new key').catch(() => {});
@@ -144,8 +174,9 @@ export class YouTubeGuard extends EventEmitter {
   }
 
   async _ensureReady(why) {
-    if (!this.enabled()) return null;
     try {
+      if (this.st.unverified && this.g.has('youtube')) await this._verifyKey();
+      if (!this.enabled()) return null;
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
       const life = b?.status?.lifeCycleStatus;
       const usableStandby = b && (life === 'live' || life === 'liveStarting' || (READY.has(life) && (this.streaming || b.contentDetails?.enableAutoStart !== false)));
@@ -252,6 +283,7 @@ export class YouTubeGuard extends EventEmitter {
 
   // 방송 준비 panel: set the archive title now (ready or already live).
   async setTitle(title, full = '') {
+    if (this.st.unverified) await this.ensureReady('title');
     if (!this.enabled()) return { skipped: true };
     let b = await this.ensureReady('title');
     const t = (full || fillTemplate(this.cfg.titleTemplate || '{date} - {title}', { date: new Date(), title })).slice(0, 100);
@@ -347,6 +379,7 @@ export class YouTubeGuard extends EventEmitter {
   }
 
   async check() {
+    if (this.st.unverified && this.streaming) await this.ensureReady('channel check');
     if (!this.enabled() || !this.streaming || this.splitting) return;
     const b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
     if (!b) { await this.ensureReady('missing'); return; }
