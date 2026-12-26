@@ -149,6 +149,8 @@ export class Google extends EventEmitter {
     this._save();
     console.log(`[google] ${p.group} signed in${this.auth.account ? ` (${this.auth.account})` : ''}`);
     this.emit('change');
+    // told apart from 'login': the Drive step may still be canceled, and the YouTube channel has already changed
+    if (p.group === 'youtube') this.emit('youtube-login');
     if (p.rest.length) return { next: this._authUrl(p.rest[0], p.redirect, p.rest.slice(1)) };
     this.emit('login');
     return { next: null };

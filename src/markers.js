@@ -20,6 +20,7 @@
 // the only OBS requests are one GetRecordStatus per press (plus one on connect)
 // and, while recording, one GetRecordStatus per minute to catch clock drift.
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -551,10 +552,11 @@ export class Markers extends EventEmitter {
       const tmp = file + '.tmp';
       const o = this._json(r);
       const chat = o.chat;
-      if (chat) o.chat = '@@CHAT@@';
+      const slot = `@@CHAT-${randomUUID()}@@`; // unguessable, so no label or title can be taken for it
+      if (chat) o.chat = slot;
       let text = JSON.stringify(o, null, 2);
       // one chat item per line: keeps the file small and readable
-      if (chat) text = text.replace('"@@CHAT@@"', () => (chat.length ? `[\n    ${chat.map((c) => JSON.stringify(c)).join(',\n    ')}\n  ]` : '[]'));
+      if (chat) text = text.replace(`"${slot}"`, () => (chat.length ? `[\n    ${chat.map((c) => JSON.stringify(c)).join(',\n    ')}\n  ]` : '[]'));
       fs.writeFileSync(tmp, text);
       fs.renameSync(tmp, file);
       r.dirty = false;

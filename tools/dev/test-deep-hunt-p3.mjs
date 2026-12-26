@@ -1,0 +1,359 @@
+// Regression tests for the Allmind deep-hunt P3 findings: F19, F20, F21, F22, F23, F25.
+//   node --test tools/dev/test-deep-hunt-p3.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import * as esbuild from 'esbuild';
+import { WebSocketServer } from 'ws';
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tempDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+const DATA = tempDir('allmind-p3-data-');
+process.env.ALLMIND_DATA = DATA;
+process.on('exit', () => fs.rmSync(DATA, { recursive: true, force: true }));
+async function until(fn, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return true; await sleep(10); }
+  return false;
+}
+
+// ---------- minimal DOM: elements built by createElement, or parsed from innerHTML ----------
+function fakeDom() {
+  const doc = {};
+  const match = (el, sel) => {
+    const attr = /\[([\w-]+)(?:="([^"]*)")?\]/.exec(sel);
+    const bare = sel.replace(/\[.*\]/, '');
+    const [, tag, id, cls] = /^([a-z]*)(?:#([\w-]+))?(?:\.([\w-]+))?$/i.exec(bare) || [];
+    if (tag && el.tagName !== tag.toUpperCase()) return false;
+    if (id && el.id !== id) return false;
+    if (cls && !el.className.split(/\s+/).includes(cls)) return false;
+    return !attr || (attr[2] === undefined ? el.attrs.has(attr[1]) : el.attrs.get(attr[1]) === attr[2]);
+  };
+  class El {
+    constructor(tag = 'div') {
+      Object.assign(this, { tagName: tag.toUpperCase(), children: [], parentNode: null, attrs: new Map(), dataset: {}, className: '', id: '', value: '', hidden: false, disabled: false, listeners: {}, text: '', writes: 0 });
+      this.style = { setProperty() {} };
+      this.classList = { toggle: () => {}, add: () => {}, remove: () => {} };
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, v);
+      if (k === 'id') this.id = v;
+      if (k === 'class') this.className = v;
+      if (k === 'hidden') this.hidden = true;
+      if (k.startsWith('data-')) this.dataset[k.slice(5)] = v;
+    }
+    append(...nodes) { for (const n of nodes) { if (typeof n === 'string') this.text += n; else { n.parentNode = this; this.children.push(n); } } }
+    insertBefore(n, ref) { n.remove(); n.parentNode = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, n); }
+    remove() { const list = this.parentNode?.children; if (list) list.splice(list.indexOf(this), 1); this.parentNode = null; }
+    replaceChildren(...nodes) { this.children = []; this.text = ''; this.html = undefined; this.append(...nodes); }
+    contains(n) { for (let c = n; c; c = c.parentNode) if (c === this) return true; return false; }
+    get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); }
+    set textContent(v) { this.children = []; this.text = String(v); }
+    get innerHTML() { return this.html ?? this.textContent; }
+    set innerHTML(v) {
+      this.html = String(v);
+      this.writes++;
+      this.children = [];
+      this.text = '';
+      const stack = [this];
+      for (const m of this.html.matchAll(/<\/([\w-]+)\s*>|<([\w-]+)([^>]*)>|([^<]+)/g)) {
+        if (m[1]) { while (stack.length > 1 && stack.pop().tagName !== m[1].toUpperCase()); continue; }
+        if (m[4]) { stack.at(-1).text += m[4]; continue; }
+        const n = new El(m[2]);
+        for (const a of m[3].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) n.setAttribute(a[1], a[2] ?? '');
+        stack.at(-1).append(n);
+        if (!/^(input|br|img|hr)$/i.test(m[2]) && !m[3].endsWith('/')) stack.push(n);
+      }
+    }
+    querySelectorAll(sel) {
+      if (sel.startsWith(':scope > ')) return this.children.filter((c) => match(c, sel.slice(9)));
+      return this.children.flatMap((c) => [...(match(c, sel) ? [c] : []), ...c.querySelectorAll(sel)]);
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    closest(sel) { for (let c = this; c; c = c.parentNode) if (match(c, sel)) return c; return null; }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+    click() {
+      for (let c = this; c; c = c.parentNode) {
+        const ev = { type: 'click', target: this };
+        c.onclick?.(ev);
+        for (const fn of c.listeners.click || []) fn(ev);
+      }
+    }
+    focus() {}
+  }
+  doc.body = new El('body');
+  doc.activeElement = doc.body;
+  doc.createElement = (tag) => new El(tag);
+  doc.getElementById = (id) => doc.body.querySelector(`#${id}`);
+  return { doc, El };
+}
+function fakeEventSources(list) {
+  return class {
+    constructor() { this.fns = {}; list.push(this); }
+    addEventListener(type, fn) { this.fns[type] = fn; }
+    close() {}
+    emit(type, data) { this.fns[type]?.({ data: JSON.stringify(data) }); }
+  };
+}
+
+const COMMIT = 'a'.repeat(64);
+const revealedHand = { handNo: 2, commit: COMMIT, short: COMMIT.slice(0, 12), outcome: null, reveal: { salt: 's', deck: '2c 3c' } };
+
+// ---------- F19 ----------
+test('F19: 접기 collapses the fairness card on the ended screen, and 자세히 opens it again', () => {
+  const { doc, El } = fakeDom();
+  const app = new El('main');
+  app.setAttribute('id', 'app');
+  doc.body.append(app);
+  const sources = [];
+  const ctx = vm.createContext({
+    document: doc, window: {}, navigator: {}, EventSource: fakeEventSources(sources), TextEncoder,
+    fetch: async () => ({ ok: true, status: 200 }), setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/xylem/poker-team.js'), 'utf8'), ctx);
+  sources[0].emit('state', {
+    now: Date.now(), phase: 'ended', handNo: 2, hands: 10, session: { over: true, winner: 'team' }, stacks: { team: 200, stan: 0 },
+    bets: {}, rebuys: {}, board: [], fairness: revealedHand, fairnessLog: [revealedHand],
+  });
+  sources[0].emit('end', { reason: 'over' });
+  assert.ok(app.querySelector('.fairness-body'), 'revealed hands start expanded on the ended screen');
+  app.querySelector('.fairness-btn').click();
+  assert.equal(app.querySelector('.fairness-body'), null, '접기 must collapse the card');
+  assert.equal(app.querySelector('.fairness-btn').textContent, '자세히');
+  app.querySelector('.fairness-btn').click();
+  assert.ok(app.querySelector('.fairness-body'), '자세히 must open it again');
+});
+
+// ---------- F20 ----------
+async function withPlugin(fn) {
+  const dir = tempDir('allmind-p3-sd-');
+  const out = path.join(dir, 'plugin.cjs');
+  await esbuild.build({ entryPoints: [path.join(ROOT, 'streamdeck/src/plugin.js')], outfile: out, bundle: true, platform: 'node', format: 'cjs', external: ['bufferutil', 'utf-8-validate'], logLevel: 'silent' });
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(wss, 'listening');
+  const connected = once(wss, 'connection');
+  let log = '';
+  const child = spawn(process.execPath, [out, '-port', String(wss.address().port), '-pluginUUID', 'p', '-registerEvent', 'registerPlugin', '-info', '{}']);
+  child.stdout.on('data', (d) => { log += d; });
+  try {
+    const [ws] = await connected;
+    ws.on('error', () => {});
+    const got = [];
+    ws.on('message', (m) => got.push(JSON.parse(m)));
+    const say = (o) => ws.send(JSON.stringify(o));
+    const infos = () => got.filter((m) => m.event === 'sendToPropertyInspector').map((m) => m.payload);
+    await fn({ say, got, infos, log: () => log });
+  } finally {
+    child.kill();
+    wss.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const appear = { event: 'willAppear', context: 'k1', action: 'com.hoshia.allmind.bgm', payload: { settings: {} } };
+async function fakeAllmind() {
+  const open = new Set();
+  const { createServer } = await import('node:http');
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('event: hello\ndata: {"app":"allmind","version":"0.61.4"}\n\n');
+    open.add(res);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { host: `127.0.0.1:${server.address().port}`, close: () => { for (const r of open) r.destroy(); server.close(); } };
+}
+
+test('F20: a malformed host reports an error to the settings page instead of throwing', async () => {
+  await withPlugin(async ({ say, infos, log }) => {
+    say({ event: 'didReceiveGlobalSettings', payload: { settings: {} } });
+    say(appear);
+    say({ event: 'sendToPlugin', context: 'k1', payload: { type: 'global', host: '192.168.0.10 :8080', key: '' } });
+    assert.ok(await until(() => infos().some((p) => !p.up && /주소/.test(p.error)), 3000), `no address error; last: ${JSON.stringify(infos().at(-1))}\n${log()}`);
+    say({ event: 'keyDown', context: 'k1', payload: { settings: {} } });
+    await sleep(300);
+    assert.doesNotMatch(log(), /uncaught|ERR_INVALID_URL|Invalid URL/);
+  });
+});
+
+test('F20: saving a new host drops the green "연결됨" at once', async () => {
+  const allmind = await fakeAllmind();
+  const silent = await (async () => { const net = await import('node:net'); const s = net.createServer((c) => c.on('error', () => {})); /* reset when the plugin is killed */ s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s; })();
+  try {
+    await withPlugin(async ({ say, infos }) => {
+      say({ event: 'didReceiveGlobalSettings', payload: { settings: { host: allmind.host } } });
+      say(appear);
+      assert.ok(await until(() => infos().some((p) => p.up)), 'connected to the first host');
+      const before = infos().length;
+      say({ event: 'sendToPlugin', context: 'k1', payload: { type: 'global', host: `127.0.0.1:${silent.address().port}`, key: '' } });
+      assert.ok(await until(() => infos().length > before));
+      assert.equal(infos().slice(before).some((p) => p.up), false, 'the new host has not answered yet');
+    });
+  } finally { allmind.close(); silent.close(); }
+});
+
+// ---------- F21 ----------
+async function uploadOnce({ bytes, onStart }) {
+  const { DriveUploader } = await import('../../src/drive.js');
+  const dir = tempDir('allmind-p3-drive-');
+  const video = path.join(dir, 'rec.mp4');
+  fs.writeFileSync(video, Buffer.alloc(bytes, 1));
+  const puts = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (init.method === 'POST') { onStart?.(video); return new Response('', { status: 200, headers: { location: 'http://drive.invalid/session' } }); }
+    puts.push(init.headers['Content-Range']);
+    return new Response('', { status: 400 });
+  };
+  const google = Object.assign(new EventEmitter(), { has: () => true, token: async () => 't', api: async () => ({ id: 'folder' }), cfg: {}, apiBase: 'http://drive.invalid' });
+  const drive = new DriveUploader(google, {}, { busy: () => false });
+  drive.items = [];
+  try {
+    drive.add({ video, durationMs: 600000, wasLive: true });
+    const item = drive.items.at(-1);
+    assert.ok(await until(() => item.status === 'error' || item.status === 'done'), `status stayed ${item.status}`);
+    return { item, puts };
+  } finally {
+    globalThis.fetch = prevFetch;
+    clearTimeout(drive._retryTimer);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('F21: a 0-byte recording ends with a clear error and no invalid Content-Range', async () => {
+  const { item, puts } = await uploadOnce({ bytes: 0 });
+  assert.deepEqual(puts, []);
+  assert.equal(item.status, 'error');
+  assert.match(item.error, /비어/);
+});
+
+test('F21: a recording truncated during the upload is not sent as a negative or short range', async () => {
+  for (const left of [0, 40]) {
+    const { item, puts } = await uploadOnce({ bytes: 100, onStart: (video) => fs.truncateSync(video, left) });
+    assert.deepEqual(puts, [], `left ${left}`);
+    assert.equal(item.status, 'error');
+    assert.match(item.error, /줄었/);
+  }
+});
+
+// ---------- F22 ----------
+test('F22: a marker label "@@CHAT@@" keeps the markers file schema', async () => {
+  const { Markers } = await import('../../src/markers.js');
+  const dir = tempDir('allmind-p3-markers-');
+  try {
+    const obs = new EventEmitter();
+    obs.connected = false;
+    const markers = new Markers(obs, { fallbackDir: dir });
+    const file = path.join(dir, 'out.markers.json');
+    const chat = [{ t: 1, type: 'chat', nick: 'n', text: 'hi' }];
+    const rec = { startedAt: new Date(), done: true, marks: [{ t: 1, label: '@@CHAT@@' }], chat, savedChat: chat };
+    markers._elapsed = () => 1000;
+    assert.ok(markers._write(rec, file));
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(j.markers[0].label, '@@CHAT@@');
+    assert.deepEqual(j.chat, chat);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- F23 ----------
+test('F23: YouTube sign-in to another channel forgets the old stream key even when the Drive step is canceled', async () => {
+  const { Google } = await import('../../src/google.js');
+  const { YouTubeGuard } = await import('../../src/youtube.js');
+  const google = new Google({ google: { clientId: 'i', clientSecret: 's', tokenUrl: 'http://google.invalid/token' } });
+  google._save = () => {};
+  google.auth = { account: 'A', channelId: 'chA', tokens: {} };
+  google.api = async () => ({ items: [{ id: 'chB', snippet: { title: 'B' } }] });
+  const yt = new YouTubeGuard(google, {}, { getTitle: () => '' });
+  yt._save = () => {};
+  yt.st = { streamId: 'key-of-A', channelId: 'chA' };
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ refresh_token: 'r', access_token: 'a' }), { status: 200 });
+  try {
+    const state = new URL(google.loginUrl('http://127.0.0.1/cb')).searchParams.get('state');
+    const { next } = await google.callback({ code: 'c', state });
+    assert.ok(next, 'the Drive consent step is still to come');
+    await assert.rejects(google.callback({ error: 'access_denied' }));
+    assert.equal(yt.st.streamId, undefined);
+    assert.match(yt.error, /다른 채널/);
+  } finally { globalThis.fetch = prevFetch; }
+});
+
+// ---------- F25 ----------
+const LONG_URL = `https://poker.example.com/${'a'.repeat(300)}/`;
+const vote = (now) => ({ now, phase: 'hand', handNo: 1, hands: 10, street: 'flop', actionNo: 1, hasHand: true, button: 'team', toAct: 'team', me: null, board: [], pot: 40, stacks: { team: 180, stan: 180 }, bets: {}, rebuys: {}, sound: { on: false }, vote: { endsAt: now + 15000, total: 0, counts: {}, options: ['check', 'fold'] }, fairness: revealedHand, fairnessLog: [revealedHand] });
+
+test('F25: the overlay layer shows the URL box when the link is too long for a QR code', async () => {
+  const { doc, El } = fakeDom();
+  const prev = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = doc;
+  globalThis.window = { setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {}, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} };
+  try {
+    const { mount } = await import('../../public/xylem/poker.layer.js');
+    const handlers = {};
+    const root = new El();
+    const layer = mount(root, { on: (ev, fn) => { handlers[ev] = fn; }, size: { w: 1280, h: 720 }, fit: 'contain', opts: { fx: 'off' }, demo: false, assetUrl: (r) => r });
+    handlers.state({ ...vote(Date.now()), vote: null, showQr: true, link: LONG_URL });
+    const all = (n) => [n.html || '', ...n.children.map(all)].join('');
+    assert.match(all(root), /class="team-link-box"/);
+    assert.doesNotMatch(all(root), /class="team-qr-wrap"/);
+    layer.unmount();
+  } finally { Object.assign(globalThis, prev); }
+});
+
+async function withPanel(view, fn) {
+  const { doc, El } = fakeDom();
+  const prev = { document: globalThis.document, EventSource: globalThis.EventSource, fetch: globalThis.fetch, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+  const sources = [], ticks = [];
+  globalThis.document = doc;
+  globalThis.EventSource = fakeEventSources(sources);
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, poker: { view, settings: { showQr: true }, presets: {}, sounds: [], publicUrl: '' } }) });
+  globalThis.setInterval = (f) => ticks.push(f);
+  globalThis.clearInterval = () => {};
+  try {
+    const { mount } = await import('../../public/xylem/poker.panel.js');
+    const el = new El();
+    doc.body.append(el);
+    const unmount = mount(el, { esc: (s) => String(s ?? ''), post: async () => ({ ok: true }), toast: () => {}, copy: () => {} });
+    await new Promise((r) => setImmediate(r));
+    fn({ el, source: sources[0], ticks, $: (id) => el.querySelector(`#${id}`) });
+    unmount();
+  } finally { Object.assign(globalThis, prev); }
+}
+
+test('F25: the panel QR button survives a link that is too long for a QR code', async () => {
+  const view = { ...vote(Date.now()), vote: null, teamLink: LONG_URL };
+  await withPanel(view, ({ $ }) => {
+    assert.doesNotThrow(() => $('pkPanelQrBtn').onclick());
+    assert.equal($('pkPanelQrBox').hidden, false);
+    assert.match($('pkPanelQrSvg').textContent, /QR/);
+    assert.equal($('pkLink').value, LONG_URL);
+    assert.match($('pkTable').textContent, /내 카드/, 'the table still renders');
+  });
+});
+
+test('F25: the panel countdown follows the server clock and ticks without rebuilding the table', async () => {
+  const realNow = Date.now;
+  let t = 1_000_000;
+  Date.now = () => t;
+  try {
+    const view = vote(t + 10000); // the server clock is 10 s ahead of this device
+    await withPanel(view, ({ $, source, ticks }) => {
+      source.emit('state', view);
+      assert.match($('pkTable').textContent, /15초/);
+      assert.equal(ticks.length, 1);
+      const writes = $('pkTable').writes;
+      const button = $('pkFairnessToggle');
+      t += 1000;
+      ticks[0]();
+      assert.equal($('pkTable').writes, writes, 'no full-table rebuild on the clock tick');
+      assert.equal($('pkFairnessToggle'), button, 'the button under the finger is the same element');
+      assert.equal($('pkVoteLeft').textContent, '14초');
+    });
+  } finally { Date.now = realNow; }
+});

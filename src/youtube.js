@@ -48,12 +48,12 @@ export class YouTubeGuard extends EventEmitter {
     this.busy = null;
     this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     this._lastRecoverAt = 0;
-    google.on('login', () => {
+    google.on('youtube-login', () => {
       // logged in to a different channel: the saved key/broadcast belong to the old one
       const ch = google.auth?.channelId;
       if (ch && this.st.streamId && this.st.channelId && this.st.channelId !== ch) this._keyGone('다른 채널로 로그인했어요');
-      this.ensureReady('login').catch(() => {});
     });
+    google.on('login', () => this.ensureReady('login').catch(() => {}));
   }
 
   get cfg() { return this.config.youtube || {}; }

@@ -23,6 +23,7 @@
   let notice = '';        // short feedback under the buttons when a tap was not accepted (too many requests, busy, stale vote)
   let noticeTimer = null;
   let fairnessOpen = false;
+  let endedOpen = null; // the viewer's own 접기/자세히 on the ended screen; until then it opens when a hand is revealed
   const verified = new Map(); // commit -> { ok, reason, dealt }
   const copyMsg = new Map();  // commit -> feedback text
   const RETRY = '잠시 후 다시 눌러 주세요';
@@ -176,7 +177,7 @@
     if (!cur) return null;
     const entries = v?.fairnessLog?.length ? v.fairnessLog : [cur];
     const revealedEntries = entries.filter((e) => e.reveal);
-    const open = isEnded ? (fairnessOpen || revealedEntries.length > 0) : fairnessOpen;
+    const open = isEnded ? (endedOpen ?? (fairnessOpen || revealedEntries.length > 0)) : fairnessOpen;
 
     const box = el('section', 'plate fairness-card');
     const head = el('div', 'fairness-head');
@@ -197,7 +198,8 @@
     const toggleBtn = el('button', 'fairness-btn', open ? '접기' : '자세히');
     toggleBtn.type = 'button';
     toggleBtn.addEventListener('click', () => {
-      fairnessOpen = !open;
+      if (isEnded) endedOpen = !open;
+      else fairnessOpen = !open;
       if (isEnded) drawEnded(ended);
       else draw();
     });

@@ -576,7 +576,10 @@ export function mount(root, api) {
     return h ? `<div class="fx-layer">${h}</div>` : '';
   }
   let qrLink = '', qrMarkup = '';
-  const qrFor = (link) => { if (link !== qrLink) { qrLink = link; qrMarkup = qrSvg(link); } return qrMarkup; };
+  const qrFor = (link) => { // '' when the link does not fit in a QR code: the URL box is shown instead
+    if (link !== qrLink) { qrLink = link; try { qrMarkup = qrSvg(link); } catch { qrMarkup = ''; } }
+    return qrMarkup;
+  };
   function consoleHtml() {
     const v = view;
     const f = v.fairness;
@@ -586,7 +589,7 @@ export function mount(root, api) {
     let linkBox = '';
     if (v.link) {
       const dispUrl = esc(v.link.replace(/^https?:\/\//, ''));
-      if (v.showQr) {
+      if (v.showQr && qrFor(v.link)) {
         linkBox = `<div class="team-join-box"><div class="team-qr-wrap">${qrFor(v.link)}</div>`
           + `<div class="team-join-info"><div class="team-join-title">팀 카드 참가</div><div class="team-join-sub">폰 카메라로 스캔</div><div class="team-join-url">${dispUrl}</div></div></div>`;
       } else {

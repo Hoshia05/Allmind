@@ -307,6 +307,10 @@ export function mount(el, x) {
   const cardRow = (list, slots, sizeCls, v) => `<div class="pk-cards">${Array.from({ length: Math.max(slots, list.length) }, (_, i) => (list[i] ? card(list[i], sizeCls, v) : `<div class="pk-card${sizeCls ? ` ${sizeCls}` : ''} empty"></div>`)).join('')}</div>`;
   const actBtnCls = (a) => (a === 'fold' ? 'fold' : (a === 'raise' || a === 'raise2x' || a === 'raisepot' || a === 'allin') ? 'raise' : 'call');
 
+  let skew = 0; // server clock minus this device's
+  const voteLeft = (v) => `${Math.max(0, Math.ceil(((v.vote.endsAt || 0) - (Date.now() + skew)) / 1000))}초`;
+  const syncSkew = (view) => { if (view?.now) skew = view.now - Date.now(); };
+
   function renderTable() {
     const v = data?.view;
     const idle = !v || v.phase === 'idle';
@@ -324,7 +328,8 @@ export function mount(el, x) {
     $('pkOverlayQr').textContent = qrOn ? '오버레이 QR 켜짐' : '오버레이 QR 꺼짐';
     $('pkPanelQrBtn').textContent = panelQrOpen ? 'QR 숨기기' : 'QR 보기';
     if (link && panelQrOpen) {
-      $('pkPanelQrSvg').innerHTML = qrSvg(link);
+      try { $('pkPanelQrSvg').innerHTML = qrSvg(link); }
+      catch { $('pkPanelQrSvg').innerHTML = '<p class="pk-help">주소가 길어서 QR을 만들 수 없어요. 위 링크를 복사해 주세요</p>'; }
       $('pkPanelQrBox').hidden = false;
     } else {
       $('pkPanelQrBox').hidden = true;
@@ -355,9 +360,8 @@ export function mount(el, x) {
       + `<div class="pk-plates">${seat('team', '채팅 팀')}${seat('stan', '나')}</div>`;
 
     if (v.vote) {
-      const left = Math.max(0, Math.ceil(((v.vote.endsAt || 0) - Date.now()) / 1000));
       const top = Math.max(0, ...Object.values(v.vote.counts || {}));
-      html += `<div class="pk-label">채팅 투표 ${v.vote.endsAt ? `${left}초` : ''} · ${v.vote.total || 0}명</div><div class="pk-vote-pills">${(v.vote.options || []).map((o) => {
+      html += `<div class="pk-label">채팅 투표 ${v.vote.endsAt ? `<span id="pkVoteLeft">${voteLeft(v)}</span>` : ''} · ${v.vote.total || 0}명</div><div class="pk-vote-pills">${(v.vote.options || []).map((o) => {
         const n = v.vote.counts?.[o] || 0;
         return `<span class="pk-vpill${top > 0 && n === top ? ' lead' : ''}">!${esc(LABEL[o] || o)} ${n}</span>`;
       }).join('')}</div>`;
@@ -442,6 +446,7 @@ export function mount(el, x) {
   function apply(r) {
     if (!r?.ok || !r.poker) return false;
     resetActions(r.poker.view);
+    syncSkew(r.poker.view);
     data = r.poker;
     paint(data.settings?.felt);
     renderTable();
@@ -546,13 +551,16 @@ export function mount(el, x) {
     try {
       if (!data) return;
       const was = data.view?.phase;
-      const view = JSON.parse(e.data); resetActions(view); data.view = view; paint(data.view.felt); renderTable(); syncClock();
+      const view = JSON.parse(e.data); syncSkew(view); resetActions(view); data.view = view; paint(data.view.felt); renderTable(); syncClock();
       if (was !== 'idle' && data.view.phase === 'idle') load(); // the session closed (here or elsewhere): settings may have changed with it
     } catch {}
   });
   function syncClock() {
     const need = !!data?.view?.vote?.endsAt;
-    if (need && clock === null) clock = setInterval(() => { if (data?.view?.vote) renderTable(); }, 1000);
+    if (need && clock === null) clock = setInterval(() => { // only the number changes, so a button under the finger is not replaced
+      const left = $('pkVoteLeft');
+      if (left && data?.view?.vote) left.textContent = voteLeft(data.view);
+    }, 1000);
     else if (!need && clock !== null) { clearInterval(clock); clock = null; }
   }
   const style = document.createElement('style');

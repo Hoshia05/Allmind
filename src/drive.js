@@ -340,6 +340,7 @@ export class DriveUploader extends EventEmitter {
     } else {
       const now = fs.statSync(i.local).size;
       if (now !== i.size) { i.size = now; i.session = null; i.offset = 0; }
+      if (!now) throw new Error('녹화 파일이 비어 있어서 올릴 수 없어요');
     }
     if (!i.session) {
       const res = await fetchRetry(`${this.uploadBase}/drive/v3/files?uploadType=resumable&fields=id&supportsAllDrives=true`, {
@@ -371,7 +372,12 @@ export class DriveUploader extends EventEmitter {
         const len = Math.min(CHUNK, i.size - i.offset);
         let chunk;
         if (body) chunk = body.subarray(i.offset, i.offset + len);
-        else { const n = fs.readSync(fd, buf, 0, len, i.offset); chunk = buf.subarray(0, n); }
+        else {
+          let n = 0, got = 0;
+          while (n < len && (got = fs.readSync(fd, buf, n, len - n, i.offset + n)) > 0) n += got;
+          if (n < len) throw new Error('녹화 파일이 올리는 중에 줄었어요 — 파일을 확인한 뒤 다시 시도를 눌러 주세요');
+          chunk = buf.subarray(0, n);
+        }
         const started = Date.now();
         const res = await this._put(i, chunk);
         const took = Math.max(1, Date.now() - started);

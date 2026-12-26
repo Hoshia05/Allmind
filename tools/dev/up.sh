@@ -25,7 +25,9 @@ fi
 sh tools/dev/down.sh
 mkdir -p $D/rec $D/drive $D/updates $D/obs-logs
 export ALLMIND_DEV=1 ALLMIND_UPDATES_DIR=$D/updates ALLMIND_OBS_LOG_DIR=$D/obs-logs
-env MOCK_FRAMES=$D/frames MOCK_OBS_PASSWORD=hunter2 MOCK_REC_DIR=$D/rec MOCK_DRIVE_DIR=$D/drive MOCK_CHZZK_PORT=$MOCK "$@" node tools/mock-obs.js > $D/mock.log 2>&1 & echo $! > $D/mock.pid
+# no frames yet (config-only fixtures): the mock draws its own pictures
+FRAMES=; [ -f $D/frames/idle.jpg ] && FRAMES=$D/frames
+env MOCK_FRAMES=$FRAMES MOCK_OBS_PASSWORD=hunter2 MOCK_REC_DIR=$D/rec MOCK_DRIVE_DIR=$D/drive MOCK_CHZZK_PORT=$MOCK "$@" node tools/mock-obs.js > $D/mock.log 2>&1 & echo $! > $D/mock.pid
 MPID=$(cat "$D/mock.pid")
 [ "$MOCK_VTS" = 0 ] || { node tools/mock-vts.js > $D/vts.log 2>&1 & echo $! > $D/vts.pid; }
 MOCK_READY=0

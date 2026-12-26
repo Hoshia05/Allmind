@@ -96,6 +96,10 @@ function base() {
 }
 const keyQ = () => (global.key ? `key=${encodeURIComponent(global.key)}` : '');
 
+// a mistyped address makes http.get() throw right away, so it is checked first
+const BAD_ADDRESS = '주소 형식이 올바르지 않아요';
+const validBase = () => { try { new URL(base()); return true; } catch { return false; } };
+
 function cmpVersion(a, b) {
   const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
@@ -119,6 +123,7 @@ function later(ms = 3000) { clearTimeout(retry); retry = setTimeout(() => { retr
 
 function ensure() {
   if (req || retry || !keys.size) return;
+  if (!validBase()) return setDown(BAD_ADDRESS); // saving a new address tries again
   const url = `${base()}/deck/events${keyQ() ? `?${keyQ()}` : ''}`;
   let buf = '';
   let ev = 'message', data = '';
@@ -179,6 +184,7 @@ function onEvent(ev, data) {
 // A timeout or a dropped connection is ambiguous: the request may have been carried out.
 const UNREACHED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
 function call(action, params = {}) {
+  if (!validBase()) return Promise.resolve({ ok: false, error: BAD_ADDRESS, definite: true });
   const q = new URLSearchParams(params);
   if (global.key) q.set('key', global.key);
   const url = `${base()}/deck/${action}${q.toString() ? `?${q}` : ''}`;
@@ -402,7 +408,9 @@ function fromPI(context, p) {
   if (p.type === 'global') {
     global = { host: String(p.host || '').trim(), key: String(p.key || '').trim() };
     send('setGlobalSettings', UUID, global);
+    am.up = false; // the new address has not answered yet
     am.error = '연결하는 중…';
+    renderAll();
     reconnect();
     for (const c of keys.keys()) toPI(c);
   } else if (p.type === 'hello') {
