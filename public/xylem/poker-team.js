@@ -541,12 +541,15 @@
       es.close();
       if (ended) return;
       // Keep trying with a capped backoff for as long as the link is alive (a full listener refuses with 503 and frees up later).
-      // Only a link the server no longer knows (the page itself answers 404) is lost for good. Tests shorten the delays with window.__retry*Ms.
+      // Only a link the server no longer knows (404/410) is lost for good. Tests shorten the delays with window.__retry*Ms.
       const wait = Math.min(window.__retryCapMs || 30000, (window.__retryUnitMs || 1000) * 2 ** Math.min(++tries, 10));
       setTimeout(async () => {
         if (ended) return;
         let dead = false;
-        try { dead = (await fetch(base, { cache: 'no-store' })).status === 404; } catch {}
+        try {
+          const r = await fetch(base, { cache: 'no-store' });
+          if (r.status === 404 || r.status === 410) dead = true;
+        } catch {}
         if (ended) return;
         if (dead) finish('lost'); else connect();
       }, wait);

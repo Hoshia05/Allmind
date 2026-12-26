@@ -1639,7 +1639,10 @@ async function main() {
     }
     // Stream Deck: GET (or POST) /deck/<action>[?name=…&key=…]
     if (url.pathname.startsWith('/deck/') && (req.method === 'GET' || req.method === 'POST')) {
-      const r = await deck.run(decodeURIComponent(url.pathname.slice(6)), url.searchParams, isSelf(req));
+      let action;
+      try { action = decodeURIComponent(url.pathname.slice(6)); }
+      catch { return json(res, 400, { ok: false, error: 'Invalid URL encoding' }); }
+      const r = await deck.run(action, url.searchParams, isSelf(req));
       if (r.status === 200) stateChanged();
       return json(res, r.status, r.body);
     }
@@ -1751,7 +1754,12 @@ async function main() {
     if (modRoute) return runModuleRoute(modRoute, req, res, url);
 
     if (req.method === 'GET') {
-      let rel = url.pathname === '/' ? 'index.html' : url.pathname === '/launcher' ? 'launcher.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
+      let rel;
+      try {
+        rel = url.pathname === '/' ? 'index.html' : url.pathname === '/launcher' ? 'launcher.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
+      } catch {
+        return json(res, 400, { ok: false, error: 'Invalid URL encoding' });
+      }
       if (!rel.includes('..')) {
         const body = readAsset(path.posix.join('public', rel));
         if (body) {

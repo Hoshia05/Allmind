@@ -170,9 +170,9 @@ for (const [name, partSaved, finalWritten] of [
     if (partSaved) {
       assert.deepEqual(b.finished.map((f) => f.video), [second]);
       assert.deepEqual(chatOf(second), ['two', 'after restart']);
-    } else { // part 2's video can't be known; part 1's chat must be neither resumed nor overwritten
-      assert.equal(b.markers.status().file, 'first (2).markers.json');
-      assert.deepEqual(chatOf(path.join(dir, 'first (2).mp4')), ['after restart']);
+    } else { // F5: part 2's metadata was saved at the split even without marks/chat yet
+      assert.deepEqual(b.finished.map((f) => f.video), [second]);
+      assert.deepEqual(chatOf(second), ['after restart']);
     }
     if (finalWritten) assert.deepEqual(chatOf(first), ['one']);
     else assert.deepEqual(JSON.parse(fs.readFileSync(leftover, 'utf8')).chat.map((c) => c.text), ['one']);

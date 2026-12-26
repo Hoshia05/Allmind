@@ -484,6 +484,7 @@ export class Jurumarble {
         }
 
         const hadVote = !!s.activeVote;
+        const prevVote = s.activeVote;
         this._stashVote();
         const applied = this.engine.applyDonationEffect({
           effect: job.effect,
@@ -494,8 +495,13 @@ export class Jurumarble {
           this.donationStats.used += 1;
           this.donationLastUsed[job.effect] = now;
           this._nextDonationAt = now + this.donationGapMs;
-          if (s.activeVote && (!hadVote || job.effect === 'chance')) {
-            this._armVoteTimer();
+          if (s.activeVote) {
+            if (!hadVote || s.activeVote !== prevVote) this._armVoteTimer();
+          } else if (hadVote) {
+            this._clearVoteTimer();
+            this.voteBox = null;
+            this.voteEndsAt = 0;
+            this._voteRemainingMs = 0;
           }
           this._notice(applied.msg);
           this.log(`donation effect ${job.effect} by ${job.donorNick} -> target=${targetIdx}`);

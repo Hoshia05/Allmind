@@ -398,6 +398,7 @@ export class JurumarbleEngine {
     }
     if (s.deck.length === 0) {
       this._banner('찬스 카드가 비어 있습니다.', 'muted', 'chance');
+      s.activeVote = null;
       s.phase = 'tile_result';
       return null;
     }
@@ -409,6 +410,7 @@ export class JurumarbleEngine {
     s.currentCard.displayText = text;
     this._log(`찬스: ${text}`);
 
+    s.activeVote = null;
     const eff = card.effect || {};
     if (eff.kind === 'pass') {
       p.passes += 1;
