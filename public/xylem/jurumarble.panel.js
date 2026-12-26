@@ -62,10 +62,14 @@ export function mount(el) {
   let es = null;
   let pendingRender = false;
   let pointerDown = false;
+  let deferForButton = false;
   let flushTimer = null;
 
   const isEditable = (node) => !!(
     node && root.contains(node) && (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable)
+  );
+  const isButton = (node) => !!(
+    node && root.contains(node) && node.tagName === 'BUTTON' && !node.disabled
   );
   const isEditing = () => isEditable(document.activeElement);
 
@@ -80,30 +84,51 @@ export function mount(el) {
     clearFlushTimer();
     flushTimer = setTimeout(() => {
       flushTimer = null;
-      if (!pendingRender || pointerDown || isEditing()) return;
+      if (!pendingRender || pointerDown || isEditing() || deferForButton) return;
       pendingRender = false;
       render();
     }, 0);
   }
 
   function scheduleRender(force = false) {
-    if (!force && (pointerDown || isEditing())) {
+    if (!force && (pointerDown || isEditing() || deferForButton)) {
       pendingRender = true;
       return;
     }
     clearFlushTimer();
     pendingRender = false;
+    deferForButton = false;
     render();
   }
 
   const onFocusOut = (ev) => {
-    if (!pendingRender) return;
-    if (isEditable(ev.relatedTarget)) return;
+    if (!pendingRender) {
+      deferForButton = false;
+      return;
+    }
+    if (isEditable(ev.relatedTarget)) {
+      deferForButton = false;
+      return;
+    }
     if (pointerDown) return;
+    if ((isEditable(ev.target) || deferForButton) && isButton(ev.relatedTarget)) {
+      deferForButton = true;
+      clearFlushTimer();
+      return;
+    }
+    deferForButton = false;
     queueFlush();
+  };
+  const onClick = (ev) => {
+    if (!deferForButton) return;
+    const btn = ev.target?.closest ? ev.target.closest('button') : ev.target;
+    if (!isButton(btn)) return;
+    deferForButton = false;
+    if (pendingRender && !pointerDown && !isEditing()) queueFlush();
   };
   const onPointerDown = () => {
     pointerDown = true;
+    deferForButton = false;
     clearFlushTimer();
   };
   const onPointerUp = () => {
@@ -111,6 +136,7 @@ export function mount(el) {
     if (pendingRender && !isEditing()) queueFlush();
   };
   root.addEventListener('focusout', onFocusOut);
+  root.addEventListener('click', onClick);
   root.addEventListener('pointerdown', onPointerDown);
   root.addEventListener('pointerup', onPointerUp);
   root.addEventListener('pointercancel', onPointerUp);
@@ -132,6 +158,7 @@ export function mount(el) {
   function render() {
     clearFlushTimer();
     pendingRender = false;
+    deferForButton = false;
     if (!view) { root.innerHTML = '<div class="jm-sec">불러오는 중...</div>'; return; }
     const ov = view.overlay || {};
     const st = view.settings || {};
@@ -361,6 +388,7 @@ export function mount(el) {
     clearFlushTimer();
     es?.close();
     root.removeEventListener('focusout', onFocusOut);
+    root.removeEventListener('click', onClick);
     root.removeEventListener('pointerdown', onPointerDown);
     root.removeEventListener('pointerup', onPointerUp);
     root.removeEventListener('pointercancel', onPointerUp);

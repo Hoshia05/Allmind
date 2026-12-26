@@ -570,6 +570,116 @@ test('F10: jurumarble.panel.js defers pendingRender flush across Save button poi
   }
 });
 
+test('F10 (keyboard): input -> Tab to Save -> Enter/Space keeps Save action and edited value', async () => {
+  const { doc, FakeEl } = createFakeDom();
+  const prevDoc = globalThis.document;
+  const prevEs = globalThis.EventSource;
+  const prevFetch = globalThis.fetch;
+  const sources = [];
+  const posts = [];
+  const makeState = (phase) => ({
+    overlays: 1,
+    canUndo: false,
+    penaltyQueue: [],
+    donationStats: {},
+    settings: defaultSettings(),
+    overlay: { phase, turnIndex: 0, players: [{ id: 'p1', name: '호시아', color: '#ff0000', passes: 0 }] },
+  });
+  globalThis.document = doc;
+  globalThis.EventSource = makeFakeEventSourceClass(sources);
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      posts.push({ url, body });
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) };
+  };
+  try {
+    const el = new FakeEl('div');
+    doc.body.append(el);
+    const unmount = mountJurumarblePanel(el);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // --- Enter path ---
+    const voteInput = el.querySelector('#jmVoteSec');
+    const saveBtn = el.querySelector('#jmSaveBasic');
+    assert.ok(voteInput && saveBtn);
+    voteInput.focus();
+    voteInput.value = '55';
+
+    // SSE update arrives while editing
+    sources[0].emitEvent('state', makeState('tile_result'));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
+
+    // Keyboard Tab from input to Save button (no pointerdown/pointerup)
+    saveBtn.focus();
+    voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: saveBtn });
+
+    // Wait a tick (and another SSE update) before pressing Enter
+    await new Promise((r) => setTimeout(r, 0));
+    sources[0].emitEvent('state', makeState('tile_result'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(el.querySelector('#jmSaveBasic'), saveBtn, 'Save button must stay attached after Tab + tick');
+    assert.equal(el.querySelector('#jmVoteSec').value, '55', 'Edited input value must survive Tab + tick');
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'pendingRender must stay deferred while focused on Save');
+
+    // Press Enter (triggers click on button)
+    saveBtn.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, target: saveBtn });
+    saveBtn.click();
+    assert.equal(posts.length, 1, 'Save click on Enter must fire');
+    assert.equal(posts[0].url, '/api/jurumarble/settings');
+    assert.equal(posts[0].body.settings.voteSec, 55, 'Save on Enter must send edited voteSec');
+
+    // Deferred flush completes after Save click
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'pendingRender must flush after Enter Save');
+
+    // --- Space path ---
+    const endVal = el.querySelector('#jmEndVal');
+    const saveBtn2 = el.querySelector('#jmSaveBasic');
+    assert.ok(endVal && saveBtn2);
+    endVal.focus();
+    endVal.value = '7';
+    sources[0].emitEvent('state', makeState('vote_pick'));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false);
+
+    saveBtn2.focus();
+    endVal.dispatchEvent({ type: 'focusout', bubbles: true, target: endVal, relatedTarget: saveBtn2 });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('#jmSaveBasic'), saveBtn2, 'Save button must stay attached on Space path');
+    assert.equal(el.querySelector('#jmEndVal').value, '7', 'Edited input value must survive Tab on Space path');
+
+    saveBtn2.dispatchEvent({ type: 'keydown', key: ' ', bubbles: true, target: saveBtn2 });
+    saveBtn2.click();
+    assert.equal(posts.length, 2, 'Save click on Space must fire');
+    assert.equal(posts[1].body.settings.endValue, 7, 'Save on Space must send edited endValue');
+
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'pendingRender must flush after Space Save');
+
+    // --- Tab away from Save without clicking flushes pendingRender ---
+    const voteInput3 = el.querySelector('#jmVoteSec');
+    const saveBtn3 = el.querySelector('#jmSaveBasic');
+    voteInput3.focus();
+    sources[0].emitEvent('state', makeState('tile_result'));
+    saveBtn3.focus();
+    voteInput3.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput3, relatedTarget: saveBtn3 });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
+    saveBtn3.blur();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'Tab/blur away from Save must flush pendingRender');
+
+    unmount();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.EventSource = prevEs;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 // ---------- F12: poker.panel.js submitted clears on session change / reset ----------
 test('F12: poker.panel.js clears submitted dedup map on session change without idle frame', async () => {
   const { doc, FakeEl } = createFakeDom();
