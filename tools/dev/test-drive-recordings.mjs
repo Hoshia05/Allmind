@@ -347,3 +347,105 @@ test('Fix Round 1: in-flight HTTP 401 pauses item in waiting without looping and
   assert.equal(item.status, 'done', 're-login must resume item after 401');
   assert.equal(item.driveId, 'drive-401-ok');
 });
+
+test('Fix Round 2: never-configured Google user is not queued and gets no re-login toast', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-unconf-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'unconfigured.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  const toasts = [];
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: {},
+    auth: null,
+    configured: () => false,
+    has: () => false,
+    driveFull: () => false,
+  });
+
+  const drive = new DriveUploader(mockGoogle, { drive: { enabled: true, minRecordingSeconds: 0 } }, { busy: () => false });
+  drive.on('toast', (msg) => toasts.push(msg));
+  t.after(() => clearInterval(drive.timer));
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'unconfigured stream' });
+  assert.equal(drive.items.length, 0, 'never-configured user must not have recording queued');
+  assert.equal(toasts.length, 0, 'never-configured user must not receive re-login toast');
+});
+
+test('Fix Round 2: deliberate logout does not queue new recordings or emit re-login toast', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-logout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { DriveUploader } = await import('../../src/drive.js');
+  const video = path.join(dir, 'after-logout.mp4');
+  fs.writeFileSync(video, 'video fixture');
+
+  const toasts = [];
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: { clientId: 'cid', clientSecret: 'csec' },
+    auth: null, // logout() sets auth = null; expired/revoked keeps auth object
+    configured: () => true,
+    has: () => false,
+    driveFull: () => false,
+  });
+
+  const drive = new DriveUploader(mockGoogle, { drive: { enabled: true, minRecordingSeconds: 0 } }, { busy: () => false });
+  drive.on('toast', (msg) => toasts.push(msg));
+  t.after(() => clearInterval(drive.timer));
+
+  drive.add({ video, durationMs: 60000, wasLive: true, title: 'after logout stream' });
+  assert.equal(drive.items.length, 0, 'deliberate logout must not queue recording');
+  assert.equal(toasts.length, 0, 'deliberate logout must not emit re-login toast');
+});
+
+test('Fix Round 2: needsAuth and its error are cleared and persisted on login even when disabled, and on startup when logged in', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-needsauth-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.ALLMIND_DATA = dir;
+  const { saveState } = await import('../../src/config.js');
+  const { DriveUploader } = await import('../../src/drive.js');
+
+  // Seed persisted state with needsAuth: true
+  const seeded = [{
+    id: 'na-1',
+    kind: 'video',
+    local: path.join(dir, 'na.mp4'),
+    base: 'na',
+    name: 'na.mp4',
+    size: 10,
+    mime: 'video/mp4',
+    status: 'waiting',
+    needsAuth: true,
+    error: 'Google 드라이브에 다시 로그인하면 올려요: HTTP 401',
+    at: Date.now(),
+  }];
+  saveState('uploads', { folderId: 'folder-1', items: seeded });
+  await new Promise((r) => setTimeout(r, 300)); // flush debounced saveState
+
+  // 1) Re-login while drive upload is disabled must still clear needsAuth + error and persist
+  let loggedIn = false;
+  const mockGoogle = Object.assign(new EventEmitter(), {
+    cfg: { clientId: 'cid', clientSecret: 'csec' },
+    configured: () => true,
+    has: (g) => g === 'drive' && loggedIn,
+    driveFull: () => true,
+  });
+  const d1 = new DriveUploader(mockGoogle, { drive: { enabled: false, minRecordingSeconds: 0 } }, { busy: () => true });
+  t.after(() => clearInterval(d1.timer));
+  assert.equal(d1.items[0].needsAuth, true);
+
+  loggedIn = true;
+  mockGoogle.emit('login');
+  assert.equal(d1.items[0].needsAuth, false, 'needsAuth must clear on login even when Drive upload is disabled');
+  assert.equal(d1.items[0].error, null, 'needsAuth error must clear on login');
+
+  // 2) Startup with persisted needsAuth: true while already logged in must clear it and persist
+  saveState('uploads', { folderId: 'folder-1', items: seeded });
+  await new Promise((r) => setTimeout(r, 300));
+  const d2 = new DriveUploader(mockGoogle, { drive: { enabled: false, minRecordingSeconds: 0 } }, { busy: () => true });
+  t.after(() => clearInterval(d2.timer));
+  assert.equal(d2.items[0].needsAuth, false, 'needsAuth must clear on startup when already logged in');
+  assert.equal(d2.items[0].error, null, 'needsAuth error must clear on startup when already logged in');
+});

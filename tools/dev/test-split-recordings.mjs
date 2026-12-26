@@ -423,3 +423,69 @@ test('Windows case-only and slash-only path differences count as the same split 
   assert.deepEqual(finished.map((f) => f.video), [first, second], 'case/slash variant of firstOutputPath must still resolve to part 2');
   assert.deepEqual(chatOf(second), ['part two']);
 });
+
+// Fix Round 2 (A): mid-recording start where _guessVideo returns null and recording splits twice.
+// STOPPED reports the real first file; part 3 must still keep its own video path.
+test('Fix Round 2 (A): mid-recording start with unknown first file keeps part 3 path after two splits', async (t) => {
+  const { obs, video } = rig(t);
+  const { markers, finished } = boot(obs);
+  const first = video('unknown-first');
+  const second = video('unknown-second');
+  const third = video('unknown-third');
+
+  // Mid-recording start with no outputPath (e.g. _sync or mark() when _guessVideo returns null)
+  markers._guessVideo = () => null;
+  obs.duration = 60000;
+  await markers._begin({ durationMs: 60000, paused: false, recover: false });
+  assert.equal(markers.cur.firstOutputPath, null);
+  say(markers, 'part one');
+
+  await split(obs, markers, second);
+  say(markers, 'part two');
+
+  await split(obs, markers, third);
+  say(markers, 'part three');
+
+  await state(markers, 'STOPPING');
+  await state(markers, 'STOPPED', first); // real OBS reports the first file
+
+  assert.equal(finished.length, 3);
+  assert.equal(finished[2].video, third, 'last split part must keep part 3 path, not be overwritten with first file');
+  assert.deepEqual(chatOf(third), ['part three']);
+});
+
+// Fix Round 2 (C): stale temp file recovered, then the new recording splits before STOPPED.
+// STOPPED reports the new recording's first file; the split part must keep its own path.
+test('Fix Round 2 (C): stale recovery followed by a split keeps the split part path at STOPPED', async (t) => {
+  const { obs, video } = rig(t);
+  const min = 60000;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const a = boot(obs);
+  const oldFirst = video('stale-c-old-first');
+  await state(a.markers, 'STARTED', oldFirst);
+  say(a.markers, 'old one');
+  t.mock.timers.setTime(Date.now() + 5 * min);
+  obs.duration = 5 * min;
+  const oldSecond = video('stale-c-old-second');
+  await split(obs, a.markers, oldSecond);
+  say(a.markers, 'stale old two');
+  a.markers._save(a.markers.cur);
+  a.markers._stopTimer();
+
+  // New recording runs 10 min (> 5 min offset) before Allmind restarts, recovers stale file, then splits
+  t.mock.timers.setTime(Date.now() + 10 * min);
+  obs.duration = 10 * min;
+  const freshFirst = video('stale-c-new-first');
+  const freshSecond = video('stale-c-new-second');
+  const b = boot(obs);
+  obs.connected = true;
+  await b.markers._sync();
+  await split(obs, b.markers, freshSecond);
+  say(b.markers, 'fresh split part');
+  await state(b.markers, 'STOPPING');
+  await state(b.markers, 'STOPPED', freshFirst);
+
+  const last = b.finished[b.finished.length - 1];
+  assert.equal(last.video, freshSecond, 'split part after stale recovery must keep its own path, not freshFirst');
+  assert.deepEqual(chatOf(freshSecond), ['fresh split part']);
+});

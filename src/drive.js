@@ -86,10 +86,11 @@ export class DriveUploader extends EventEmitter {
     this.running = false;
     this.speed = 0;
     this.error = null;
+    this._clearNeedsAuth();
     if (typeof google?.on === 'function') {
       const wake = () => {
+        this._clearNeedsAuth();
         if (!this.enabled()) return;
-        for (const i of this.items) if (i.status === 'waiting' && i.needsAuth) { i.needsAuth = false; i.retryAfter = 0; }
         this.kick();
       };
       google.on('change', wake);
@@ -103,6 +104,26 @@ export class DriveUploader extends EventEmitter {
   get cfg() { return this.config.drive || {}; }
   get minRecordingSeconds() { return cleanMinRecordingSeconds(this.cfg.minRecordingSeconds); }
   enabled() { return this.cfg.enabled !== false && this.g.has('drive'); }
+
+  _clearNeedsAuth() {
+    if (!this.g?.has?.('drive')) return;
+    let changed = false;
+    for (const i of this.items) {
+      if (i.status === 'waiting' && i.needsAuth) {
+        i.needsAuth = false;
+        i.retryAfter = 0;
+        if (i.error) i.error = null;
+        changed = true;
+      }
+    }
+    if (changed) this._changed();
+  }
+
+  _canQueueForLogin() {
+    if (typeof this.g?.configured === 'function' && !this.g.configured()) return false;
+    if (this.g && 'auth' in this.g && this.g.auth === null) return false;
+    return true;
+  }
 
   _save() { saveState('uploads', { folderId: this.folderId, items: this.items.slice(-100) }); }
   _changed() { this._save(); this.emit('change'); }
@@ -131,6 +152,7 @@ export class DriveUploader extends EventEmitter {
   // name: a file name typed in 방송 준비 (without extension); otherwise the template with the title
   add({ video, markersFile, startedAt, title, name, durationMs, wasLive }) {
     if (this.cfg.enabled === false || !video) return;
+    if (!this.g.has('drive') && !this._canQueueForLogin()) return;
     let size = 0;
     try { size = fs.statSync(video).size; } catch { console.log(`[drive] video not found: ${video}`); return; }
     if (this.items.some((i) => i.local === video && i.kind === 'video')) {

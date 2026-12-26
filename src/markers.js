@@ -105,7 +105,7 @@ export class Markers extends EventEmitter {
       // detach any recovered stale state before saving or cleaning up.
       const sameOutput = !r.firstOutputPath || !outputPath || samePath(outputPath, r.firstOutputPath);
       if (!sameOutput && r.recovered) this._detachRecovered(r, outputPath);
-      this._finish(r, r.part > 1 && sameOutput ? r.outputPath : outputPath || r.outputPath);
+      this._finish(r, r.part > 1 ? r.outputPath : outputPath || r.outputPath);
     }
   }
 
@@ -120,7 +120,7 @@ export class Markers extends EventEmitter {
     await this._begin({ outputPath: newOutputPath, durationMs: 0 });
     const next = this.cur;
     next.output = r.output; // same recording output, next part
-    next.firstOutputPath = r.firstOutputPath || r.outputPath || null; // first file of this output, shared by all parts
+    next.firstOutputPath = r.firstOutputPath || null; // first file of this output, shared by all parts
     next.part = part + 1;
     next.obsOffset = null;
     this.emit('split', { part, next: next.part, file: newOutputPath });
