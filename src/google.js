@@ -199,14 +199,16 @@ export class Google extends EventEmitter {
   }
 
   // JSON API call. path is relative to apiBase ("/youtube/v3/…") or a full URL.
-  async api(method, path, { query, body, headers = {}, raw = false, scope } = {}) {
+  async api(method, path, { query, body, headers = {}, raw = false, scope, beforeSend } = {}) {
     const url = new URL(path.startsWith('http') ? path : this.apiBase + path);
     const group = scope || this._groupFor(url.pathname);
     if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await this.token(group);
+      if (beforeSend && beforeSend() === false) return null;
       const res = await fetchRetry(url, {
         method,
-        headers: { Authorization: `Bearer ${await this.token(group)}`, ...(body !== undefined && !Buffer.isBuffer(body) ? { 'Content-Type': 'application/json' } : {}), ...headers },
+        headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && !Buffer.isBuffer(body) ? { 'Content-Type': 'application/json' } : {}), ...headers },
         body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
       });
       if (res.status === 401 && attempt === 0) { if (this.auth?.tokens?.[group]) this.auth.tokens[group].access_token = null; continue; }

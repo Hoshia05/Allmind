@@ -374,6 +374,89 @@ test('F23: replacing an unverified key via createKey clears unverified and makes
   });
 });
 
+test('F23: _bind never dispatches fetch if the key becomes unverified during token acquisition or 401 retry', async () => {
+  const { Google } = await import('../../src/google.js');
+  const { YouTubeGuard } = await import('../../src/youtube.js');
+  for (const mode of ['token', '401']) {
+    const google = new Google({ google: { clientId: 'i', clientSecret: 's', apiBase: 'http://google.invalid', tokenUrl: 'http://google.invalid/token' } });
+    google._save = () => {};
+    const tokOld = { refresh_token: 'r-old', access_token: 'a-old', exp: Date.now() + 60000 };
+    google.auth = { account: 'A', channelId: 'chA', tokens: { youtube: tokOld } };
+    const yt = new YouTubeGuard(google, { youtube: {} }, { getTitle: () => '' });
+    yt._save = () => {};
+    yt.st = { streamId: 'key-of-A', channelId: 'chA' };
+
+    const bindCalls = [];
+    const prevFetch = globalThis.fetch;
+    let releaseToken;
+    const tokenGate = new Promise((r) => { releaseToken = r; });
+    const origToken = google.token.bind(google);
+    google.token = async (group) => {
+      if (mode === 'token' || bindCalls.length === 1) {
+        await tokenGate;
+        return 'a-fresh';
+      }
+      return origToken(group);
+    };
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.includes('/youtube/v3/liveBroadcasts/bind')) {
+        bindCalls.push(s);
+        if (mode === '401' && bindCalls.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'unauthorized' } }), { status: 401 });
+        }
+        return new Response('{}', { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    };
+    try {
+      const p = yt._bind('bc1', 'key-of-A', tokOld);
+      await sleep(mode === 'token' ? 10 : 30);
+      yt.st.unverified = true; // sign-in held the key while token / 401 retry was awaited
+      releaseToken();
+      const sent = await p;
+      assert.equal(sent, false, `${mode}: stale bind must return false`);
+      assert.equal(bindCalls.length, mode === 'token' ? 0 : 1, `${mode}: must not dispatch stale bind fetch`);
+    } finally { globalThis.fetch = prevFetch; }
+  }
+});
+
+test('F23: replacing the key during an in-flight ensureReady re-runs preparation for the new key', async () => {
+  await signIn({ lookup: 'chA', owned: true, config: { youtube: {} } }, async ({ google, yt }) => {
+    google.auth.tokens.youtube = { refresh_token: 'r-old' };
+    let releaseFirst;
+    const firstPaused = new Promise((r) => { releaseFirst = r; });
+    let creates = 0;
+    const bound = [];
+    const baseApi = google.api;
+    google.api = async (method, url, opts) => {
+      if (url === '/youtube/v3/liveStreams' && method === 'POST') {
+        return { id: 'key-new', cdn: { ingestionInfo: { ingestionAddress: 'rtmp://example/live', streamName: 'new-secret' } } };
+      }
+      if (url === '/youtube/v3/liveBroadcasts' && method === 'POST') {
+        creates++;
+        if (creates === 1) await firstPaused;
+        return { id: `bc-${creates}`, snippet: {}, status: {}, contentDetails: {} };
+      }
+      if (url === '/youtube/v3/liveBroadcasts/bind') {
+        bound.push(opts?.query?.streamId);
+        return {};
+      }
+      return baseApi(method, url, opts);
+    };
+    const inFlight = yt.ensureReady('initial');
+    await sleep(10);
+    const replacePromise = yt.createKey();
+    await sleep(10); // let createKey swap streamId and join yt.busy
+    releaseFirst();
+    await Promise.all([inFlight, replacePromise]);
+    assert.equal(yt.st.streamId, 'key-new');
+    assert.ok(!yt.st.unverified);
+    assert.deepEqual(bound, ['key-new'], 'replacement key must be prepared and bound');
+    assert.equal(creates, 2, 'a fresh ensureReady pass must run after the stale pass exits');
+  });
+});
+
 test('F23: a failed channel lookup on another channel does not keep the old stream key', async () => {
   await signIn({ lookup: lookupDown, owned: false }, async ({ google, yt, login }) => {
     await login();
