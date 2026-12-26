@@ -61,17 +61,37 @@ export function mount(el) {
   let view = null;
   let es = null;
   let pendingRender = false;
+  let pointerDown = false;
+  let flushTimer = null;
 
   const isEditable = (node) => !!(
     node && root.contains(node) && (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable)
   );
   const isEditing = () => isEditable(document.activeElement);
 
+  function clearFlushTimer() {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  }
+
+  function queueFlush() {
+    clearFlushTimer();
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      if (!pendingRender || pointerDown || isEditing()) return;
+      pendingRender = false;
+      render();
+    }, 0);
+  }
+
   function scheduleRender(force = false) {
-    if (!force && isEditing()) {
+    if (!force && (pointerDown || isEditing())) {
       pendingRender = true;
       return;
     }
+    clearFlushTimer();
     pendingRender = false;
     render();
   }
@@ -79,10 +99,26 @@ export function mount(el) {
   const onFocusOut = (ev) => {
     if (!pendingRender) return;
     if (isEditable(ev.relatedTarget)) return;
-    pendingRender = false;
-    render();
+    if (pointerDown) return;
+    queueFlush();
+  };
+  const onPointerDown = () => {
+    pointerDown = true;
+    clearFlushTimer();
+  };
+  const onPointerUp = () => {
+    pointerDown = false;
+    if (pendingRender && !isEditing()) queueFlush();
   };
   root.addEventListener('focusout', onFocusOut);
+  root.addEventListener('pointerdown', onPointerDown);
+  root.addEventListener('pointerup', onPointerUp);
+  root.addEventListener('pointercancel', onPointerUp);
+  const win = typeof window !== 'undefined' && window.addEventListener ? window : null;
+  if (win) {
+    win.addEventListener('pointerup', onPointerUp);
+    win.addEventListener('pointercancel', onPointerUp);
+  }
 
   async function act(path, body) {
     try {
@@ -94,6 +130,8 @@ export function mount(el) {
   }
 
   function render() {
+    clearFlushTimer();
+    pendingRender = false;
     if (!view) { root.innerHTML = '<div class="jm-sec">불러오는 중...</div>'; return; }
     const ov = view.overlay || {};
     const st = view.settings || {};
@@ -319,5 +357,16 @@ export function mount(el) {
     try { view = JSON.parse(ev.data); scheduleRender(false); } catch {}
   });
 
-  return () => { es?.close(); root.removeEventListener('focusout', onFocusOut); };
+  return () => {
+    clearFlushTimer();
+    es?.close();
+    root.removeEventListener('focusout', onFocusOut);
+    root.removeEventListener('pointerdown', onPointerDown);
+    root.removeEventListener('pointerup', onPointerUp);
+    root.removeEventListener('pointercancel', onPointerUp);
+    if (win) {
+      win.removeEventListener('pointerup', onPointerUp);
+      win.removeEventListener('pointercancel', onPointerUp);
+    }
+  };
 }

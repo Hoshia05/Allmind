@@ -482,13 +482,14 @@ test('F9: jurumarble.layer.js updates token name, color, and number across games
   }
 });
 
-// ---------- F10: jurumarble.panel.js flushes pendingRender on focusout ----------
-test('F10: jurumarble.panel.js flushes pendingRender when input loses focus', async () => {
+// ---------- F10: jurumarble.panel.js flushes pendingRender without Save-button click race ----------
+test('F10: jurumarble.panel.js defers pendingRender flush across Save button pointerdown/focusout/pointerup/click', async () => {
   const { doc, FakeEl } = createFakeDom();
   const prevDoc = globalThis.document;
   const prevEs = globalThis.EventSource;
   const prevFetch = globalThis.fetch;
   const sources = [];
+  const posts = [];
   const makeState = (phase) => ({
     overlays: 1,
     canUndo: false,
@@ -499,7 +500,14 @@ test('F10: jurumarble.panel.js flushes pendingRender when input loses focus', as
   });
   globalThis.document = doc;
   globalThis.EventSource = makeFakeEventSourceClass(sources);
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) });
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      posts.push({ url, body });
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, jurumarble: makeState('vote_pick') }) };
+  };
   try {
     const el = new FakeEl('div');
     doc.body.append(el);
@@ -509,6 +517,7 @@ test('F10: jurumarble.panel.js flushes pendingRender when input loses focus', as
     const voteInput = el.querySelector('#jmVoteSec');
     assert.ok(voteInput);
     voteInput.focus();
+    voteInput.value = '42';
 
     // SSE update arrives while editing: confirm button stays disabled
     sources[0].emitEvent('state', makeState('tile_result'));
@@ -518,22 +527,41 @@ test('F10: jurumarble.panel.js flushes pendingRender when input loses focus', as
     const endVal = el.querySelector('#jmEndVal');
     endVal.focus();
     voteInput.dispatchEvent({ type: 'focusout', bubbles: true, target: voteInput, relatedTarget: endVal });
+    await new Promise((r) => setTimeout(r, 0));
     assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
 
-    // Moving focus from an input to a button inside root DOES flush pendingRender
+    // Real browser click sequence on 설정 저장:
+    // pointerdown -> focusout(relatedTarget: saveBtn) -> pointerup -> click -> deferred flush
     const saveBtn = el.querySelector('#jmSaveBasic');
     assert.ok(saveBtn);
+    saveBtn.dispatchEvent({ type: 'pointerdown', bubbles: true, target: saveBtn });
     saveBtn.focus();
     endVal.dispatchEvent({ type: 'focusout', bubbles: true, target: endVal, relatedTarget: saveBtn });
-    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false);
 
-    // Second SSE update while editing again, then blurring outside flushes pendingRender immediately
+    // Save button must still be attached and edited input value must remain intact
+    assert.equal(el.querySelector('#jmSaveBasic'), saveBtn, 'Save button must not be detached on focusout');
+    assert.equal(el.querySelector('#jmVoteSec').value, '42', 'Unsaved edit must remain intact on focusout');
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'pendingRender must not flush synchronously on focusout');
+
+    saveBtn.dispatchEvent({ type: 'pointerup', bubbles: true, target: saveBtn });
+    saveBtn.click();
+    assert.equal(posts.length, 1, 'Save button click handler must fire');
+    assert.equal(posts[0].url, '/api/jurumarble/settings');
+    assert.equal(posts[0].body.settings.voteSec, 42, 'Save must read edited input value');
+
+    // Deferred flush completes after click
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'pendingRender must flush after click');
+
+    // Second SSE update while editing again, then blurring outside flushes asynchronously
     const voteInput2 = el.querySelector('#jmVoteSec');
     voteInput2.focus();
     sources[0].emitEvent('state', makeState('vote_pick'));
     assert.equal(el.querySelector('[data-act="confirm"]').disabled, false);
     voteInput2.blur();
-    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true);
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, false, 'blur must not flush synchronously');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(el.querySelector('[data-act="confirm"]').disabled, true, 'deferred flush must complete after blur');
     unmount();
   } finally {
     globalThis.document = prevDoc;
