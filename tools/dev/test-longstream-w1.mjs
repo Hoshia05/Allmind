@@ -613,10 +613,9 @@ for (const quietAgo of [10 * 60000, 30000]) {
   });
 }
 
-test('F1: a paused recording still picks its own file up, also after a replay was saved', () => {
+test('F1: a paused recording still picks its own file up', () => {
   const { dir, write } = markersFixture('paused-own');
   const { video } = write('long-pause.mp4');
-  fs.writeFileSync(path.join(dir, 'Replay 2026-12-30 10-05-00.mp4'), Buffer.alloc(10));
   const m = new Markers(Object.assign(new EventEmitter(), { connected: false }), {});
   const r = pausedRec(dir);
   m._recover(r);
@@ -746,5 +745,103 @@ test('F4: app.js does not reconnect while a large frame is still arriving', asyn
   t.mock.timers.tick(14000);
   await settle();
   assert.equal(feeds.length, 2, 'silence does reconnect');
+  m.on = false;
+});
+
+// ---------------- review fix round 2 ----------------
+for (const name of ['Replay analysis.mp4', '리플레이 리뷰.mkv', 'Replay 2026-12-30 10-05-00.mp4']) {
+  test(`G2: a later video counts whatever its name ("${name}")`, () => {
+    const { dir, write } = markersFixture('replay-title');
+    write('crashed.mp4');
+    fs.writeFileSync(path.join(dir, name), Buffer.alloc(10)); // may well be the paused recording itself
+    const m = new Markers(Object.assign(new EventEmitter(), { connected: false }), {});
+    const r = pausedRec(dir);
+    m._recover(r);
+    assert.equal(r.outputPath, null);
+    assert.equal(r.marks.length, 0);
+  });
+}
+
+test('G3: an orphan set aside by a new recording is swept after that recording stops', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { dir, write } = markersFixture('young-then-record');
+  const { tmp } = write('just-crashed.mp4', { startedAgo: 60000, quietAgo: 10000 });
+  const obs = idleObs(dir);
+  const m = new Markers(obs, {});
+  const found = [];
+  m.on('orphan', (o) => found.push(o));
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  await m._sync();
+  const outputPath = path.join(dir, 'next.mp4');
+  obs.recording = true;
+  await m._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED', outputPath });
+  t.mock.timers.tick(200000);
+  await settle();
+  assert.equal(found.length, 0, 'left alone while recording');
+  obs.recording = false;
+  await m._onState({ outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED', outputPath });
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(found.length, 1);
+  assert.equal(fs.existsSync(tmp), false);
+  m.close();
+});
+
+test('G1: app.js waits for a slow first frame while its bytes keep arriving', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
+  const app = fs.readFileSync(path.join(REPO_ROOT, 'public/app.js'), 'utf8');
+  const block = app.slice(app.indexOf('const enc = new TextEncoder();'), app.indexOf('// is this panel on screen right now?'));
+  const feeds = [];
+  const fetchFake = async (url, { signal }) => {
+    const f = { url, queue: [], wake: null };
+    f.send = (bytes) => { f.queue.push(bytes); f.wake?.(); };
+    signal.addEventListener('abort', () => f.wake?.());
+    feeds.push(f);
+    return { ok: true, body: { getReader: () => ({ async read() {
+      while (!f.queue.length) { if (signal.aborted) throw new Error('aborted'); await new Promise((ok) => { f.wake = ok; }); }
+      return { value: f.queue.shift(), done: false };
+    } }) } };
+  };
+  const el = { getContext: () => ({ fillRect() {}, drawImage() {} }), style: {} };
+  const makeMirror = new Function('$', 'document', 'S', 'pref', 'fetch', 'createImageBitmap', 'console', `${block}\nreturn makeMirror;`)(
+    () => el, { hidden: false, body: { classList: { contains: () => false } } }, { obs: { connected: true } }, { get: () => false },
+    fetchFake, async () => ({ width: 1, height: 1 }), { warn() {} });
+  const m = makeMirror({ img: 'i', empty: 'e', src: 'program', active: () => true, missing: '' });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+  m.sync();
+  await settle();
+  feeds[0].send(new TextEncoder().encode('--sdframe\r\nContent-Type: image/jpeg\r\nContent-Length: 400\r\n\r\n'));
+  await settle();
+  for (let i = 0; i < 8; i++) { t.mock.timers.tick(2000); feeds[0].send(new Uint8Array(40)); await settle(); }
+  assert.equal(m.mode, 'stream', 'still streaming after 16 s of a slow first frame');
+  assert.equal(feeds.length, 1);
+  feeds[0].send(new Uint8Array(80));
+  await settle();
+  assert.equal(m.frames, 1, 'the first frame arrives');
+  m.on = false;
+});
+
+test('G1: app.js still falls back to polling when the first frame stops arriving', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
+  const app = fs.readFileSync(path.join(REPO_ROOT, 'public/app.js'), 'utf8');
+  const block = app.slice(app.indexOf('const enc = new TextEncoder();'), app.indexOf('// is this panel on screen right now?'));
+  let push;
+  const fetchFake = async (url, { signal }) => ({ ok: true, body: { getReader: () => ({ read: () => new Promise((ok, fail) => {
+    push = (value) => ok({ value, done: false });
+    signal.addEventListener('abort', () => fail(new Error('aborted')));
+  }) }) } });
+  const el = { getContext: () => ({}), style: {} };
+  const makeMirror = new Function('$', 'document', 'S', 'pref', 'fetch', 'createImageBitmap', 'console', `${block}\nreturn makeMirror;`)(
+    () => el, { hidden: false, body: { classList: { contains: () => false } } }, { obs: { connected: true } }, { get: () => false },
+    fetchFake, async () => ({ width: 1, height: 1 }), { warn() {} });
+  const m = makeMirror({ img: 'i', empty: 'e', src: 'program', active: () => true, missing: '' });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+  m.sync();
+  await settle();
+  push(new Uint8Array(40));
+  await settle();
+  t.mock.timers.tick(9000);
+  await settle();
+  assert.equal(m.mode, 'poll');
   m.on = false;
 });

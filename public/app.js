@@ -406,22 +406,27 @@ function makeMirror({ img, empty, src, active, missing }) {
   async function runStream(myCtrl) {
     const start = m.frames;
     // after the first frame the server resends at least once a second: 10 s of nothing means the link is dead
-    let lastFrameAt = 0;
+    let lastByteAt = 0;
+    let framed = false; // a first frame has arrived whole
     const stallWatch = setInterval(() => {
-      if (ctrl === myCtrl && m.on && lastFrameAt && S?.obs.connected && Date.now() - lastFrameAt > 10000) {
+      if (ctrl === myCtrl && m.on && lastByteAt && S?.obs.connected && Date.now() - lastByteAt > 10000) {
         console.warn('[mirror]', src, 'stream stalled — reconnecting');
         m.restart();
       }
     }, 2000);
     // no picture within 4 s while OBS is up → this browser can't read the stream
-    const watchdog = setTimeout(() => {
+    // (a first frame still coming in over a slow link is waited for)
+    let watchdog;
+    const noPicture = () => {
+      if (!framed && lastByteAt && Date.now() - lastByteAt < 4000) { watchdog = setTimeout(noPicture, 4000); return; }
       if (m.frames === start && S?.obs.connected && ctrl === myCtrl) {
         console.warn('[mirror]', src, 'stream gave no frames — switching to one-frame-at-a-time');
         m.mode = 'poll';
         myCtrl.abort();
         run();
       }
-    }, 4000);
+    };
+    watchdog = setTimeout(noPicture, 4000);
     try {
       const cap = pref.get('saver', false) ? '&maxFps=15' : '';
       const res = await fetch(`/api/stream?src=${src}&raw=1${cap}&t=${Date.now()}`, { signal: myCtrl.signal, cache: 'no-store' });
@@ -431,7 +436,7 @@ function makeMirror({ img, empty, src, active, missing }) {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (lastFrameAt) lastFrameAt = Date.now(); // bytes of a large frame count: a slow link isn't a stalled one
+        lastByteAt = Date.now(); // bytes of a large frame count: a slow link isn't a stalled one
         const merged = new Uint8Array(buf.length + value.length);
         merged.set(buf);
         merged.set(value, buf.length);
@@ -449,7 +454,7 @@ function makeMirror({ img, empty, src, active, missing }) {
           if (!len || buf.length < start + len) break;
           const body = buf.slice(start, start + len);
           buf = buf.slice(start + len);
-          lastFrameAt = Date.now();
+          framed = true;
           draw(body, type);
         }
       }

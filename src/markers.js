@@ -34,7 +34,6 @@ const GAP_MIN_MS = 10 * 1000; // shorter chat drops aren't worth a note
 const CHAT_MAX = 500;
 const STALE_MS = 90 * 1000;           // a file nobody has written for this long is not the running recording's
 const ORPHAN_MAX_AGE_MS = 24 * 3600 * 1000; // older leftovers are left alone
-const REPLAY_RE = /replay|리플레이/i;     // OBS's replay buffer saves land in the same folder
 const now = () => performance.now(); // monotonic: wall-clock changes don't matter
 
 export class Markers extends EventEmitter {
@@ -72,6 +71,16 @@ export class Markers extends EventEmitter {
   _clearSweep() {
     clearTimeout(this.sweepTimer);
     this.sweepTimer = null;
+  }
+
+  // catch up with OBS after ms; when it records nothing that sweeps the orphans
+  _scheduleSweep(ms) {
+    this._clearSweep();
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null;
+      if (this.obs.connected) this._sync().catch((err) => this._log('sweep', err));
+    }, ms);
+    this.sweepTimer.unref?.();
   }
 
   // Keep evidence of an on-air interval for each file, even when OBS stops the stream first.
@@ -229,14 +238,7 @@ export class Markers extends EventEmitter {
         });
       } catch (e) { this._log('orphan', `${f}: ${e.message}`); }
     }
-    if (again < Infinity && !(this.cur && !this.cur.done)) {
-      this._clearSweep();
-      this.sweepTimer = setTimeout(() => {
-        this.sweepTimer = null;
-        if (this.obs.connected) this._sync().catch((err) => this._log('sweep', err));
-      }, again + 1000);
-      this.sweepTimer.unref?.();
-    }
+    if (again < Infinity && !(this.cur && !this.cur.done)) this._scheduleSweep(again + 1000);
   }
 
   // The running recording's video is being written right now (unless paused). A file silent for a while, next to a
@@ -250,15 +252,16 @@ export class Markers extends EventEmitter {
     }
   }
 
-  // A paused recording writes nothing, so age says nothing. Its video is still the newest one in the folder (replay
-  // buffer saves aside): with a later video there, the markers file belongs to an earlier recording. Without a known
-  // video, any video created after the file was last saved counts.
+  // A paused recording writes nothing, so age says nothing. Its video is still the newest one in the folder: with a
+  // later video there, the markers file is taken to belong to an earlier recording. File names can't tell a replay
+  // save from a recording, so any video counts (not adopting is safer: the orphan sweep still names the old file).
+  // Without a known video, any video created after the file was last saved counts.
   _superseded(dir, video, savedMs) {
     const own = typeof video === 'string' ? path.basename(video) : null;
     try {
       const since = own ? fs.statSync(video).mtimeMs : savedMs;
       return fs.readdirSync(dir).some((f) => {
-        if (f === own || !VIDEO_EXT.has(path.extname(f).toLowerCase()) || REPLAY_RE.test(f)) return false;
+        if (f === own || !VIDEO_EXT.has(path.extname(f).toLowerCase())) return false;
         const st = fs.statSync(path.join(dir, f));
         return (own ? st.mtimeMs : st.birthtimeMs) > since;
       });
@@ -462,6 +465,7 @@ export class Markers extends EventEmitter {
     r.paused = false;
     r.done = true;
     this._stopTimer();
+    this._scheduleSweep(2000); // orphans set aside when this recording began (a next recording or part cancels it)
     this._noteTitle(r);
     this._closeGap(r, true);
     r.outputPath = outputPath || r.outputPath || this._guessVideo(r);
