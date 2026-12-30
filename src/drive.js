@@ -11,7 +11,7 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadState, saveState } from './config.js';
+import { loadState, saveState, saveStateCritical } from './config.js';
 import { fetchRetry } from './google.js';
 import { fillTemplate } from './youtube.js';
 
@@ -133,11 +133,11 @@ export class DriveUploader extends EventEmitter {
     return true;
   }
 
-  _save() {
+  _save(now = false) {
     const done = this.items.filter((i) => i.status === 'done');
     const keepDone = new Set(done.slice(-MAX_DONE_ITEMS));
     const items = this.items.filter((i) => i.status !== 'done' || keepDone.has(i));
-    saveState('uploads', { folderId: this.folderId, items });
+    (now ? saveStateCritical : saveState)('uploads', { folderId: this.folderId, items });
   }
   _changed() { this._save(); this.emit('change'); }
 
@@ -191,6 +191,7 @@ export class DriveUploader extends EventEmitter {
     this.items.push({ id, kind: 'video', local: video, base, name: base + ext, size, mime: MIME[ext] || 'video/mp4', status, skipReason, at: Date.now() });
     if (markersFile) this.items.push({ id: id + 'm', kind: 'markers', local: markersFile, base, name: `${base}.markers.json`, videoName: base + ext, status, at: Date.now(), after: id });
     this._changed();
+    this._save(true);
     if (skipReason) {
       console.log(`[drive] skipped auto-upload for ${base + ext}: ${skipReason}`);
       return;
@@ -343,20 +344,28 @@ export class DriveUploader extends EventEmitter {
       if (!now) throw new Error('녹화 파일이 비어 있어서 올릴 수 없어요');
     }
     if (!i.session) {
-      const res = await fetchRetry(`${this.uploadBase}/drive/v3/files?uploadType=resumable&fields=id&supportsAllDrives=true`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${await this.g.token('drive')}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Type': i.mime,
-          'X-Upload-Content-Length': String(i.size),
-        },
-        body: JSON.stringify({ name: i.name, parents: [folder] }),
-      });
+      let res;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetchRetry(`${this.uploadBase}/drive/v3/files?uploadType=resumable&fields=id&supportsAllDrives=true`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await this.g.token('drive')}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Type': i.mime,
+            'X-Upload-Content-Length': String(i.size),
+          },
+          body: JSON.stringify({ name: i.name, parents: [folder] }),
+        });
+        // a cached access token can die early (PC sleep, clock skew): get a new one once before asking for a login
+        if (res.status !== 401 || attempt) break;
+        if (this.g.auth?.tokens?.drive) this.g.auth.tokens.drive.access_token = null;
+      }
       if (!res.ok) throw Object.assign(new Error(`업로드 시작 실패 (${res.status}) ${await res.text().catch(() => '')}`.trim().slice(0, 200)), { status: res.status });
-      i.session = res.headers.get('location');
+      const session = res.headers.get('location');
+      if (!session) throw new Error('Google 드라이브가 업로드 세션 주소(Location)를 주지 않았어요');
+      i.session = session;
       i.offset = 0;
-      this._save();
+      this._save(true);
     } else {
       i.offset = await this._resumeOffset(i);
       if (i.offset >= i.size) return this._done(i);
@@ -416,6 +425,7 @@ export class DriveUploader extends EventEmitter {
     i.error = null;
     i.retryAfter = 0;
     i.retries = 0;
+    this._save(true);
     console.log(`[drive] uploaded ${i.name}`);
     if (i.kind === 'video') this.emit('toast', { text: `☁️ 드라이브에 올렸어요: ${i.name}` });
   }

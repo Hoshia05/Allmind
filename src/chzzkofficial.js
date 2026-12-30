@@ -351,9 +351,12 @@ export class ChzzkSession extends EventEmitter {
   /** Before the access token expires: refresh it, open the NEXT session, switch events to it, then close the old one. */
   async roll() {
     if (!this.running || !this.active) return;
-    await this.open.accessToken(true); // single-use refresh token: one refresh at a time (chzzkopen handles that)
-    const next = await this._open();
     const old = this.active;
+    await this.open.accessToken(true); // single-use refresh token: one refresh at a time (chzzkopen handles that)
+    if (!this.running || this.active !== old) return;
+    const next = await this._open();
+    // the session ended (or was replaced) meanwhile: CHZZK allows only 3, so close the new one and leave the loop to it
+    if (!this.running || this.active !== old) { next.sio.close(); return; }
     this.active = next;
     next.onEnd = old.onEnd;
     old.onEnd = null; // the loop keeps waiting on the new session

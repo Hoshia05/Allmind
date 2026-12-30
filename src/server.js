@@ -31,7 +31,7 @@ import { YouTubeChat } from './ytchat.js';
 import { ViewerCard } from './viewercard.js';
 import { DriveUploader, safeName, parseFolderId, cleanMinRecordingSeconds } from './drive.js';
 import { ChzzkOpen, cleanTags } from './chzzkopen.js';
-import { loadState, saveState, freezeState, configPath as cfgPath } from './config.js';
+import { loadState, saveState, flushState, onFlush, freezeState, configPath as cfgPath } from './config.js';
 import * as backup from './backup.js';
 import { Updater } from './update.js';
 import { Tts } from './tts.js';
@@ -178,7 +178,10 @@ function hostAllowed(hostHeader) {
   const name = String(hostHeader).replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
   if (net.isIP(name) || name.endsWith('.localhost')) return true;
   OWN_NAMES ||= ownNames();
-  return OWN_NAMES.has(name);
+  if (OWN_NAMES.has(name)) return true;
+  // this PC may have been renamed in Tailscale: look again (at most every 30 s), so the next request gets through
+  if (name.endsWith('.ts.net')) refreshTailscale(30000);
+  return false;
 }
 const blockedLog = new Map(); // reason → last log time (don't flood the log)
 function guard(req, url) {
@@ -232,10 +235,9 @@ async function main() {
   const scheduleTailscale = () => {
     setTimeout(async () => {
       await refreshTailscale(0);
-      if (!TS.name) {
-        tsRetryDelay = Math.min(120000, tsRetryDelay === 1500 ? 5000 : tsRetryDelay * 2);
-        scheduleTailscale();
-      }
+      // no name yet: retry soon; a name can change while running, so keep looking afterwards too
+      tsRetryDelay = TS.name ? 5 * 60000 : Math.min(120000, tsRetryDelay === 1500 ? 5000 : tsRetryDelay * 2);
+      scheduleTailscale();
     }, tsRetryDelay).unref?.();
   };
   scheduleTailscale();
@@ -461,6 +463,7 @@ async function main() {
   studio.on('change', stateChanged);
   markers.on('change', stateChanged);
   markers.on('finished', (rec) => drive.add({ ...rec, name: prepFile() }));
+  markers.on('orphan', (rec) => drive.add(rec)); // an earlier recording found unfinished: named by its own title
 
   // ---------- 파트 나누기 (docs/plans/split.md): cut the recording and the YouTube archive here, go on in new ones ----------
   // Every split starts from scratch, so it works any number of times in one stream. Order: YouTube part N+1 is prepared (the
@@ -827,14 +830,16 @@ async function main() {
     const passOn = [...args].filter((a) => a !== '--restart' && a !== '--minimized');
     server.close();
     for (const s of sockets) s.destroy();
+    flushState(); // before the new process reads it
     spawn(process.execPath, [...self, ...passOn, '--restart'], { detached: true, stdio: 'ignore', cwd: ROOT, windowsHide: true }).unref();
-    setTimeout(() => process.exit(0), 100);
+    setTimeout(() => { flushState(); process.exit(0); }, 100);
   }
 
   function quit() {
     console.log('[app] quit');
     sendAll('bye', {});
-    setTimeout(() => process.exit(0), 200);
+    flushState();
+    setTimeout(() => { flushState(); process.exit(0); }, 200);
   }
 
   // In-app updater: the downloaded Allmind-X.Y.Z.exe takes over (like restart(), with another exe).
@@ -848,8 +853,9 @@ async function main() {
       const passOn = [...args].filter((a) => a !== '--restart' && a !== '--minimized');
       server.close();
       for (const s of sockets) s.destroy();
+      flushState();
       spawn(file, [...passOn, '--restart'], { detached: true, stdio: 'ignore', cwd: path.dirname(file), windowsHide: true }).unref();
-      setTimeout(() => process.exit(0), 100);
+      setTimeout(() => { flushState(); process.exit(0); }, 100);
     },
   });
 
@@ -1678,6 +1684,7 @@ async function main() {
       ];
       clients.add(res);
       req.on('close', () => clients.delete(res));
+      res.on('close', () => clients.delete(res));
       res.on('error', () => clients.delete(res));
       for (const [ev, data, raw] of initial) {
         if (!clients.has(res)) break;
@@ -1700,7 +1707,11 @@ async function main() {
         'X-Accel-Buffering': 'no',
       });
       res.write('--sdframe\r\n');
+      // A phone that stops reading (suspended tab, dead mobile link) must not keep OBS rendering screenshots forever.
+      const MAX_BUSY_MS = 30000;
+      const MAX_BUFFERED = 16 << 20;
       let busy = false;
+      let busySince = 0;
       // per-device cap (데이터 절약 on a phone): skip frames for this client only.
       // The shared feed — and so OBS's work — is the same either way.
       const maxFps = Number(url.searchParams.get('maxFps')) || 0;
@@ -1716,14 +1727,30 @@ async function main() {
           if (tokens < 1) return;
           tokens -= 1;
         }
+        if (res.writableLength > MAX_BUFFERED) { res.destroy(); return; }
+        // One write per frame, so a full buffer can never leave a header without its body.
         // The boundary goes right after each frame so Chrome shows it immediately.
-        const ok = res.write(`Content-Type: ${f.type}\r\nContent-Length: ${f.buf.length}\r\n\r\n`) && res.write(f.buf) && res.write('\r\n--sdframe\r\n');
-        if (!ok) {
+        const part = Buffer.concat([Buffer.from(`Content-Type: ${f.type}\r\nContent-Length: ${f.buf.length}\r\n\r\n`), f.buf, Buffer.from('\r\n--sdframe\r\n')]);
+        if (!res.write(part)) {
           busy = true;
+          busySince = Date.now();
           res.once('drain', () => (busy = false));
         }
       });
-      req.on('close', unsub);
+      const stall = setInterval(() => {
+        if (busy && Date.now() - busySince > MAX_BUSY_MS) res.destroy();
+      }, 5000);
+      stall.unref?.();
+      let ended = false;
+      const cleanup = () => {
+        if (ended) return;
+        ended = true;
+        clearInterval(stall);
+        unsub();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      res.on('error', cleanup);
       return;
     }
 
@@ -1795,6 +1822,12 @@ async function main() {
   }
 
   obs.start();
+  // closed from outside (Ctrl+C, console window closed, task stopped): write what is still waiting first.
+  // Registered only now, so a second instance that gives up early never writes over the running one's state.
+  onFlush(() => { const r = markers.cur; if (r && !r.done && r.dirty) markers._save(r); });
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.on(sig, () => { flushState(); process.exit(code); });
+  }
   // Before the updater's housekeeping (prune), which removes downloaded installers: right after an update
   // the exe that started us IS such a file, and both of these copy it.
   win.ensureStableLauncher(VERSION); // fixed-path launcher copy for the taskbar pin

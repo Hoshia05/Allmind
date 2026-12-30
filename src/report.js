@@ -5,7 +5,7 @@
 // Allmind restart mid-stream (DATA_DIR/report-current.json). Last 30 in DATA_DIR/reports.json.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { loadState, saveState } from './config.js';
+import { loadState, saveState, onFlush } from './config.js';
 
 const KEEP = 30;
 
@@ -71,6 +71,11 @@ export class StreamReports extends EventEmitter {
       const n = markers.status().count || 0;
       if (n > r.marksSeen) { r.marks += n - r.marksSeen; r.marksSeen = n; this._dirty(); }
       if (n < r.marksSeen) r.marksSeen = n; // a new recording started
+    });
+    // on exit: don't wait out the 15 s / 30 s debounces
+    onFlush(() => {
+      if (this.saveT) { clearTimeout(this.saveT); this.saveT = null; if (this.cur) saveState('report-current', this.cur); }
+      if (this.knownT) { clearTimeout(this.knownT); this.knownT = null; saveState('known-chatters', [...this.known]); }
     });
   }
 

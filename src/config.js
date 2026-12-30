@@ -100,15 +100,19 @@ export function loadState(name, fallback) {
   }
 }
 const saveTimers = {};
+const pending = new Map(); // name → value still waiting for its debounced write
+const flushHooks = new Set(); // modules with their own slower debounce (reports, markers)
 let frozen = false;
 // After a settings import: stop writing state so nothing running overwrites the imported files before the restart.
 export function freezeState() {
   frozen = true;
   for (const t of Object.values(saveTimers)) clearTimeout(t);
+  pending.clear();
 }
 export function saveStateNow(name, value) {
   if (frozen) return;
   clearTimeout(saveTimers[name]);
+  pending.delete(name);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const file = path.join(DATA_DIR, `${name}.json`);
   fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2));
@@ -117,5 +121,31 @@ export function saveStateNow(name, value) {
 export function saveState(name, value) {
   if (frozen) return;
   clearTimeout(saveTimers[name]);
-  saveTimers[name] = setTimeout(() => saveStateNow(name, value), 250);
+  pending.set(name, value);
+  saveTimers[name] = setTimeout(() => trySave(name, value), 250);
+}
+// a failed write is logged, never thrown: the value stays pending for the next save or flush
+function trySave(name, value) {
+  try {
+    saveStateNow(name, value);
+  } catch (e) {
+    pending.set(name, value);
+    console.warn(`[config] could not save ${name}: ${e.message}`);
+  }
+}
+// State that must not be lost to a crash a moment later (uploads, sign-in tokens, broadcast ids): written at once.
+export function saveStateCritical(name, value) {
+  if (frozen) return;
+  clearTimeout(saveTimers[name]);
+  trySave(name, value);
+}
+export function onFlush(fn) {
+  flushHooks.add(fn);
+}
+// Before the process ends: write everything still waiting.
+export function flushState() {
+  for (const fn of flushHooks) {
+    try { fn(); } catch (e) { console.warn(`[config] flush: ${e.message}`); }
+  }
+  for (const [name, value] of [...pending]) trySave(name, value);
 }

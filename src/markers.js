@@ -32,6 +32,8 @@ const DRIFT_EVERY_MS = 60 * 1000;
 const DRIFT_LIMIT_MS = 1000;
 const GAP_MIN_MS = 10 * 1000; // shorter chat drops aren't worth a note
 const CHAT_MAX = 500;
+const STALE_MS = 90 * 1000;           // a file nobody has written for this long is not the running recording's
+const ORPHAN_MAX_AGE_MS = 24 * 3600 * 1000; // older leftovers are left alone
 const now = () => performance.now(); // monotonic: wall-clock changes don't matter
 
 export class Markers extends EventEmitter {
@@ -167,6 +169,59 @@ export class Markers extends EventEmitter {
       await this._begin({ durationMs: st.outputDuration, paused: st.outputPaused, recover: true });
     } else if (r) {
       this._finish(r, null); // stopped while we were disconnected
+    } else {
+      await this._sweepOrphans();
+    }
+  }
+
+  // Recordings that ended while Allmind was down (crash, reboot): give their in-progress files the name of their video
+  // and hand them on. Only when OBS records nothing, and only when the video is known and no longer written.
+  async _sweepOrphans() {
+    let dir;
+    try { dir = (await this.obs.call('GetRecordDirectory')).recordDirectory; } catch { return; }
+    if (!dir) return;
+    let names;
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const f of names) {
+      if (!TMP_RE.test(f)) continue;
+      if (this.cur && !this.cur.done) return; // a recording started meanwhile
+      try {
+        const file = path.join(dir, f);
+        const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const a = j.allmind;
+        if (j.format !== 'vodscout-markers' || !a || typeof a.video !== 'string' || this._wasFinished(j)) continue;
+        const saved = fs.statSync(file).mtimeMs;
+        const written = fs.statSync(a.video).mtimeMs; // throws when the video is gone: leave the file as it is
+        if (Date.now() - saved < STALE_MS || Date.now() - written < STALE_MS || Date.now() - saved > ORPHAN_MAX_AGE_MS) continue;
+        const p = path.parse(a.video);
+        const target = this._freeName(path.join(p.dir, `${p.name}.markers.json`));
+        const { allmind, ...done } = j;
+        done.recording = { ...done.recording, file: p.base };
+        fs.writeFileSync(target + '.tmp', JSON.stringify(done, null, 2));
+        fs.renameSync(target + '.tmp', target);
+        fs.rmSync(file, { force: true });
+        this._log('orphan', `${f} → ${path.basename(target)} (recording ended while Allmind was not running)`);
+        const startedAt = new Date(j.recording?.started_at || saved);
+        this.emit('orphan', {
+          video: a.video,
+          markersFile: target,
+          startedAt,
+          title: a.held_title || '',
+          durationMs: Math.max(0, written - startedAt.getTime()),
+          wasLive: a.was_live === true,
+        });
+      } catch (e) { this._log('orphan', `${f}: ${e.message}`); }
+    }
+  }
+
+  // The running recording's video is being written right now (unless paused). A file silent for a while, next to a
+  // markers file just as old, belongs to an earlier recording that never got finished.
+  _abandoned(video, savedMs, paused) {
+    if (paused || typeof video !== 'string' || Date.now() - savedMs < STALE_MS) return false;
+    try {
+      return Date.now() - fs.statSync(video).mtimeMs > STALE_MS;
+    } catch {
+      return false;
     }
   }
 
@@ -300,6 +355,7 @@ export class Markers extends EventEmitter {
           const t = Date.parse(j.recording?.started_at);
           if (j.format !== 'vodscout-markers' || this._wasFinished(j)) continue;
           const saved = fs.statSync(file).mtimeMs;
+          if (this._abandoned(j.allmind?.video, saved, r.paused)) continue;
           const output = j.allmind?.output ?? f;
           const part = Number(j.allmind?.part) || 1;
           // A part started by a split began obs_offset into the output: OBS's clock keeps counting across splits

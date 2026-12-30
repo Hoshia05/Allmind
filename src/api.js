@@ -35,7 +35,7 @@ export class ApiV1 {
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.saved, null, 2));
     fs.renameSync(`${this.file}.tmp`, this.file);
     this.gen++;
-    for (const c of [...this.clients]) { try { c.res.end(); } catch {} this.clients.delete(c); }
+    for (const c of [...this.clients]) this._drop(c);
     this.log('[api] new API token made; old streams closed');
     return token;
   }
@@ -66,13 +66,15 @@ export class ApiV1 {
     res.write(`event: hello\ndata: ${JSON.stringify({ at: Date.now(), ...hello })}\n\n`);
     this.clients.add(c);
     this.log(`[api] ${caller} events connected (${this.clients.size} open)`);
-    const ping = setInterval(() => this._write(c, ': ping\n\n'), PING_MS);
-    const done = () => {
-      clearInterval(ping);
+    c.ping = setInterval(() => this._write(c, ': ping\n\n'), PING_MS);
+    c.ping.unref?.();
+    const done = c.done = () => {
+      clearInterval(c.ping);
       if (this.clients.delete(c)) this.log(`[api] ${caller} events disconnected (${this.clients.size} open)`);
     };
     req.on('close', done);
     res.on('close', done);
+    res.on('error', done);
   }
 
   emit(event, data) {
@@ -83,12 +85,17 @@ export class ApiV1 {
 
   _write(c, payload) {
     if (c.gen !== this.gen || c.res.writableLength > MAX_BUFFER) {
-      this.clients.delete(c);
-      try { c.res.end(); } catch {}
+      this._drop(c);
       if (c.gen === this.gen) this.log(`[api] ${c.caller} events dropped (client too slow)`);
       return;
     }
     c.res.write(payload);
+  }
+
+  // destroy, not end(): end() would queue behind everything a stalled client hasn't read
+  _drop(c) {
+    c.done();
+    try { c.res.destroy(); } catch {}
   }
 
   status() {

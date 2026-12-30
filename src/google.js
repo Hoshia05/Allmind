@@ -6,7 +6,7 @@
 // and is never sent to dashboards, logs or the log bundle.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { loadState, saveState } from './config.js';
+import { loadState, saveStateCritical } from './config.js';
 
 // Google refuses to hand out these two scopes in ONE consent ("Error 400: invalid_request – scopes that
 // cannot be requested together"), so they are two separate sign-ins in a row, each with its own tokens.
@@ -92,7 +92,7 @@ export class Google extends EventEmitter {
     };
   }
 
-  _save() { saveState('google-auth', this.auth); }
+  _save() { saveStateCritical('google-auth', this.auth); }
 
   // First step of a sign-in: YouTube, then (callback redirects on) Drive.
   loginUrl(redirect) {
@@ -164,7 +164,7 @@ export class Google extends EventEmitter {
   async logout() {
     const tokens = Object.values(this.auth?.tokens || {}).map((t) => t.refresh_token).filter(Boolean);
     this.auth = null;
-    saveState('google-auth', null);
+    saveStateCritical('google-auth', null);
     this.emit('change');
     for (const t of new Set(tokens)) fetch(`${this.cfg.revokeUrl || 'https://oauth2.googleapis.com/revoke'}?token=${encodeURIComponent(t)}`, { method: 'POST' }).catch(() => {});
   }

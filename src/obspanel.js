@@ -25,13 +25,21 @@ export class ObsPanel extends EventEmitter {
     this._resetMaps();
 
     obs.on('connected', () => this._load());
-    obs.on('disconnected', () => { this._resetMaps(); this.stream.active = false; this.stream.starting = false; this.record.active = false; this._changed(); });
+    this._busyTimers = {};
+    obs.on('disconnected', () => {
+      this._resetMaps();
+      for (const t of Object.values(this._busyTimers)) clearTimeout(t);
+      Object.assign(this.stream, { active: false, reconnecting: false, busy: false, starting: false });
+      Object.assign(this.record, { active: false, paused: false, busy: false });
+      this._sawStarting = false;
+      this._changed();
+    });
     obs.on('StreamStateChanged', ({ outputActive, outputState }) => {
       const s = outputState || '';
       const wasStarting = this.stream.starting;
       this.stream.active = !!outputActive;
       this.stream.reconnecting = /RECONNECTING$/.test(s);
-      if (/STARTING$/.test(s)) this.stream.starting = true;
+      if (/STARTING$/.test(s)) { this.stream.starting = true; this._sawStarting = true; }
       if (/STARTED$/.test(s)) { this.stream.starting = false; this.stream.busy = false; }
       else if (/RECONNECTED$/.test(s)) this.stream.busy = false;
       else if (/STOPPED$/.test(s)) {
@@ -162,7 +170,8 @@ export class ObsPanel extends EventEmitter {
     if (action === 'start' && o.active) throw new Error(what === 'stream' ? '이미 방송 중이에요' : '이미 녹화 중이에요');
     if (action !== 'start' && !o.active) throw new Error(what === 'stream' ? '방송 중이 아니에요' : '녹화 중이 아니에요');
     o.busy = true;
-    if (what === 'stream' && action === 'start') o.starting = true;
+    if (what === 'stream' && action === 'start') { o.starting = true; this._sawStarting = false; }
+    clearTimeout(this._busyTimers[what]);
     this._changed();
     try {
       await this.obs.call(req);
@@ -173,7 +182,13 @@ export class ObsPanel extends EventEmitter {
       this._changed();
       throw new Error(`OBS가 거절했어요: ${e.message}`);
     }
-    setTimeout(() => { if (o.busy) { o.busy = false; this._changed(); } }, 15000); // in case the state event never comes
+    // in case the state event never comes. OBS saying STARTING keeps 'starting': a slow failure is still reported
+    this._busyTimers[what] = setTimeout(() => {
+      const stuck = o.busy || (o.starting && !this._sawStarting);
+      o.busy = false;
+      if (!this._sawStarting && o.starting) o.starting = false;
+      if (stuck) this._changed();
+    }, 15000);
     return { ok: true };
   }
 

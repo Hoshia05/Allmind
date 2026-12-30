@@ -7,7 +7,7 @@
 // While OBS streams it checks once a minute: privacy (fixed at once) and "is it live yet".
 // Only network requests to YouTube — nothing extra asked of OBS.
 import { EventEmitter } from 'node:events';
-import { loadState, saveState } from './config.js';
+import { loadState, saveStateCritical } from './config.js';
 
 const CHECK_MS = Number(process.env.ALLMIND_YT_CHECK_MS) || 60 * 1000; // env only for mock tests
 const NOT_LIVE_AFTER_MS = CHECK_MS * 1.5;
@@ -49,6 +49,7 @@ export class YouTubeGuard extends EventEmitter {
     this.nextPart = null; // prepared by 파트 나누기, not switched to yet
     this._lastRecoverAt = 0;
     this.retry = null; // timer for a held key (see _retryHeld)
+    this.afterTimer = null; // ends the broadcast a bit after the stream stopped
     this.tries = 0;
     this.retryMs = 5000;
     this.retryMaxMs = 5 * 60000;
@@ -119,7 +120,7 @@ export class YouTubeGuard extends EventEmitter {
     };
   }
 
-  _save() { saveState('youtube', this.st); }
+  _save() { saveStateCritical('youtube', this.st); }
   _ours(b) { return !!b && ((this.st.made || []).includes(b.id) || String(b.snippet?.description || '').startsWith(OLD_MARK)); }
   _remember(id) { this.st.made = [...(this.st.made || []).filter((x) => x !== id), id].slice(-50); this._save(); }
   // "2026년 10월 29일 방송" for our broadcasts (old "[allmind] …" ones get it too); someone else's stays as it is
@@ -226,7 +227,18 @@ export class YouTubeGuard extends EventEmitter {
       signIn = this.g.auth?.tokens?.youtube;
       let b = this.st.broadcastId ? await this._get(this.st.broadcastId) : null;
       if (this._stale(streamId, signIn)) return bail();
-      const life = b?.status?.lifeCycleStatus;
+      let life = b?.status?.lifeCycleStatus;
+      // Off air, a broadcast still "live" is left over from a stream whose end was never handled (crash, reboot, sleep).
+      if ((life === 'live' || life === 'liveStarting') && !this.streaming && !this.afterTimer) {
+        const stale = await this._endStale(b, streamId);
+        if (this._stale(streamId, signIn)) return bail();
+        if (stale) {
+          this.st.broadcastId = null;
+          this._save();
+          b = null;
+          life = undefined;
+        }
+      }
       const usableStandby = b && (life === 'live' || life === 'liveStarting' || (READY.has(life) && (this.streaming || b.contentDetails?.enableAutoStart !== false)));
       if (usableStandby) {
         // a waiting one of ours also goes UP to the chosen privacy (the setting was changed since it was made)
@@ -291,6 +303,28 @@ export class YouTubeGuard extends EventEmitter {
       console.log(`[youtube] ensureReady failed: ${e.message}`);
       throw e;
     }
+  }
+
+  // → true when the left-over live broadcast is out of the way. Kept (false) while video still reaches its key —
+  // OBS may be streaming without Allmind knowing yet — or when that can't be asked. Someone else's is never ended.
+  async _endStale(b, streamId) {
+    let status;
+    try {
+      const r = await this.g.api('GET', '/youtube/v3/liveStreams', { query: { part: 'status', id: b.contentDetails?.boundStreamId || streamId } });
+      status = r?.items?.[0]?.status?.streamStatus;
+    } catch (e) {
+      console.log(`[youtube] can't tell whether ${b.id} is still fed: ${e.message}`);
+      return false;
+    }
+    if (status === 'active' || this.streaming) return false;
+    if (!this._ours(b)) return true;
+    try {
+      await this.g.api('POST', '/youtube/v3/liveBroadcasts/transition', { query: { broadcastStatus: 'complete', id: b.id, part: 'status' } });
+      console.log(`[youtube] ended left-over broadcast ${b.id}`);
+    } catch (e) {
+      if (!/redundantTransition/i.test(`${e.message} ${e.reason || ''}`)) throw e;
+    }
+    return true;
   }
 
   // Allmind's broadcasts that are still waiting to go live (never the owner's own)
@@ -380,6 +414,8 @@ export class YouTubeGuard extends EventEmitter {
     this.streaming = active;
     clearInterval(this.timer);
     this.timer = null;
+    clearTimeout(this.afterTimer);
+    this.afterTimer = null;
     if (active) {
       this.liveSince = Date.now();
       this.ensureReady('stream start').catch(() => {});
@@ -388,7 +424,10 @@ export class YouTubeGuard extends EventEmitter {
     } else {
       this._set({ alert: null });
       // auto-stop ends it; if it's still live a bit later, end it ourselves, then prepare the next one
-      setTimeout(() => this._afterStream().catch((e) => console.log(`[youtube] after stream: ${e.message}`)), 2 * 60000);
+      this.afterTimer = setTimeout(() => {
+        this.afterTimer = null;
+        this._afterStream().catch((e) => console.log(`[youtube] after stream: ${e.message}`));
+      }, 2 * 60000);
     }
     this.emit('change');
   }

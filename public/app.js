@@ -111,9 +111,11 @@ function connectEvents() {
     markSseDisconnected();
     checkPin();
   };
+  // CLOSED (a 403/401 or captive-portal page) means the browser has given up: don't wait for the stale timeout
+  const sseClosed = () => es?.readyState === (EventSource.CLOSED ?? 2);
   if (!sseStaleTimer) {
     sseStaleTimer = setInterval(() => {
-      if (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS) {
+      if (sseClosed() || (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS)) {
         markSseDisconnected();
         connectEvents();
       }
@@ -122,7 +124,7 @@ function connectEvents() {
   if (!sseHandlersBound) {
     sseHandlersBound = true;
     const checkWake = () => {
-      if (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS) {
+      if (!es || sseClosed() || (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS)) {
         markSseDisconnected();
         connectEvents();
       }
@@ -215,6 +217,7 @@ function renderBanners() {
   }
   if (S.streamReconnect) B('reconnect', 'bad', `📡 방송 연결이 끊겨서 OBS가 다시 연결하는 중이에요 (${Math.max(1, Math.round((Date.now() - S.streamReconnect.since) / 1000))}초째) — 인터넷(공유기·랜선)을 확인해 주세요. 다시 연결되면 저절로 사라져요`);
   if (S.obsAudio?.warn) B(`obsaudio:${S.obsAudio.ms}`, 'bad', `🔊 OBS가 소리를 <b>${S.obsAudio.ms}ms</b> 늦게 내보내고 있어요${S.obsAudio.source ? ` (${esc(S.obsAudio.source)} 때문)` : ''} — 방송 중에는 줄일 수 없어요. 방송이 끝나면(또는 쉬는 시간에) OBS를 다시 켜면 돌아와요`);
+  if (S.obsAudio?.audioReset) B('obsaudioreset', 'bad', '🎚 OBS의 소리 장치가 다시 연결됐어요 (PC가 잠들었다 깼거나 장치가 바뀜) — 방송 소리와 모니터링을 확인하고, 이상하면 OBS를 다시 켜 주세요');
   if (S.chzzk.error) B(`chzzk:${S.chzzk.error}`, '', esc(S.chzzk.error));
   // YouTube archive guard: shown on every device (phone too) while OBS streams
   const ya = S.youtube?.alert;
@@ -402,6 +405,14 @@ function makeMirror({ img, empty, src, active, missing }) {
   m.mode = 'stream';
   async function runStream(myCtrl) {
     const start = m.frames;
+    // after the first frame the server resends at least once a second: 10 s of nothing means the link is dead
+    let lastFrameAt = 0;
+    const stallWatch = setInterval(() => {
+      if (ctrl === myCtrl && m.on && lastFrameAt && S?.obs.connected && Date.now() - lastFrameAt > 10000) {
+        console.warn('[mirror]', src, 'stream stalled — reconnecting');
+        m.restart();
+      }
+    }, 2000);
     // no picture within 4 s while OBS is up → this browser can't read the stream
     const watchdog = setTimeout(() => {
       if (m.frames === start && S?.obs.connected && ctrl === myCtrl) {
@@ -437,6 +448,7 @@ function makeMirror({ img, empty, src, active, missing }) {
           if (!len || buf.length < start + len) break;
           const body = buf.slice(start, start + len);
           buf = buf.slice(start + len);
+          lastFrameAt = Date.now();
           draw(body, type);
         }
       }
@@ -446,6 +458,7 @@ function makeMirror({ img, empty, src, active, missing }) {
       if (m.frames === start && S?.obs.connected) { m.mode = 'poll'; clearTimeout(watchdog); return 'switch'; }
     } finally {
       clearTimeout(watchdog);
+      clearInterval(stallWatch);
     }
     return 'ended';
   }
@@ -510,6 +523,8 @@ const donationLoop = makeMirror({ img: 'frame', empty: 'stageEmpty', src: 'donat
 const programLoop = makeMirror({ img: 'programFrame', empty: 'programEmpty', src: 'program', active: () => mirrorScreenAllowed() && mainTab === 'program', missing: 'OBS 방송 화면을 가져올 수 없음' });
 donationLoop.kick = donationLoop.sync;
 document.addEventListener('visibilitychange', () => { donationLoop.sync(); programLoop.sync(); window.syncAlertMirror?.(); });
+// a network change leaves the old response hanging: start the live pictures afresh (restart() only starts wanted ones)
+window.addEventListener('online', () => { donationLoop.restart(); programLoop.restart(); });
 
 // small corner badge: how the picture is arriving
 function renderFps({ donation, program }) {

@@ -1,10 +1,18 @@
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Markers } from '../../src/markers.js';
+
+// config.js fixes DATA_DIR at its first import, so every test here shares one uploads.json. Uploads are written at once,
+// so start each test without the previous one's.
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'allmind-drive-data-'));
+process.env.ALLMIND_DATA = DATA;
+await import('../../src/config.js'); // pin it before a test points ALLMIND_DATA elsewhere
+beforeEach(() => fs.rmSync(path.join(DATA, 'uploads.json'), { force: true }));
+process.on('exit', () => fs.rmSync(DATA, { recursive: true, force: true }));
 
 test('finished files carry recording time and live overlap, including across stream stop and file splits', async () => {
   const obs = new EventEmitter();
