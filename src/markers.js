@@ -34,6 +34,7 @@ const GAP_MIN_MS = 10 * 1000; // shorter chat drops aren't worth a note
 const CHAT_MAX = 500;
 const STALE_MS = 90 * 1000;           // a file nobody has written for this long is not the running recording's
 const ORPHAN_MAX_AGE_MS = 24 * 3600 * 1000; // older leftovers are left alone
+const REPLAY_RE = /replay|리플레이/i;     // OBS's replay buffer saves land in the same folder
 const now = () => performance.now(); // monotonic: wall-clock changes don't matter
 
 export class Markers extends EventEmitter {
@@ -47,6 +48,7 @@ export class Markers extends EventEmitter {
     this.chatUp = false; // is the Chzzk chat connected right now
     this.timer = null;
     this.ticks = 0;
+    this.sweepTimer = null; // a second look at orphans that were too young to judge
     this.fallbackDir = fallbackDir; // used only if the recording folder can't be written
     this.cur = null; // the recording in progress, or the last finished one (for notes)
 
@@ -56,9 +58,20 @@ export class Markers extends EventEmitter {
     obs.on('connected', () => this._sync().catch((err) => this._log('sync', err)));
     obs.on('disconnected', () => {
       this.streaming = false;
+      this._clearSweep(); // the next connect sweeps again
       if (this.cur && !this.cur.done) this.cur.lostAt = now();
     });
     if (obs.connected) this._sync().catch(() => {});
+  }
+
+  close() {
+    this._clearSweep();
+    this._stopTimer();
+  }
+
+  _clearSweep() {
+    clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
   }
 
   // Keep evidence of an on-air interval for each file, even when OBS stops the stream first.
@@ -182,6 +195,8 @@ export class Markers extends EventEmitter {
     if (!dir) return;
     let names;
     try { names = fs.readdirSync(dir); } catch { return; }
+    this._clearSweep();
+    let again = Infinity; // ms until the youngest skipped orphan is old enough to judge
     for (const f of names) {
       if (!TMP_RE.test(f)) continue;
       if (this.cur && !this.cur.done) return; // a recording started meanwhile
@@ -192,7 +207,9 @@ export class Markers extends EventEmitter {
         if (j.format !== 'vodscout-markers' || !a || typeof a.video !== 'string' || this._wasFinished(j)) continue;
         const saved = fs.statSync(file).mtimeMs;
         const written = fs.statSync(a.video).mtimeMs; // throws when the video is gone: leave the file as it is
-        if (Date.now() - saved < STALE_MS || Date.now() - written < STALE_MS || Date.now() - saved > ORPHAN_MAX_AGE_MS) continue;
+        if (Date.now() - saved > ORPHAN_MAX_AGE_MS) continue;
+        const age = Date.now() - Math.max(saved, written);
+        if (age < STALE_MS) { again = Math.min(again, STALE_MS - Math.max(0, age)); continue; }
         const p = path.parse(a.video);
         const target = this._freeName(path.join(p.dir, `${p.name}.markers.json`));
         const { allmind, ...done } = j;
@@ -212,12 +229,20 @@ export class Markers extends EventEmitter {
         });
       } catch (e) { this._log('orphan', `${f}: ${e.message}`); }
     }
+    if (again < Infinity && !(this.cur && !this.cur.done)) {
+      this._clearSweep();
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = null;
+        if (this.obs.connected) this._sync().catch((err) => this._log('sweep', err));
+      }, again + 1000);
+      this.sweepTimer.unref?.();
+    }
   }
 
   // The running recording's video is being written right now (unless paused). A file silent for a while, next to a
   // markers file just as old, belongs to an earlier recording that never got finished.
-  _abandoned(video, savedMs, paused) {
-    if (paused || typeof video !== 'string' || Date.now() - savedMs < STALE_MS) return false;
+  _abandoned(video, savedMs) {
+    if (typeof video !== 'string' || Date.now() - savedMs < STALE_MS) return false;
     try {
       return Date.now() - fs.statSync(video).mtimeMs > STALE_MS;
     } catch {
@@ -225,7 +250,25 @@ export class Markers extends EventEmitter {
     }
   }
 
+  // A paused recording writes nothing, so age says nothing. Its video is still the newest one in the folder (replay
+  // buffer saves aside): with a later video there, the markers file belongs to an earlier recording. Without a known
+  // video, any video created after the file was last saved counts.
+  _superseded(dir, video, savedMs) {
+    const own = typeof video === 'string' ? path.basename(video) : null;
+    try {
+      const since = own ? fs.statSync(video).mtimeMs : savedMs;
+      return fs.readdirSync(dir).some((f) => {
+        if (f === own || !VIDEO_EXT.has(path.extname(f).toLowerCase()) || REPLAY_RE.test(f)) return false;
+        const st = fs.statSync(path.join(dir, f));
+        return (own ? st.mtimeMs : st.birthtimeMs) > since;
+      });
+    } catch {
+      return true; // its video is gone: it isn't the one being recorded
+    }
+  }
+
   async _begin({ outputPath = null, durationMs = 0, paused = false, recover = false }) {
+    this._clearSweep();
     const r = {
       startedAt: new Date(Date.now() - durationMs),
       activeMs: durationMs,
@@ -355,7 +398,7 @@ export class Markers extends EventEmitter {
           const t = Date.parse(j.recording?.started_at);
           if (j.format !== 'vodscout-markers' || this._wasFinished(j)) continue;
           const saved = fs.statSync(file).mtimeMs;
-          if (this._abandoned(j.allmind?.video, saved, r.paused)) continue;
+          if (r.paused ? this._superseded(r.dir, j.allmind?.video, saved) : this._abandoned(j.allmind?.video, saved)) continue;
           const output = j.allmind?.output ?? f;
           const part = Number(j.allmind?.part) || 1;
           // A part started by a split began obs_offset into the output: OBS's clock keeps counting across splits

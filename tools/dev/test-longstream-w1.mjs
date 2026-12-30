@@ -277,6 +277,7 @@ test('N6: YouTubeGuard clears afterTimer on streaming start and ignores stale li
     on() {},
     api: async (method, p, opts) => {
       calls.push({ method, p, opts });
+      if (p === '/youtube/v3/liveStreams') return { items: [{ status: { streamStatus: 'inactive' } }] };
       if (p === '/youtube/v3/liveBroadcasts' && method === 'GET' && opts?.query?.id === 'oldLive') {
         return { items: [{ id: 'oldLive', status: { lifeCycleStatus: 'live', privacyStatus: 'private' }, snippet: { title: 'old', description: '' }, contentDetails: { boundStreamId: 's1' } }] };
       }
@@ -575,4 +576,175 @@ test('N1: the /api/stream handler writes whole frames, skips while full, drops a
   assert.equal(destroyed, true, 'a reader that never drains is dropped');
   req.emit('close');
   assert.equal(unsubs, 1, 'unsubscribed exactly once');
+});
+
+// ---------------- review fix round 1 ----------------
+const markersFixture = (name) => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, `${name}-`));
+  const ago = (ms) => new Date(Date.now() - ms);
+  const write = (video, { startedAgo = 10 * 60000, quietAgo = 10 * 60000, part = 1 } = {}) => {
+    const file = path.join(dir, video);
+    fs.writeFileSync(file, Buffer.alloc(100));
+    const tmp = path.join(dir, 'vodscout-markers-20261230-100000.json');
+    fs.writeFileSync(tmp, JSON.stringify({ format: 'vodscout-markers', recording: { started_at: ago(startedAgo).toISOString(), duration: 60 }, markers: [{ t: 10 }], allmind: { part, video: file, was_live: true } }));
+    for (const f of [tmp, file]) fs.utimesSync(f, ago(quietAgo), ago(quietAgo));
+    return { video: file, tmp };
+  };
+  return { dir, write };
+};
+const pausedRec = (dir) => ({ startedAt: new Date(Date.now() - 5000), activeMs: 5000, dir, marks: [], chat: [], part: 1, outputPath: null, paused: true });
+const idleObs = (dir) => Object.assign(new EventEmitter(), {
+  connected: true,
+  recording: false,
+  async call(req) { return req === 'GetRecordDirectory' ? { recordDirectory: dir } : { outputActive: this.recording }; },
+});
+
+for (const quietAgo of [10 * 60000, 30000]) {
+  test(`F1: a paused new recording never takes a crashed recording's file (${quietAgo / 1000} s old)`, () => {
+    const { dir, write } = markersFixture('paused-crash');
+    write('part2.mp4', { startedAgo: quietAgo, quietAgo, part: 2 });
+    fs.writeFileSync(path.join(dir, 'new.mp4'), Buffer.alloc(10)); // what is being recorded (paused) now
+    const m = new Markers(Object.assign(new EventEmitter(), { connected: false }), {});
+    const r = pausedRec(dir);
+    m._recover(r);
+    assert.equal(r.outputPath, null);
+    assert.equal(r.part, 1);
+    assert.equal(r.marks.length, 0);
+  });
+}
+
+test('F1: a paused recording still picks its own file up, also after a replay was saved', () => {
+  const { dir, write } = markersFixture('paused-own');
+  const { video } = write('long-pause.mp4');
+  fs.writeFileSync(path.join(dir, 'Replay 2026-12-30 10-05-00.mp4'), Buffer.alloc(10));
+  const m = new Markers(Object.assign(new EventEmitter(), { connected: false }), {});
+  const r = pausedRec(dir);
+  m._recover(r);
+  assert.equal(r.outputPath, video);
+  assert.equal(r.marks.length, 1);
+});
+
+test('F2: an orphan too young to judge is swept again later, without another reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { dir, write } = markersFixture('young');
+  const { tmp } = write('just-crashed.mp4', { startedAgo: 60000, quietAgo: 10000 });
+  const m = new Markers(idleObs(dir), {});
+  const found = [];
+  m.on('orphan', (o) => found.push(o));
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  await m._sync();
+  assert.equal(found.length, 0);
+  t.mock.timers.tick(100000);
+  await settle();
+  assert.equal(found.length, 1);
+  assert.equal(fs.existsSync(tmp), false);
+});
+
+for (const [why, cancel] of [['a new recording', (m) => m._begin({ outputPath: path.join(tmpRoot, 'x.mp4') })], ['close()', (m) => m.close()]]) {
+  test(`F2: the delayed sweep is cancelled by ${why}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const { dir, write } = markersFixture('young-cancel');
+    const { tmp } = write('just-crashed.mp4', { startedAgo: 60000, quietAgo: 10000 });
+    const m = new Markers(idleObs(dir), {});
+    await m._sync();
+    await cancel(m);
+    let swept = false;
+    m._sweepOrphans = async () => { swept = true; };
+    t.mock.timers.tick(100000);
+    assert.equal(swept, false);
+    assert.equal(fs.existsSync(tmp), true);
+    m._stopTimer();
+  });
+}
+
+for (const [what, answer] of [['an empty list', { items: [] }], ['no status', { items: [{}] }], ['an empty body', {}]]) {
+  test(`F3: a live broadcast is not completed when the stream lookup returns ${what}`, async () => {
+    const calls = [];
+    const g = {
+      auth: { tokens: { youtube: { refresh_token: 'rt' } } },
+      has: () => true,
+      on() {},
+      api: async (method, p) => {
+        calls.push(p);
+        if (p === '/youtube/v3/liveStreams') return answer;
+        if (p === '/youtube/v3/liveBroadcasts' && method === 'GET') return { items: [{ id: 'oldLive', status: { lifeCycleStatus: 'live', privacyStatus: 'private' }, snippet: { title: 't' }, contentDetails: { boundStreamId: 's1' } }] };
+        return {};
+      },
+    };
+    const yt = new YouTubeGuard(g, { youtube: { privacy: 'private' } }, { getTitle: () => 'T' });
+    yt.st = { streamId: 's1', broadcastId: 'oldLive', made: ['oldLive'] };
+    assert.equal((await yt.ensureReady('start'))?.id, 'oldLive');
+    assert.ok(!calls.includes('/youtube/v3/liveBroadcasts/transition'));
+  });
+}
+
+test('F4: /api/stream keeps a slow reader that is still taking bytes, and drops it once it stops', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'src/server.js'), 'utf8');
+  const block = src.slice(src.indexOf("if (key === 'GET /api/stream')"), src.indexOf("if (key === 'GET /api/frame')"));
+  const handler = new Function('key', 'req', 'res', 'url', 'feeds', block);
+  let push;
+  const feeds = { donation: { subscribe: (fn) => { push = fn; return () => {}; } } };
+  const got = [];
+  let destroyed = false;
+  let needDrain = false;
+  const res = Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    writeHead() {},
+    write(b) { got.push(Buffer.from(b)); this.writableLength += b.length; needDrain = this.writableLength > 16384; return !needDrain; },
+    destroy() { destroyed = true; this.emit('close'); },
+  });
+  handler('GET /api/stream', new EventEmitter(), res, new URL('http://x/api/stream?src=donation'), feeds);
+  const frame = { type: 'image/jpeg', buf: Buffer.alloc(600 * 1024, 7) };
+  const run = (seconds, bytesPerSecond) => {
+    for (let i = 0; i < seconds && !destroyed; i++) {
+      t.mock.timers.tick(1000);
+      res.writableLength = Math.max(0, res.writableLength - bytesPerSecond);
+      if (needDrain && !res.writableLength) { needDrain = false; res.emit('drain'); }
+    }
+  };
+  push(frame);
+  run(70, 10 * 1024); // about a minute for this one frame
+  assert.equal(destroyed, false, 'slow but steady reading');
+  const whole = Buffer.concat([Buffer.from(`Content-Type: image/jpeg\r\nContent-Length: ${frame.buf.length}\r\n\r\n`), frame.buf, Buffer.from('\r\n--sdframe\r\n')]);
+  assert.ok(Buffer.concat(got.slice(1)).equals(whole), 'the frame arrives whole and in order');
+  push(frame);
+  run(40, 0);
+  assert.equal(destroyed, true, 'no progress for 30 s');
+});
+
+test('F4: app.js does not reconnect while a large frame is still arriving', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
+  const app = fs.readFileSync(path.join(REPO_ROOT, 'public/app.js'), 'utf8');
+  const block = app.slice(app.indexOf('const enc = new TextEncoder();'), app.indexOf('// is this panel on screen right now?'));
+  const feeds = [];
+  const fetchFake = async (url, { signal }) => {
+    const f = { queue: [], wake: null };
+    f.send = (bytes) => { f.queue.push(bytes); f.wake?.(); };
+    signal.addEventListener('abort', () => f.wake?.());
+    feeds.push(f);
+    return { ok: true, body: { getReader: () => ({ async read() {
+      while (!f.queue.length) { if (signal.aborted) throw new Error('aborted'); await new Promise((ok) => { f.wake = ok; }); }
+      return { value: f.queue.shift(), done: false };
+    } }) } };
+  };
+  const el = { getContext: () => ({ fillRect() {}, drawImage() {} }), style: {} };
+  const makeMirror = new Function('$', 'document', 'S', 'pref', 'fetch', 'createImageBitmap', 'console', `${block}\nreturn makeMirror;`)(
+    () => el, { hidden: false, body: { classList: { contains: () => false } } }, { obs: { connected: true } }, { get: () => false },
+    fetchFake, async () => ({ width: 1, height: 1 }), { warn() {} });
+  const m = makeMirror({ img: 'i', empty: 'e', src: 'program', active: () => true, missing: '' });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+  const bytes = (s) => new TextEncoder().encode(s);
+  m.sync();
+  await settle();
+  feeds[0].send(bytes('--sdframe\r\nContent-Type: image/jpeg\r\nContent-Length: 2\r\n\r\nab\r\n--sdframe\r\n'));
+  await settle();
+  feeds[0].send(bytes('Content-Type: image/jpeg\r\nContent-Length: 400\r\n\r\n'));
+  await settle();
+  for (let i = 0; i < 8; i++) { t.mock.timers.tick(4000); feeds[0].send(new Uint8Array(40)); await settle(); }
+  assert.equal(feeds.length, 1, 'still the same response after 32 s of a slow frame');
+  t.mock.timers.tick(14000);
+  await settle();
+  assert.equal(feeds.length, 2, 'silence does reconnect');
+  m.on = false;
 });

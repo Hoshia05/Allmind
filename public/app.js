@@ -431,6 +431,7 @@ function makeMirror({ img, empty, src, active, missing }) {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (lastFrameAt) lastFrameAt = Date.now(); // bytes of a large frame count: a slow link isn't a stalled one
         const merged = new Uint8Array(buf.length + value.length);
         merged.set(buf);
         merged.set(value, buf.length);

@@ -316,7 +316,8 @@ export class YouTubeGuard extends EventEmitter {
       console.log(`[youtube] can't tell whether ${b.id} is still fed: ${e.message}`);
       return false;
     }
-    if (status === 'active' || this.streaming) return false;
+    // only an explicit 'inactive' ends someone's live broadcast; an empty or unexpected answer keeps it
+    if (status !== 'inactive' || this.streaming) return false;
     if (!this._ours(b)) return true;
     try {
       await this.g.api('POST', '/youtube/v3/liveBroadcasts/transition', { query: { broadcastStatus: 'complete', id: b.id, part: 'status' } });

@@ -1710,6 +1710,8 @@ async function main() {
       // A phone that stops reading (suspended tab, dead mobile link) must not keep OBS rendering screenshots forever.
       const MAX_BUSY_MS = 30000;
       const MAX_BUFFERED = 16 << 20;
+      const CHUNK = 64 << 10; // sent in slices so a slow reader shows progress within one large frame
+      let rest = null; // what is left of the frame being sent
       let busy = false;
       let busySince = 0;
       // per-device cap (데이터 절약 on a phone): skip frames for this client only.
@@ -1718,6 +1720,18 @@ async function main() {
       const minGap = maxFps > 0 ? 1000 / maxFps : 0;
       // token bucket: averages to maxFps even when frames arrive in pairs
       let tokens = 2, lastAt = Date.now();
+      const pump = () => {
+        while (rest) {
+          const slice = rest.subarray(0, CHUNK);
+          rest = rest.length > slice.length ? rest.subarray(slice.length) : null;
+          if (!res.write(slice)) {
+            busy = true;
+            busySince = Date.now(); // restarts at every drain: only a reader taking nothing gets dropped
+            res.once('drain', () => { busy = false; pump(); });
+            return;
+          }
+        }
+      };
       const unsub = feed.subscribe((f) => {
         if (busy) return; // slow connection: skip frames rather than queue them
         if (minGap) {
@@ -1728,14 +1742,11 @@ async function main() {
           tokens -= 1;
         }
         if (res.writableLength > MAX_BUFFERED) { res.destroy(); return; }
-        // One write per frame, so a full buffer can never leave a header without its body.
+        // Header and body are one buffer and `busy` holds until its last slice, so frames never interleave.
         // The boundary goes right after each frame so Chrome shows it immediately.
         const part = Buffer.concat([Buffer.from(`Content-Type: ${f.type}\r\nContent-Length: ${f.buf.length}\r\n\r\n`), f.buf, Buffer.from('\r\n--sdframe\r\n')]);
-        if (!res.write(part)) {
-          busy = true;
-          busySince = Date.now();
-          res.once('drain', () => (busy = false));
-        }
+        rest = part;
+        pump();
       });
       const stall = setInterval(() => {
         if (busy && Date.now() - busySince > MAX_BUSY_MS) res.destroy();
