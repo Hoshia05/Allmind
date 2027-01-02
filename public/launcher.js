@@ -34,7 +34,9 @@ let es = null;
 let sseLastAt = 0;
 let sseStaleTimer = null;
 let sseHandlersBound = false;
+let sseStopped = false;
 function connectEvents() {
+  if (sseStopped) return;
   if (es) { try { es.close(); } catch {} es = null; }
   const cur = new EventSource('/api/events?lite=1');
   es = cur;
@@ -43,12 +45,15 @@ function connectEvents() {
   cur.addEventListener('ping', touch);
   cur.addEventListener('state', (e) => { touch(); live = JSON.parse(e.data); renderLive(); });
   cur.addEventListener('bye', () => {
+    sseStopped = true;
     if (sseStaleTimer) { clearInterval(sseStaleTimer); sseStaleTimer = null; }
     cur.close();
+    es = null;
     document.body.innerHTML = '<p style="padding:30px;color:#7b9b9a">Allmind가 종료됐어요. 이 창은 닫아도 돼요.</p>';
   });
   const sseClosed = () => es?.readyState === (EventSource.CLOSED ?? 2);
   const checkWake = () => {
+    if (sseStopped) return;
     if (!es || sseClosed() || (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS)) connectEvents();
   };
   if (!sseStaleTimer) sseStaleTimer = setInterval(checkWake, 5000);

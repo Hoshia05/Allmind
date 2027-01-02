@@ -127,11 +127,27 @@ export class ChzzkRemote extends EventEmitter {
     this._epoch = 0; // bumped when the dock connection or its channel changes: nothing from before it may land
     this.nextId = 1;
     this.pending = new Map();
+    this._end = null;
+    this._stopped = false;
+    this._loopTimer = null;
+    this.retryMs = config.interact.retryMs ?? 5000;
+    this.pollMs = config.interact.pollMs ?? 2000;
     this._loop();
   }
 
+  stop() {
+    this._stopped = true;
+    clearTimeout(this._loopTimer);
+    this._loopTimer = null;
+    const ws = this.ws;
+    const end = this._end;
+    this._end = null;
+    try { ws?.close(); } catch {}
+    end?.();
+  }
+
   async _loop() {
-    while (true) {
+    while (!this._stopped) {
       if (!this.connected) {
         try {
           await this._connect();
@@ -141,7 +157,8 @@ export class ChzzkRemote extends EventEmitter {
       } else {
         await this._read();
       }
-      await new Promise((r) => setTimeout(r, this.connected ? 2000 : 5000));
+      if (this._stopped) break;
+      await new Promise((r) => { this._loopTimer = setTimeout(r, this.connected ? this.pollMs : this.retryMs); });
     }
   }
 
@@ -173,11 +190,13 @@ export class ChzzkRemote extends EventEmitter {
         reject(new Error('리모컨 독에 연결하지 못했어요'));
         if (this.ws !== ws) return;
         this.ws = null;
+        this._end = null;
         for (const p of this.pending.values()) p.reject(new Error('closed'));
         this.pending.clear();
         this._resetDonations();
         this._set({ connected: false, error: '리모컨 독 연결이 끊김 — 다시 연결 중…' });
       };
+      this._end = end;
       ws.addEventListener('open', () => {
         this.ws = ws;
         this._timeouts = 0;
@@ -200,6 +219,16 @@ export class ChzzkRemote extends EventEmitter {
     this.refreshDonations(true).catch(() => {});
   }
 
+  // give up on a socket that stopped answering; close() alone may wait forever for the other side
+  _drop(ws, why) {
+    if (this.ws !== ws) return;
+    console.log(`[remote] ${why} — closing CDP socket to reconnect`);
+    const end = this._end;
+    this._end = null;
+    try { ws.close(); } catch {}
+    end?.();
+  }
+
   _eval(expression, { awaitPromise = false, timeoutMs = 3000 } = {}) {
     if (!this.ws) return Promise.reject(new Error('리모컨 독에 연결되어 있지 않아요'));
     const id = this.nextId++;
@@ -212,8 +241,7 @@ export class ChzzkRemote extends EventEmitter {
         reject(new Error('리모컨이 응답하지 않아요'));
         if (this._timeouts >= max && ws && this.ws === ws) {
           this._timeouts = 0;
-          console.log(`[remote] ${max} consecutive timeouts — closing CDP socket to reconnect`);
-          try { ws.close(); } catch {}
+          this._drop(ws, `${max} consecutive timeouts`);
         }
       }, timeoutMs);
       this.pending.set(id, {

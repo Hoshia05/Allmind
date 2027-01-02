@@ -20,11 +20,36 @@ const OBS_DEBUG_ARGS = ['--remote-debugging-port=9222', '--remote-allow-origins=
 // --disable-shutdown-check: no "Unclean shutdown detected" Safe Mode prompt after a crash (frontend/obs-main.cpp, OBS 31.1.2)
 const OBS_LAUNCH_ARGS = [...OBS_DEBUG_ARGS, '--disable-shutdown-check'];
 
+const eucKrDecoder = (() => {
+  try { return new TextDecoder('euc-kr'); } catch { return null; }
+})();
+function decodeOutput(v) {
+  if (Buffer.isBuffer(v)) {
+    return {
+      utf8: v.toString('utf8'),
+      eucKr: eucKrDecoder ? eucKrDecoder.decode(v) : v.toString('utf8'),
+    };
+  }
+  const s = String(v || '');
+  return { utf8: s, eucKr: s };
+}
+
 function run(file, args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 15000, encoding: 'utf8', maxBuffer: 1 << 20, ...opts }, (err, stdout, stderr) =>
-      resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err }),
-    );
+    execFile(file, args, { windowsHide: true, timeout: 15000, encoding: 'buffer', maxBuffer: 1 << 20, ...opts }, (err, stdout, stderr) => {
+      const so = decodeOutput(stdout);
+      const se = decodeOutput(stderr);
+      resolve({
+        ok: !err,
+        stdout: so.utf8,
+        stderr: se.utf8,
+        stdoutEucKr: so.eucKr,
+        stderrEucKr: se.eucKr,
+        stdoutRaw: stdout,
+        stderrRaw: stderr,
+        err,
+      });
+    });
   });
 }
 
@@ -98,7 +123,9 @@ export async function closeObs(ms = 25000, deps = {}) {
   if (!onWin) return true;
   for (const name of obsTargetNames(exe)) {
     const r = await runFn('taskkill.exe', ['/IM', name]);
-    const taskErr = `${r.stderr || ''}\n${r.stdout || ''}`;
+    const so = decodeOutput(r.stdoutRaw ?? r.stdout);
+    const se = decodeOutput(r.stderrRaw ?? r.stderr);
+    const taskErr = [se.utf8, se.eucKr, r.stderrEucKr, so.utf8, so.eucKr, r.stdoutEucKr].filter(Boolean).join('\n');
     if (!r.ok && /access is denied|액세스가 거부/i.test(taskErr)) {
       throw new Error('OBS가 관리자 권한으로 실행 중이라 닫을 수 없어요 — 방송 PC에서 직접 닫은 뒤 다시 켜 주세요');
     }

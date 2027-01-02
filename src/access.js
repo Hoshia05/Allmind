@@ -14,7 +14,7 @@ const MAX_AGE_S = 400 * 24 * 3600; // Chrome caps cookie lifetime at 400 days
 const SEEN_EVERY_MS = 60 * 60 * 1000; // lastSeen (and the cookie) refreshed at most hourly — no write per request
 // wrong guesses: per address 5 in a row → locked 5 min (then doubling, max 1 h); across all addresses 30 per hour
 const PER_IP = 5, LOCK_MS = 5 * 60 * 1000, LOCK_MAX_MS = 60 * 60 * 1000, GLOBAL = 30, GLOBAL_WINDOW_MS = 60 * 60 * 1000;
-const FAILS_MAX = 500, FAILS_TTL_MS = 60 * 60 * 1000;
+const FAILS_MAX = 500, FAILS_TTL_MS = 24 * 60 * 60 * 1000; // keep per-IP lockout doubling for 24 h
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const scrypt = (pin, salt) => crypto.scryptSync(String(pin), Buffer.from(salt, 'hex'), 32, { N: 1 << 14, r: 8, p: 1 }).toString('hex');

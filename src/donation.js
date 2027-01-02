@@ -169,16 +169,34 @@ export class Interact extends EventEmitter {
     this._timeouts = 0;
     this._maxTimeouts = config.interact?.maxTimeouts ?? 3;
     this._skipping = false;
+    this._end = null;
+    this._stopped = false;
+    this._loopTimer = null;
+    this._skipTimer = null;
+    this.retryMs = config.interact?.retryMs ?? 5000;
     if (this.cfg.enabled) {
       this._loop();
-      setInterval(() => this._autoSkipTick(), 1000);
+      this._skipTimer = setInterval(() => this._autoSkipTick(), 1000);
     } else {
       this.error = '클릭 전달이 설정에서 꺼져 있어요';
     }
   }
 
+  stop() {
+    this._stopped = true;
+    clearTimeout(this._loopTimer);
+    clearInterval(this._skipTimer);
+    this._loopTimer = null;
+    this._skipTimer = null;
+    const ws = this.ws;
+    const end = this._end;
+    this._end = null;
+    try { ws?.close(); } catch {}
+    end?.();
+  }
+
   async _loop() {
-    while (true) {
+    while (!this._stopped) {
       if (!this.connected) {
         try {
           await this._connect();
@@ -186,7 +204,8 @@ export class Interact extends EventEmitter {
           this._setError(e.message);
         }
       }
-      await new Promise((r) => setTimeout(r, 5000));
+      if (this._stopped) break;
+      await new Promise((r) => { this._loopTimer = setTimeout(r, this.retryMs); });
     }
   }
 
@@ -252,6 +271,7 @@ export class Interact extends EventEmitter {
         const was = this.connected;
         this.connected = false;
         this.ws = null;
+        this._end = null;
         for (const p of this.pending.values()) p.reject(new Error('DevTools connection closed'));
         this.pending.clear();
         if (was) {
@@ -259,6 +279,7 @@ export class Interact extends EventEmitter {
           this.emit('change');
         }
       };
+      this._end = end;
       // As with OBS: Node's WebSocket may fire only 'error' and never 'close'.
       ws.addEventListener('error', end);
       ws.addEventListener('close', end);
@@ -277,6 +298,16 @@ export class Interact extends EventEmitter {
     if (msg.method === 'Target.detachedFromTarget' && msg.params?.sessionId) this.sessions.delete(msg.params.sessionId);
   }
 
+  // give up on a socket that stopped answering; close() alone may wait forever for the other side
+  _drop(ws, why) {
+    if (this.ws !== ws) return;
+    console.log(`[interact] ${why} — closing CDP socket to reconnect`);
+    const end = this._end;
+    this._end = null;
+    try { ws.close(); } catch {}
+    end?.();
+  }
+
   send(method, params = {}, sessionId) {
     if (!this.connected) return Promise.reject(new Error('Not connected to the 영도 browser source'));
     const id = this.nextId++;
@@ -289,8 +320,7 @@ export class Interact extends EventEmitter {
         reject(new Error(`${method} timed out`));
         if (this._timeouts >= max && ws && this.ws === ws) {
           this._timeouts = 0;
-          console.log(`[interact] ${max} consecutive timeouts — closing CDP socket to reconnect`);
-          try { ws.close(); } catch {}
+          this._drop(ws, `${max} consecutive timeouts`);
         }
       }, this.cfg.callTimeoutMs ?? 3000);
       this.pending.set(id, {

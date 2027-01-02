@@ -62,15 +62,25 @@ let MODE = modeOf(config.server);
 
 // ---------- logging (the exe has no console window) ----------
 const LOG_MAX_BYTES = 5 << 20; // 5 MiB
+const LOG_REOPEN_COOLDOWN_MS = 30000;
+const LOG_QUEUE_MAX = 1000;
 if (IS_EXE) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const logFile = path.join(DATA_DIR, 'allmind.log');
   let logBytes = 0;
   let out = null;
   let rotating = false;
+  let logBrokenAt = 0;
   let pendingLines = [];
   const attachErrorHandler = (stream) => {
-    stream.on('error', () => {}); // ENOSPC/write failures must never recurse into uncaughtException
+    stream.on('error', () => {
+      // ENOSPC/write failures must never recurse into uncaughtException; retry reopening after cooldown
+      if (out === stream) {
+        out = null;
+        logBrokenAt = Date.now();
+      }
+      try { stream.destroy(); } catch {}
+    });
     return stream;
   };
   const openLog = () => {
@@ -78,7 +88,9 @@ if (IS_EXE) {
       logBytes = fs.statSync(logFile).size;
       if (logBytes > LOG_MAX_BYTES) { fs.renameSync(logFile, logFile + '.old'); logBytes = 0; }
     } catch { logBytes = 0; }
-    out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' }));
+    logBrokenAt = 0;
+    try { out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' })); }
+    catch { out = null; logBrokenAt = Date.now(); }
   };
   const rotateLogIfNeeded = () => {
     if (rotating || logBytes <= LOG_MAX_BYTES) return;
@@ -91,13 +103,15 @@ if (IS_EXE) {
       if (done) return;
       done = true;
       try { fs.renameSync(logFile, logFile + '.old'); } catch {}
-      out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' }));
+      try { out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' })); logBrokenAt = 0; }
+      catch { out = null; logBrokenAt = Date.now(); }
       const queued = pendingLines;
       pendingLines = [];
       rotating = false;
       for (const l of queued) {
+        if (!out) break;
         logBytes += Buffer.byteLength(l);
-        try { out.write(l); } catch {}
+        try { out.write(l); } catch { out = null; logBrokenAt = Date.now(); break; }
       }
     };
     if (!prev) { reopen(); return; }
@@ -110,16 +124,18 @@ if (IS_EXE) {
     console[level] = (...a) => {
       const line = `${new Date().toISOString()} ${level.toUpperCase()} ${a.join(' ')}\n`;
       if (rotating) {
-        if (pendingLines.length < 200) pendingLines.push(line);
+        if (pendingLines.length < LOG_QUEUE_MAX) pendingLines.push(line);
         return;
       }
+      if (!out && Date.now() - logBrokenAt >= LOG_REOPEN_COOLDOWN_MS) openLog();
+      if (!out) return;
       logBytes += Buffer.byteLength(line);
       rotateLogIfNeeded();
       if (rotating) {
-        if (pendingLines.length < 200) pendingLines.push(line);
+        if (pendingLines.length < LOG_QUEUE_MAX) pendingLines.push(line);
         return;
       }
-      try { out?.write(line); } catch {}
+      try { out?.write(line); } catch { out = null; logBrokenAt = Date.now(); }
     };
   }
   process.on('uncaughtException', (e) => console.error('uncaught', e.stack || e));
