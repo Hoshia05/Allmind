@@ -106,6 +106,7 @@ try {
     assert.ok(o <= 0, `${width}px: live bar overflows by ${o}px`);
   }
   await page.close();
+  down();
 
   // ---------- phase 2: state unknown (GET 404), desktop popover ----------
   up('MOCK_DONATION_GET=404');
@@ -138,6 +139,7 @@ try {
   assert.match(mockLog(), /"donationType":"CHAT","active":true/);
   assert.match(mockLog(), /"donationType":"VIDEO","active":false/);
   await page.close();
+  down();
 
   // ---------- phase 3: state unknown, phone 홈 tab (the other action on each type) ----------
   up('MOCK_DONATION_GET=404');
@@ -169,6 +171,9 @@ try {
 
   console.log('donation popover UI: all checks passed (mock only)');
 } finally {
-  await browser.close();
-  down();
+  try {
+    await browser.close();
+  } finally {
+    down();
+  }
 }
