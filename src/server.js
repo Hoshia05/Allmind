@@ -61,13 +61,66 @@ const EXIT_EADDRINUSE = 98;
 let MODE = modeOf(config.server);
 
 // ---------- logging (the exe has no console window) ----------
+const LOG_MAX_BYTES = 5 << 20; // 5 MiB
 if (IS_EXE) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const logFile = path.join(DATA_DIR, 'allmind.log');
-  try { if (fs.statSync(logFile).size > 1 << 20) fs.renameSync(logFile, logFile + '.old'); } catch {}
-  const out = fs.createWriteStream(logFile, { flags: 'a' });
+  let logBytes = 0;
+  let out = null;
+  let rotating = false;
+  let pendingLines = [];
+  const attachErrorHandler = (stream) => {
+    stream.on('error', () => {}); // ENOSPC/write failures must never recurse into uncaughtException
+    return stream;
+  };
+  const openLog = () => {
+    try {
+      logBytes = fs.statSync(logFile).size;
+      if (logBytes > LOG_MAX_BYTES) { fs.renameSync(logFile, logFile + '.old'); logBytes = 0; }
+    } catch { logBytes = 0; }
+    out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' }));
+  };
+  const rotateLogIfNeeded = () => {
+    if (rotating || logBytes <= LOG_MAX_BYTES) return;
+    rotating = true;
+    const prev = out;
+    out = null;
+    logBytes = 0;
+    let done = false;
+    const reopen = () => {
+      if (done) return;
+      done = true;
+      try { fs.renameSync(logFile, logFile + '.old'); } catch {}
+      out = attachErrorHandler(fs.createWriteStream(logFile, { flags: 'a' }));
+      const queued = pendingLines;
+      pendingLines = [];
+      rotating = false;
+      for (const l of queued) {
+        logBytes += Buffer.byteLength(l);
+        try { out.write(l); } catch {}
+      }
+    };
+    if (!prev) { reopen(); return; }
+    prev.once('close', reopen);
+    prev.once('error', reopen);
+    try { prev.end(); } catch { reopen(); }
+  };
+  openLog();
   for (const level of ['log', 'warn', 'error']) {
-    console[level] = (...a) => out.write(`${new Date().toISOString()} ${level.toUpperCase()} ${a.join(' ')}\n`);
+    console[level] = (...a) => {
+      const line = `${new Date().toISOString()} ${level.toUpperCase()} ${a.join(' ')}\n`;
+      if (rotating) {
+        if (pendingLines.length < 200) pendingLines.push(line);
+        return;
+      }
+      logBytes += Buffer.byteLength(line);
+      rotateLogIfNeeded();
+      if (rotating) {
+        if (pendingLines.length < 200) pendingLines.push(line);
+        return;
+      }
+      try { out?.write(line); } catch {}
+    };
   }
   process.on('uncaughtException', (e) => console.error('uncaught', e.stack || e));
   process.on('unhandledRejection', (e) => console.error('unhandled', e?.stack || e));
@@ -184,6 +237,21 @@ function hostAllowed(hostHeader) {
   return false;
 }
 const blockedLog = new Map(); // reason → last log time (don't flood the log)
+const BLOCKED_LOG_MAX = 500;
+const BLOCKED_LOG_TTL_MS = 60 * 60 * 1000;
+function noteBlocked(key, msg) {
+  const now = Date.now();
+  if (now - (blockedLog.get(key) || 0) <= 60000) return;
+  blockedLog.delete(key);
+  blockedLog.set(key, now);
+  if (blockedLog.size > BLOCKED_LOG_MAX) {
+    for (const [k, t] of blockedLog) {
+      if (now - t > BLOCKED_LOG_TTL_MS || blockedLog.size > BLOCKED_LOG_MAX) blockedLog.delete(k);
+      else break;
+    }
+  }
+  console.log(msg);
+}
 function guard(req, url) {
   if (!hostAllowed(req.headers.host)) return `host ${req.headers.host}`;
   const m = req.method;
@@ -388,6 +456,7 @@ async function main() {
 
   // ---------- live state to the pages (Server-Sent Events) ----------
   const clients = new Set();
+  const launcherClients = new Set(); // ?lite=1: receives state/ping/bye only, doesn't keep dashboard polling alive
   // The setlist can be hundreds of songs, so it isn't part of every state
   // update: it goes out as its own event, only when it actually changes.
   let moduleReg = null; // optional modules (src/modules.js), loaded before the first request
@@ -447,10 +516,17 @@ async function main() {
     return [...own, ...(config.links || []).filter((l) => !PLACEHOLDER.has(l.url))];
   }
   const { sendAll, sendTo } = createSseHub({ clients });
+  const { sendAll: sendLauncherAll, sendTo: sendLauncherTo } = createSseHub({ clients: launcherClients });
   let stateTimer = null;
   const stateChanged = () => {
     if (stateTimer) return;
-    stateTimer = setTimeout(() => { stateTimer = null; sendAll('state', snapshot()); }, 50);
+    stateTimer = setTimeout(() => {
+      stateTimer = null;
+      if (!clients.size && !launcherClients.size) return;
+      const st = snapshot();
+      if (clients.size) sendAll('state', st);
+      if (launcherClients.size) sendLauncherAll('state', st);
+    }, 50);
   };
   obs.on('status', stateChanged);
   obs.on('connected', () => setTimeout(stateChanged, 300));
@@ -655,7 +731,11 @@ async function main() {
   setInterval(() => clients.size && sendAll('level', { db: bgm.levelDb(), active: bgm.autoActive, mic: studio.micDb(), obs: obsPanel.levels() }), 100);
   obsPanel.on('change', () => stateChanged());
   obsPanel.on('stream-failed', () => sendAll('toast', { text: '방송을 시작하지 못했어요 — OBS에서 오류를 확인해 주세요', bad: true, long: true }));
-  setInterval(() => clients.size && sendAll('ping', Date.now()), 15000);
+  setInterval(() => {
+    const t = Date.now();
+    if (clients.size) sendAll('ping', t);
+    if (launcherClients.size) sendLauncherAll('ping', t);
+  }, 15000);
   // Safety net: anything still "not found" is looked up again every 10 s while a dashboard is open —
   // OBS can finish loading after it said it was ready, or the owner adds/renames a source in OBS.
   // Costs nothing while everything is found.
@@ -791,7 +871,7 @@ async function main() {
       if (info.debugOn) { await checkObsDebug(); return { already: true }; }
       if (!info.exe) throw new Error('OBS가 어디 설치돼 있는지 몰라서 다시 켤 수 없어요 — 설정 창 → OBS에서 위치를 지정해 주세요');
       console.log("[obs] closing OBS to start it again with Allmind's options");
-      if (!(await win.closeObs())) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
+      if (!(await win.closeObs(25000, { exe: info.exe }))) throw new Error('OBS가 닫히지 않았어요 — OBS에 뜬 창이 있는지 확인하고 직접 닫은 뒤, 설정 창의 "OBS 시작"을 눌러 주세요');
       runningCache = { at: Date.now(), value: false };
       await new Promise((r) => setTimeout(r, 1500));
       return _startObs();
@@ -838,6 +918,7 @@ async function main() {
   function quit() {
     console.log('[app] quit');
     sendAll('bye', {});
+    sendLauncherAll('bye', {});
     flushState();
     setTimeout(() => { flushState(); process.exit(0); }, 200);
   }
@@ -1566,7 +1647,7 @@ async function main() {
       const cls = classify(req.socket.remoteAddress);
       if (ph || !allowed(MODE, cls, self)) {
         const why = ph ? `proxied (${ph})` : `${cls} device in mode ${MODE}`;
-        if (Date.now() - (blockedLog.get(why) || 0) > 60000) { blockedLog.set(why, Date.now()); console.log(`[access] refused ${req.method} ${url.pathname} from ${req.socket.remoteAddress}: ${why}`); }
+        noteBlocked(why, `[access] refused ${req.method} ${url.pathname} from ${req.socket.remoteAddress}: ${why}`);
         if (url.pathname.startsWith('/api/v1/')) return json(res, 403, { ok: false, code: 'lan-off', error: '이 연결 방식으로는 쓸 수 없어요 (설정 창 → 다른 기기에서 열기)' });
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('Allmind: 이 기기에서는 열 수 없어요 (설정 창의 연결 방식을 확인해 주세요)');
@@ -1574,8 +1655,7 @@ async function main() {
     }
     const why = guard(req, url);
     if (why) {
-      const k = `${why} ${url.pathname}`;
-      if (Date.now() - (blockedLog.get(k) || 0) > 60000) { blockedLog.set(k, Date.now()); console.log(`[guard] refused ${req.method} ${url.pathname} (${why})`); }
+      noteBlocked(`${why} ${url.pathname}`, `[guard] refused ${req.method} ${url.pathname} (${why})`);
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Allmind: 다른 사이트에서 온 요청은 받지 않아요');
     }
@@ -1674,6 +1754,14 @@ async function main() {
 
     if (key === 'GET /api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      if (url.searchParams.get('lite') === '1') {
+        launcherClients.add(res);
+        req.on('close', () => launcherClients.delete(res));
+        res.on('close', () => launcherClients.delete(res));
+        res.on('error', () => launcherClients.delete(res));
+        sendLauncherTo(res, 'state', snapshot());
+        return;
+      }
       const initial = [
         ['state', snapshot()],
         ['tracks', tracksJson, true], // (snapshot() just brought it up to date)

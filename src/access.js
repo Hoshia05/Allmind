@@ -14,6 +14,7 @@ const MAX_AGE_S = 400 * 24 * 3600; // Chrome caps cookie lifetime at 400 days
 const SEEN_EVERY_MS = 60 * 60 * 1000; // lastSeen (and the cookie) refreshed at most hourly — no write per request
 // wrong guesses: per address 5 in a row → locked 5 min (then doubling, max 1 h); across all addresses 30 per hour
 const PER_IP = 5, LOCK_MS = 5 * 60 * 1000, LOCK_MAX_MS = 60 * 60 * 1000, GLOBAL = 30, GLOBAL_WINDOW_MS = 60 * 60 * 1000;
+const FAILS_MAX = 500, FAILS_TTL_MS = 60 * 60 * 1000;
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const scrypt = (pin, salt) => crypto.scryptSync(String(pin), Buffer.from(salt, 'hex'), 32, { N: 1 << 14, r: 8, p: 1 }).toString('hex');
@@ -120,8 +121,19 @@ export class Access {
     return { ok: true };
   }
 
+  _pruneFails(now = Date.now()) {
+    for (const [ip, f] of this.fails) {
+      const expiry = Math.max(f.until || 0, (f.lastAt || 0) + FAILS_TTL_MS);
+      if (now >= expiry) this.fails.delete(ip);
+    }
+    while (this.fails.size > FAILS_MAX) {
+      this.fails.delete(this.fails.keys().next().value);
+    }
+  }
+
   _locked(addr) {
     const now = Date.now();
+    this._pruneFails(now);
     this.globalFails = this.globalFails.filter((t) => now - t < GLOBAL_WINDOW_MS);
     if (this.globalFails.length >= GLOBAL) return Math.ceil((this.globalFails[0] + GLOBAL_WINDOW_MS - now) / 60000);
     const f = this.fails.get(addr);
@@ -137,17 +149,21 @@ export class Access {
     if (wait) return { ok: false, status: 429, error: `너무 많이 틀렸어요 — ${wait}분 뒤에 다시 해 보세요` };
     const good = /^\d{4,8}$/.test(String(pin ?? '')) && eq(scrypt(pin, this.st.pinSalt), this.st.pinHash);
     if (!good) {
-      const f = this.fails.get(addr) || { n: 0, until: 0, locks: 0 };
+      const now = Date.now();
+      const f = this.fails.get(addr) || { n: 0, until: 0, locks: 0, lastAt: now };
       f.n++;
-      this.globalFails.push(Date.now());
+      f.lastAt = now;
+      this.globalFails.push(now);
       let error = `PIN이 맞지 않아요 (남은 기회 ${PER_IP - f.n}번)`;
       if (f.n >= PER_IP) {
         const ms = Math.min(LOCK_MAX_MS, LOCK_MS * 2 ** f.locks);
-        f.until = Date.now() + ms; f.locks++; f.n = 0;
+        f.until = now + ms; f.locks++; f.n = 0;
         error = `너무 많이 틀렸어요 — ${Math.round(ms / 60000)}분 뒤에 다시 해 보세요`;
         console.log(`[access] PIN locked for ${addr} (${Math.round(ms / 60000)} min)`);
       }
+      this.fails.delete(addr);
       this.fails.set(addr, f);
+      this._pruneFails(now);
       return { ok: false, status: 403, error };
     }
     this.fails.delete(addr);

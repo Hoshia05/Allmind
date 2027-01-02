@@ -180,11 +180,13 @@ export class ChzzkRemote extends EventEmitter {
       };
       ws.addEventListener('open', () => {
         this.ws = ws;
+        this._timeouts = 0;
         this._set({ connected: true, error: null });
         console.log('[remote] connected to', t.url);
         resolve();
       });
       ws.addEventListener('message', (ev) => {
+        this._timeouts = 0;
         const msg = parseFrame(ev.data);
         const p = msg?.id && this.pending.get(msg.id);
         if (!p) return;
@@ -202,7 +204,18 @@ export class ChzzkRemote extends EventEmitter {
     if (!this.ws) return Promise.reject(new Error('리모컨 독에 연결되어 있지 않아요'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('리모컨이 응답하지 않아요')); }, timeoutMs);
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        this._timeouts = (this._timeouts || 0) + 1;
+        const ws = this.ws;
+        const max = this._maxTimeouts || 3;
+        reject(new Error('리모컨이 응답하지 않아요'));
+        if (this._timeouts >= max && ws && this.ws === ws) {
+          this._timeouts = 0;
+          console.log(`[remote] ${max} consecutive timeouts — closing CDP socket to reconnect`);
+          try { ws.close(); } catch {}
+        }
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (r) => { clearTimeout(timer); resolve(r?.result?.value); },
         reject: (e) => { clearTimeout(timer); reject(e); },

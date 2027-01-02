@@ -65,28 +65,47 @@ export async function findObs(configured) {
   return null;
 }
 
+const OBS_EXE_NAMES = ['obs64.exe', 'obs32.exe', 'obs.exe'];
+const OBS_EXE_RE = /^obs(64|32)?\.exe$/i;
+function obsTargetNames(exe) {
+  const base = exe ? path.basename(exe) : '';
+  return OBS_EXE_RE.test(base) ? [base] : OBS_EXE_NAMES;
+}
+
 // when the running OBS was started (Date ms), or null
-export async function obsStartTime() {
-  if (!isWin) return process.env.MOCK_OBS_UPTIME_H ? Date.now() - Number(process.env.MOCK_OBS_UPTIME_H) * 3600000 : null;
-  const r = await powershell("$p = Get-Process obs64 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1; if ($p) { [Console]::Out.Write(([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()) }", { timeout: 8000 });
+export async function obsStartTime(deps = {}) {
+  const { isWin: onWin = isWin, powershell: ps = powershell, exe } = deps;
+  if (!onWin) return process.env.MOCK_OBS_UPTIME_H ? Date.now() - Number(process.env.MOCK_OBS_UPTIME_H) * 3600000 : null;
+  const names = obsTargetNames(exe).map((n) => n.replace(/\.exe$/i, '')).join(',');
+  const r = await ps(`$p = Get-Process -Name ${names} -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1; if ($p) { [Console]::Out.Write(([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()) }`, { timeout: 8000 });
   const n = Number(String(r.stdout || '').trim());
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-export async function isObsRunning() {
-  if (!isWin) return false;
-  const r = await run('tasklist.exe', ['/FI', 'IMAGENAME eq obs64.exe', '/NH']);
-  return /obs64\.exe/i.test(r.stdout);
+export async function isObsRunning(deps = {}) {
+  const { isWin: onWin = isWin, run: runFn = run, exe } = deps;
+  if (!onWin) return false;
+  const r = await runFn('tasklist.exe', ['/FO', 'CSV', '/NH']);
+  const names = obsTargetNames(exe).map((n) => n.replace('.', '\\.')).join('|');
+  const re = new RegExp(`^"(?:${names})",`, 'im');
+  return re.test(r.stdout || '');
 }
 
 // Asks OBS to close the normal way (like clicking ✕: no /F, so it saves its settings and doesn't come back
 // in "safe mode"). Resolves true once it's gone, false if it's still there after `ms`.
-export async function closeObs(ms = 25000) {
-  if (!isWin) return true;
-  await run('taskkill.exe', ['/IM', 'obs64.exe']);
-  for (let t = 0; t < ms; t += 500) {
-    await new Promise((r) => setTimeout(r, 500));
-    if (!(await isObsRunning())) return true;
+export async function closeObs(ms = 25000, deps = {}) {
+  const { isWin: onWin = isWin, run: runFn = run, isRunning = isObsRunning, exe, pollMs = 500 } = deps;
+  if (!onWin) return true;
+  for (const name of obsTargetNames(exe)) {
+    const r = await runFn('taskkill.exe', ['/IM', name]);
+    const taskErr = `${r.stderr || ''}\n${r.stdout || ''}`;
+    if (!r.ok && /access is denied|액세스가 거부/i.test(taskErr)) {
+      throw new Error('OBS가 관리자 권한으로 실행 중이라 닫을 수 없어요 — 방송 PC에서 직접 닫은 뒤 다시 켜 주세요');
+    }
+  }
+  for (let t = 0; t < ms; t += pollMs) {
+    await new Promise((r) => setTimeout(r, pollMs));
+    if (!(await isRunning({ isWin: onWin, run: runFn, exe }))) return true;
   }
   return false;
 }
@@ -160,6 +179,7 @@ try {
   const err = String(r.stderr || '').trim();
   console.log(`[obs] Start-Process -> ${out || '(no output)'}${err && !err.startsWith('#< CLIXML') ? ` stderr: ${err.slice(0, 300)}` : ''}`);
   if (out === 'ok') return { started: true };
+  if (r.err?.killed) throw new Error('관리자 권한(UAC) 확인 시간이 초과됐어요 — 방송 PC 화면(Parsec 등)에서 승인한 뒤 다시 확인해 주세요');
   // Rare: PowerShell itself unavailable. Fall back to a direct launch.
   if (!out.startsWith('ERR:')) {
     if (await isRunning()) { // PowerShell was slow: OBS may have been opened meanwhile

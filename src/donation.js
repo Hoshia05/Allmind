@@ -166,6 +166,9 @@ export class Interact extends EventEmitter {
     this.pending = new Map();
     this.sessions = new Map(); // sessionId -> frame/target id of out-of-process iframes (e.g. the YouTube player)
     this.lastSkipAt = 0;
+    this._timeouts = 0;
+    this._maxTimeouts = config.interact?.maxTimeouts ?? 3;
+    this._skipping = false;
     if (this.cfg.enabled) {
       this._loop();
       setInterval(() => this._autoSkipTick(), 1000);
@@ -226,6 +229,7 @@ export class Interact extends EventEmitter {
       const ws = new WebSocket(target.webSocketDebuggerUrl);
       ws.addEventListener('open', async () => {
         this.ws = ws;
+        this._timeouts = 0;
         this.connected = true;
         this.target = { url: target.url, title: target.title };
         this.error = null;
@@ -262,6 +266,7 @@ export class Interact extends EventEmitter {
   }
 
   _onMessage(msg) {
+    this._timeouts = 0;
     if (msg.id && this.pending.has(msg.id)) {
       const p = this.pending.get(msg.id);
       this.pending.delete(msg.id);
@@ -278,8 +283,16 @@ export class Interact extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this._timeouts = (this._timeouts || 0) + 1;
+        const ws = this.ws;
+        const max = this._maxTimeouts || 3;
         reject(new Error(`${method} timed out`));
-      }, 3000);
+        if (this._timeouts >= max && ws && this.ws === ws) {
+          this._timeouts = 0;
+          console.log(`[interact] ${max} consecutive timeouts — closing CDP socket to reconnect`);
+          try { ws.close(); } catch {}
+        }
+      }, this.cfg.callTimeoutMs ?? 3000);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -398,13 +411,16 @@ export class Interact extends EventEmitter {
   }
 
   async _autoSkipTick() {
-    if (!this.autoSkip || !this.connected) return;
+    if (!this.autoSkip || !this.connected || this._skipping) return;
     // Ads only exist while a 영도 video plays: skip the probing otherwise.
     if (this.isVideoActive && !this.isVideoActive()) return;
+    this._skipping = true;
     try {
       await this.skipAd();
     } catch {
       /* ignore */
+    } finally {
+      this._skipping = false;
     }
   }
 

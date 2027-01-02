@@ -16,6 +16,7 @@ export class StreamReports extends EventEmitter {
     this.sections = new Map(); // key → { build({startedAt, endedAt}), refresh?(saved) } — modules' parts (e.g. a roulette section)
     this.list = loadState('reports', []);
     this.cur = loadState('report-current', null);
+    this.chatterSet = new Set(Array.isArray(this.cur?.chatters) ? this.cur.chatters : []);
     this.seen = loadState('reports-seen', { id: null }).id;
     this.saveT = null;
     // everyone who has ever chatted while Allmind was running → "첫 채팅" count
@@ -29,7 +30,8 @@ export class StreamReports extends EventEmitter {
         if (m.hidden) continue;
         if (m.kind === 'chat') {
           r.chats++;
-          if (m.uid && !r.chatters.includes(m.uid)) {
+          if (m.uid && !this.chatterSet.has(m.uid)) {
+            this.chatterSet.add(m.uid);
             r.chatters.push(m.uid);
             if (!this.known.has(m.uid)) r.newChatters++;
           }
@@ -149,6 +151,7 @@ export class StreamReports extends EventEmitter {
       r.statsStart = await this._stats(); // OBS counts again from zero for the new output: health is the latest part
       r.problems.push({ key: `restart:${Date.now()}`, text: rep.endRange ? `OBS 연결이 ${downFmt} 동안 끊겼고, 그 사이 방송이 다시 시작됐어요 (실제로 꺼져 있던 시간은 알 수 없어요)` : `방송이 꺼졌다가 ${fmt(gapS)} 뒤 다시 시작됐어요`, at: Date.now() });
       this.cur = r;
+      this.chatterSet = new Set(Array.isArray(r.chatters) ? r.chatters : []);
       this._dirty(true);
       this.emit('change');
       console.log(rep.endRange ? `[report] stream restarted (OBS link was down ${downS} s, off-air time unknown) — continuing the same report` : `[report] stream restarted after ${gapS} s — continuing the same report`);
@@ -162,6 +165,7 @@ export class StreamReports extends EventEmitter {
       yt: { enabled: this.c.youtube.status().enabled && this.c.youtube.status().hasKey, live: false, title: null, id: null },
       problems: [], statsStart: await this._stats(), chatWasUp: this.c.chzzk.chatState === 'connected',
     };
+    this.chatterSet = new Set();
     this._dirty(true);
     console.log('[report] stream started');
   }
@@ -175,6 +179,7 @@ export class StreamReports extends EventEmitter {
     const r = this.cur;
     if (!r) return null;
     this.cur = null;
+    this.chatterSet = new Set();
     saveState('report-current', null);
     // after a crash OBS's counters belong to a new process, so no final stats
     r.endedAt = stale ? r.lastAt || r.startedAt : r.obsLostAt || Date.now();

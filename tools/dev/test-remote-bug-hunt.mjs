@@ -962,7 +962,7 @@ test('trip-release #1: slow api() calls use extended timeouts and do not report 
   const app = readSrc('public/app.js');
   const expectTimeout = [
     ['prep/apply', 60000],
-    ['obs/relaunch', 60000],
+    ['obs/relaunch', 170000],
     ['youtube/adopt', 60000],
     ['preflight', 60000],
     ['bgm/loop/detect', 60000],

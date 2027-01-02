@@ -137,6 +137,7 @@ export class DriveUploader extends EventEmitter {
     const done = this.items.filter((i) => i.status === 'done');
     const keepDone = new Set(done.slice(-MAX_DONE_ITEMS));
     const items = this.items.filter((i) => i.status !== 'done' || keepDone.has(i));
+    this.items = items;
     (now ? saveStateCritical : saveState)('uploads', { folderId: this.folderId, items });
   }
   _changed() { this._save(); this.emit('change'); }

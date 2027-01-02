@@ -1143,7 +1143,7 @@ $('banners').addEventListener('click', async (ev) => {
     const msg = down ? 'OBS가 꺼져 있으면 Allmind 옵션으로 켤까요? (10~20초 걸려요)' : 'OBS를 닫았다가 Allmind 옵션으로 다시 켤까요? (10~20초 걸려요)';
     if (!confirm(msg)) return;
     btn.disabled = true; btn.textContent = down ? 'OBS 켜는 중…' : 'OBS 다시 켜는 중…';
-    const r = await api('obs/relaunch', {}, { timeoutMs: 60000 });
+    const r = await api('obs/relaunch', {}, { timeoutMs: 170000 });
     btn.disabled = false; btn.textContent = down ? 'OBS 켜기' : 'OBS 다시 켜기';
     if (r.ok) toast(r.already ? '이미 Allmind 옵션으로 켜져 있어요' : down ? 'OBS를 켰어요 — 잠시 후 자동으로 연결돼요' : 'OBS를 다시 켰어요 — 연결되면 클릭 전달·리모컨이 돼요');
     return;

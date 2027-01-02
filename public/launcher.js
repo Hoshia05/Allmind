@@ -27,12 +27,36 @@ async function call(path, body) {
 
 function setDot(id, cls) { $(id).className = 'sdot ' + (cls || ''); }
 
-// Chzzk status comes from the same live feed the dashboard uses.
+// Chzzk status comes from the lite live feed (state/ping/bye only; doesn't wake dashboard polling).
+const SSE_STALE_MS = 35000;
 let live = null;
+let es = null;
+let sseLastAt = 0;
+let sseStaleTimer = null;
+let sseHandlersBound = false;
 function connectEvents() {
-  const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { live = JSON.parse(e.data); renderLive(); });
-  es.addEventListener('bye', () => { document.body.innerHTML = '<p style="padding:30px;color:#7b9b9a">Allmind가 종료됐어요. 이 창은 닫아도 돼요.</p>'; });
+  if (es) { try { es.close(); } catch {} es = null; }
+  const cur = new EventSource('/api/events?lite=1');
+  es = cur;
+  const touch = () => { sseLastAt = Date.now(); };
+  touch();
+  cur.addEventListener('ping', touch);
+  cur.addEventListener('state', (e) => { touch(); live = JSON.parse(e.data); renderLive(); });
+  cur.addEventListener('bye', () => {
+    if (sseStaleTimer) { clearInterval(sseStaleTimer); sseStaleTimer = null; }
+    cur.close();
+    document.body.innerHTML = '<p style="padding:30px;color:#7b9b9a">Allmind가 종료됐어요. 이 창은 닫아도 돼요.</p>';
+  });
+  const sseClosed = () => es?.readyState === (EventSource.CLOSED ?? 2);
+  const checkWake = () => {
+    if (!es || sseClosed() || (sseLastAt && Date.now() - sseLastAt > SSE_STALE_MS)) connectEvents();
+  };
+  if (!sseStaleTimer) sseStaleTimer = setInterval(checkWake, 5000);
+  if (!sseHandlersBound) {
+    sseHandlersBound = true;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkWake(); });
+    window.addEventListener('online', checkWake);
+  }
 }
 
 function renderLive() {

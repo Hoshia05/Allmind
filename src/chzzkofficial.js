@@ -338,7 +338,10 @@ export class ChzzkSession extends EventEmitter {
   }
 
   _scheduleRoll() {
-    clearTimeout(this.rollTimer);
+    if (this.rollTimer) {
+      clearTimeout(this.rollTimer);
+      this.timers.delete(this.rollTimer);
+    }
     const exp = this.open.auth?.expiresAt || 0;
     const wait = Math.max(this.minRollWaitMs, exp - Date.now() - this.rollMarginMs);
     this.rollTimer = this._timer(() => this.roll().catch((e) => {
